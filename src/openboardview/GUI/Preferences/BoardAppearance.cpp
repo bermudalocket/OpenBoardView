@@ -50,6 +50,10 @@ void BoardAppearance::render() {
 	ImGui::SameLine();
 	ImGui::InputInt("##netWebThickness", &config.netWebThickness);
 
+	RightAlignedText("Net web opacity (test pad / DNP)", DPI(250));
+	ImGui::SameLine();
+	ImGui::SliderFloat("##netWebDimOpacity", &config.netWebDimOpacity, 0.0f, 1.0f);
+
 	RightAlignedText("Fill parts", DPI(250));
 	ImGui::SameLine();
 	ImGui::Checkbox("##fillParts", &config.fillParts);

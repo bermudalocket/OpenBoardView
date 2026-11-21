@@ -26,6 +26,9 @@ public:
 
 	int pinA1threshold = 3; // pincount of package to show 1/A1 pin
 	int netWebThickness = 2;
+	// Opacity (0 = invisible, 1 = full) of net-web lines going to a test pad or a
+	// DNP'd (component- or pin-level) part -- lets those be dimmed out of the starburst.
+	float netWebDimOpacity = 0.33f;
 
 	float pinSizeThresholdLow = 0.0f;
 	bool pinShapeSquare       = false;
@@ -52,6 +55,8 @@ public:
 	bool infoPanelCenterZoomNets   = true;
 	bool infoPanelSelectPartsOnNet = true;
 	bool centerZoomSearchResults = true;
+
+	float voltageTolerance = 0.05f; // 5% relative tolerance for voltage mismatch
 
 #ifdef _WIN32
 	std::string pdfSoftwarePath = "";

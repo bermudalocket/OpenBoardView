@@ -108,6 +108,7 @@ void Config::readFromConfig(Confparse &obvconfig) {
 	showPartName              = obvconfig.ParseBool("showPartName", true);
 	showPinName               = obvconfig.ParseBool("showPinName", true);
 	centerZoomSearchResults = obvconfig.ParseBool("centerZoomSearchResults", true);
+	voltageTolerance        = obvconfig.ParseDouble("voltageTolerance", 0.05f);
 	flipMode                  = obvconfig.ParseInt("flipMode", 0);
 
 	boardFill        = obvconfig.ParseBool("boardFill", true);
@@ -125,6 +126,7 @@ void Config::readFromConfig(Confparse &obvconfig) {
 	annotationBoxOffset = obvconfig.ParseInt("annotationBoxOffset", 8);
 
 	netWebThickness = obvconfig.ParseInt("netWebThickness", 2);
+	netWebDimOpacity = obvconfig.ParseDouble("netWebDimOpacity", 0.33f);
 
 
 #ifdef _WIN32
@@ -190,6 +192,7 @@ void Config::writeToConfig(Confparse &obvconfig) {
 	obvconfig.WriteBool("showPartName", showPartName);
 	obvconfig.WriteBool("showPinName", showPinName);
 	obvconfig.WriteBool("centerZoomSearchResults", centerZoomSearchResults);
+	obvconfig.WriteFloat("voltageTolerance", voltageTolerance);
 	obvconfig.WriteInt("flipMode", flipMode);
 
 	obvconfig.WriteBool("boardFill", boardFill);
@@ -207,6 +210,7 @@ void Config::writeToConfig(Confparse &obvconfig) {
 	obvconfig.WriteInt("annotationBoxOffset", annotationBoxOffset);
 
 	obvconfig.WriteInt("netWebThickness", netWebThickness);
+	obvconfig.WriteFloat("netWebDimOpacity", netWebDimOpacity);
 
 
 #ifdef _WIN32

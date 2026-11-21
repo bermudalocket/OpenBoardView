@@ -17,11 +17,15 @@ private:
 	ColorScheme &colorScheme;
 
 	void ColorPreferencesItem(const char *label,
-						   int label_width,
-						   const char *butlabel,
-						   const char *conflabel,
-						   int var_width,
-						   uint32_t *c);
+	                          int label_width,
+	                          const char *butlabel,
+	                          const char *conflabel,
+	                          int var_width,
+	                          uint32_t *c,
+	                          float *size = nullptr,
+	                          const char *size_conflabel = nullptr,
+	                          float *thickness = nullptr,
+	                          const char *thickness_conflabel = nullptr);
 public:
 	Color(KeyBindings &keyBindings, Confparse &obvconfig, ColorScheme &colorScheme);
 

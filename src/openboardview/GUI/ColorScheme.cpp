@@ -4,6 +4,42 @@
 
 #include "imgui/imgui.h"
 
+bool ColorScheme::GetPartColors(EComponentType type, uint32_t &outline, uint32_t &fill, float &thickness) const {
+	thickness = partOutlineThickness;
+	switch (type) {
+		case kComponentTypeResistor:   outline = partResistorColor;   fill = partResistorFillColor;   thickness = partResistorThickness;  return true;
+		case kComponentTypeCapacitor:  outline = partCapacitorColor;  fill = partCapacitorFillColor;  thickness = partCapacitorThickness; return true;
+		case kComponentTypeInductor:   outline = partInductorColor;   fill = partInductorFillColor;   return true;
+		case kComponentTypeIC:         outline = partICColor;         fill = partICFillColor;         return true;
+		case kComponentTypeConnector:  outline = partConnectorColor;  fill = partConnectorFillColor;  return true;
+		case kComponentTypeEMIFilter:  outline = partEMIFilterColor;  fill = partEMIFilterFillColor;  return true;
+		case kComponentTypeFuse:       outline = partFuseColor;       fill = partFuseFillColor;       return true;
+		case kComponentTypeCrystal:    outline = partCrystalColor;    fill = partCrystalFillColor;    return true;
+		case kComponentTypeDiode:      outline = partDiodeColor;      fill = partDiodeFillColor;      return true;
+		case kComponentTypeTransistor: outline = partTransistorColor; fill = partTransistorFillColor; return true;
+		default: return false;
+	}
+}
+
+bool ColorScheme::GetPinColors(EComponentType type, uint32_t cmask, uint32_t omask, uint32_t &color, uint32_t &fill) const {
+	uint32_t c, f;
+	switch (type) {
+		case kComponentTypeResistor:   c = pinResistorColor;   f = pinResistorFillColor;   break;
+		case kComponentTypeCapacitor:  c = pinCapacitorColor;  f = pinCapacitorFillColor;  break;
+		case kComponentTypeInductor:   c = pinInductorColor;   f = pinInductorFillColor;   break;
+		case kComponentTypeIC:         c = pinICColor;         f = pinICFillColor;         break;
+		case kComponentTypeConnector:  c = pinConnectorColor;  f = pinConnectorFillColor;  break;
+		case kComponentTypeFuse:       c = pinFuseColor;       f = pinFuseFillColor;       break;
+		case kComponentTypeCrystal:    c = pinCrystalColor;    f = pinCrystalFillColor;    break;
+		case kComponentTypeDiode:      c = pinDiodeColor;      f = pinDiodeFillColor;      break;
+		case kComponentTypeTransistor: c = pinTransistorColor; f = pinTransistorFillColor; break;
+		default: return false;
+	}
+	color = (c & cmask) | omask;
+	fill  = f;
+	return true;
+}
+
 uint32_t ColorScheme::byte4swap(uint32_t x) {
 	/*
 	 * used to convert RGBA -> ABGR etc
@@ -60,6 +96,7 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		style.Colors[ImGuiCol_ModalWindowDimBg]     = ImVec4(0.20f, 0.20f, 0.20f, 0.35f);
 		style.Colors[ImGuiCol_TableRowBg]           = ImVec4(0.05f, 0.05f, 0.10f, 0.90f);
 		style.Colors[ImGuiCol_TableRowBgAlt]        = ImVec4(0.10f, 0.10f, 0.20f, 0.90f);
+		style.Colors[ImGuiCol_InputTextCursor]      = ImVec4(0.90f, 0.90f, 0.90f, 1.00f);
 
 		this->backgroundColor          = byte4swap(0x000000ff);
 		this->boardFillColor           = byte4swap(0x2a2a2aff);
@@ -76,9 +113,30 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		this->pinDefaultTextColor      = byte4swap(0xccccccff);
 		this->pinTextBackgroundColor   = byte4swap(0xffffff80);
 		this->pinGroundColor           = byte4swap(0x0300C3ff);
+		this->pinGroundFillColor       = byte4swap(0x0300C344);
+		this->pinPowerColor            = byte4swap(0xff4400ff);
+		this->pinPowerFillColor        = byte4swap(0xff440044);
+		this->pinResistorColor         = byte4swap(0xff9922ff);
+		this->pinResistorFillColor     = byte4swap(0xff992244);
+		this->pinCapacitorColor        = byte4swap(0x4488ffff);
+		this->pinCapacitorFillColor    = byte4swap(0x4488ff44);
+		this->pinInductorColor         = byte4swap(0x44ccbbff);
+		this->pinInductorFillColor     = byte4swap(0x44ccbb44);
+		this->pinICColor               = byte4swap(0xbb66ffff);
+		this->pinICFillColor           = byte4swap(0xbb66ff44);
+		this->pinConnectorColor        = byte4swap(0x44ee44ff);
+		this->pinConnectorFillColor    = byte4swap(0x44ee4444);
+		this->pinFuseColor             = byte4swap(0xff4422ff);
+		this->pinFuseFillColor         = byte4swap(0xff442244);
+		this->pinCrystalColor          = byte4swap(0x22ddffff);
+		this->pinCrystalFillColor      = byte4swap(0x22ddff44);
+		this->pinDiodeColor            = byte4swap(0xffdd00ff);
+		this->pinDiodeFillColor        = byte4swap(0xffdd0044);
+		this->pinTransistorColor       = byte4swap(0xdd55ddff);
+		this->pinTransistorFillColor   = byte4swap(0xdd55dd44);
 		this->pinNotConnectedColor     = byte4swap(0xaaaaaaff);
-		this->pinTestPadColor          = byte4swap(0x888888ff);
-		this->pinTestPadFillColor      = byte4swap(0x6c5b1fff);
+		this->pinTestPadColor          = byte4swap(0xff6600ff);
+		this->pinTestPadFillColor      = byte4swap(0xff660055);
 		this->pinA1PadColor            = byte4swap(0xdd0000ff);
 
 		this->pinSelectedColor     = byte4swap(0x00ff00ff);
@@ -93,6 +151,9 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		this->pinNetWebColor   = byte4swap(0xff888888);
 		this->pinNetWebOSColor = byte4swap(0x8888ff88);
 
+		this->pinVoltageMismatchColor     = byte4swap(0xff4400ff);
+		this->pinVoltageMismatchFillColor = byte4swap(0xff2200cc);
+
 		this->annotationPartAliasColor       = byte4swap(0xffff00ff);
 		this->annotationBoxColor             = byte4swap(0xcccc88ff);
 		this->annotationStalkColor           = byte4swap(0xaaaaaaff);
@@ -106,6 +167,29 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		this->orMaskPins    = byte4swap(0x0);
 		this->orMaskParts   = byte4swap(0x0);
 		this->orMaskOutline = byte4swap(0x0);
+
+		this->partResistorColor       = byte4swap(0xFF9922ff);
+		this->partResistorFillColor   = byte4swap(0x111111ff);
+		this->partCapacitorColor      = byte4swap(0x4488ffff);
+		this->partCapacitorFillColor  = byte4swap(0x111111ff);
+		this->partInductorColor       = byte4swap(0x44ccbbff);
+		this->partInductorFillColor   = byte4swap(0x111111ff);
+		this->partICColor             = byte4swap(0xbb66ffff);
+		this->partICFillColor         = byte4swap(0x111111ff);
+		this->partConnectorColor      = byte4swap(0x44ee44ff);
+		this->partConnectorFillColor  = byte4swap(0x111111ff);
+		this->partEMIFilterColor      = byte4swap(0x44ffccff);
+		this->partEMIFilterFillColor  = byte4swap(0x111111ff);
+		this->partFuseColor           = byte4swap(0xff4422ff);
+		this->partFuseFillColor       = byte4swap(0x111111ff);
+		this->partCrystalColor        = byte4swap(0x22ddffff);
+		this->partCrystalFillColor    = byte4swap(0x111111ff);
+		this->partDiodeColor          = byte4swap(0xffdd00ff);
+		this->partDiodeFillColor      = byte4swap(0x111111ff);
+		this->partTransistorColor     = byte4swap(0xdd55ddff);
+		this->partTransistorFillColor = byte4swap(0x111111ff);
+		this->partEmptyColor          = byte4swap(0x555555ff);
+		this->partEmptyFillColor      = byte4swap(0x00000022);
 
 	} else {
 		// light theme default
@@ -150,6 +234,7 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		style.Colors[ImGuiCol_ModalWindowDimBg]     = ImVec4(0.20f, 0.20f, 0.20f, 0.35f);
 		style.Colors[ImGuiCol_TableRowBg]           = ImVec4(0.94f, 0.94f, 0.94f, 1.00f);
 		style.Colors[ImGuiCol_TableRowBgAlt]        = ImVec4(0.82f, 0.82f, 0.82f, 1.00f);
+		style.Colors[ImGuiCol_InputTextCursor]      = ImVec4(0.00f, 0.00f, 0.00f, 1.00f);
 
 		this->backgroundColor          = byte4swap(0xffffffff);
 		this->boardFillColor           = byte4swap(0xddddddff);
@@ -162,13 +247,58 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		this->partHighlightedTextColor            = byte4swap(0xff3030ff);
 		this->partHighlightedTextBackgroundColor  = byte4swap(0xffff00ff);
 		this->boardOutlineColor        = byte4swap(0x444444ff);
+
+		this->partResistorColor       = byte4swap(0xCC7700ff);
+		this->partResistorFillColor   = byte4swap(0xffffff77);
+		this->partCapacitorColor      = byte4swap(0x224499ff);
+		this->partCapacitorFillColor  = byte4swap(0xffffff77);
+		this->partInductorColor       = byte4swap(0x009988ff);
+		this->partInductorFillColor   = byte4swap(0xffffff77);
+		this->partICColor             = byte4swap(0x7700ccff);
+		this->partICFillColor         = byte4swap(0xffffff77);
+		this->partConnectorColor      = byte4swap(0x007700ff);
+		this->partConnectorFillColor  = byte4swap(0xffffff77);
+		this->partEMIFilterColor      = byte4swap(0x00cc99ff);
+		this->partEMIFilterFillColor  = byte4swap(0xffffff77);
+		this->partFuseColor           = byte4swap(0xcc3300ff);
+		this->partFuseFillColor       = byte4swap(0xffffff77);
+		this->partCrystalColor        = byte4swap(0x0099ccff);
+		this->partCrystalFillColor    = byte4swap(0xffffff77);
+		this->partDiodeColor          = byte4swap(0xcc8800ff);
+		this->partDiodeFillColor      = byte4swap(0xffffff77);
+		this->partTransistorColor     = byte4swap(0x8833ccff);
+		this->partTransistorFillColor = byte4swap(0xffffff77);
+		this->partEmptyColor          = byte4swap(0x888888ff);
+		this->partEmptyFillColor      = byte4swap(0x88888833);
+
 		this->pinDefaultColor          = byte4swap(0x22aa33ff);
 		this->pinDefaultTextColor      = byte4swap(0x666688ff);
 		this->pinTextBackgroundColor   = byte4swap(0xffffff80);
 		this->pinGroundColor           = byte4swap(0x2222aaff);
+		this->pinGroundFillColor       = byte4swap(0x2222aa44);
+		this->pinPowerColor            = byte4swap(0xcc2200ff);
+		this->pinPowerFillColor        = byte4swap(0xcc220044);
+		this->pinResistorColor         = byte4swap(0xcc6600ff);
+		this->pinResistorFillColor     = byte4swap(0xcc660044);
+		this->pinCapacitorColor        = byte4swap(0x0055ccff);
+		this->pinCapacitorFillColor    = byte4swap(0x0055cc44);
+		this->pinInductorColor         = byte4swap(0x009988ff);
+		this->pinInductorFillColor     = byte4swap(0x00998844);
+		this->pinICColor               = byte4swap(0x7700ccff);
+		this->pinICFillColor           = byte4swap(0x7700cc44);
+		this->pinConnectorColor        = byte4swap(0x007700ff);
+		this->pinConnectorFillColor    = byte4swap(0x00770044);
+		this->pinFuseColor             = byte4swap(0xcc3300ff);
+		this->pinFuseFillColor         = byte4swap(0xcc330044);
+		this->pinCrystalColor          = byte4swap(0x0099ccff);
+		this->pinCrystalFillColor      = byte4swap(0x0099cc44);
+		this->pinDiodeColor            = byte4swap(0xcc8800ff);
+		this->pinDiodeFillColor        = byte4swap(0xcc880044);
+		this->pinTransistorColor       = byte4swap(0x8833ccff);
+		this->pinTransistorFillColor   = byte4swap(0x8833cc44);
 		this->pinNotConnectedColor     = byte4swap(0xaaaaaaff);
-		this->pinTestPadColor          = byte4swap(0x888888ff);
-		this->pinTestPadFillColor      = byte4swap(0xd6c68dff);
+		this->pinTestPadColor          = byte4swap(0xff6600ff);
+		this->pinTestPadFillColor      = byte4swap(0xff660055);
 		this->pinA1PadColor            = byte4swap(0xdd0000ff);
 
 		this->pinSelectedColor     = byte4swap(0x00000000);
@@ -182,6 +312,9 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		this->pinHaloColor     = byte4swap(0x22FF2288);
 		this->pinNetWebColor   = byte4swap(0xff0000aa);
 		this->pinNetWebOSColor = byte4swap(0x0000ff33);
+
+		this->pinVoltageMismatchColor     = byte4swap(0xff4400ff);
+		this->pinVoltageMismatchFillColor = byte4swap(0xff2200cc);
 
 		this->annotationPartAliasColor       = byte4swap(0xffff00ff);
 		this->annotationBoxColor             = byte4swap(0xff0000aa);
@@ -228,11 +361,55 @@ void ColorScheme::readFromConfig(Confparse &obvconfig) {
 	this->partHighlightedTextBackgroundColor =
 	    byte4swap(obvconfig.ParseHex("partHighlightedTextBackgroundColor", byte4swap(this->partHighlightedTextBackgroundColor)));
 	this->boardOutlineColor    = byte4swap(obvconfig.ParseHex("boardOutlineColor", byte4swap(this->boardOutlineColor)));
+
+	this->partResistorColor       = byte4swap(obvconfig.ParseHex("partResistorColor",       byte4swap(this->partResistorColor)));
+	this->partResistorFillColor   = byte4swap(obvconfig.ParseHex("partResistorFillColor",   byte4swap(this->partResistorFillColor)));
+	this->partCapacitorColor      = byte4swap(obvconfig.ParseHex("partCapacitorColor",      byte4swap(this->partCapacitorColor)));
+	this->partCapacitorFillColor  = byte4swap(obvconfig.ParseHex("partCapacitorFillColor",  byte4swap(this->partCapacitorFillColor)));
+	this->partInductorColor       = byte4swap(obvconfig.ParseHex("partInductorColor",       byte4swap(this->partInductorColor)));
+	this->partInductorFillColor   = byte4swap(obvconfig.ParseHex("partInductorFillColor",   byte4swap(this->partInductorFillColor)));
+	this->partICColor             = byte4swap(obvconfig.ParseHex("partICColor",             byte4swap(this->partICColor)));
+	this->partICFillColor         = byte4swap(obvconfig.ParseHex("partICFillColor",         byte4swap(this->partICFillColor)));
+	this->partConnectorColor      = byte4swap(obvconfig.ParseHex("partConnectorColor",      byte4swap(this->partConnectorColor)));
+	this->partConnectorFillColor  = byte4swap(obvconfig.ParseHex("partConnectorFillColor",  byte4swap(this->partConnectorFillColor)));
+	this->partEMIFilterColor      = byte4swap(obvconfig.ParseHex("partEMIFilterColor",      byte4swap(this->partEMIFilterColor)));
+	this->partEMIFilterFillColor  = byte4swap(obvconfig.ParseHex("partEMIFilterFillColor",  byte4swap(this->partEMIFilterFillColor)));
+	this->partFuseColor           = byte4swap(obvconfig.ParseHex("partFuseColor",           byte4swap(this->partFuseColor)));
+	this->partFuseFillColor       = byte4swap(obvconfig.ParseHex("partFuseFillColor",       byte4swap(this->partFuseFillColor)));
+	this->partCrystalColor        = byte4swap(obvconfig.ParseHex("partCrystalColor",        byte4swap(this->partCrystalColor)));
+	this->partCrystalFillColor    = byte4swap(obvconfig.ParseHex("partCrystalFillColor",    byte4swap(this->partCrystalFillColor)));
+	this->partDiodeColor          = byte4swap(obvconfig.ParseHex("partDiodeColor",          byte4swap(this->partDiodeColor)));
+	this->partDiodeFillColor      = byte4swap(obvconfig.ParseHex("partDiodeFillColor",      byte4swap(this->partDiodeFillColor)));
+	this->partTransistorColor     = byte4swap(obvconfig.ParseHex("partTransistorColor",     byte4swap(this->partTransistorColor)));
+	this->partTransistorFillColor = byte4swap(obvconfig.ParseHex("partTransistorFillColor", byte4swap(this->partTransistorFillColor)));
+	this->partEmptyColor          = byte4swap(obvconfig.ParseHex("partEmptyColor",          byte4swap(this->partEmptyColor)));
+	this->partEmptyFillColor      = byte4swap(obvconfig.ParseHex("partEmptyFillColor",      byte4swap(this->partEmptyFillColor)));
 	this->pinDefaultColor      = byte4swap(obvconfig.ParseHex("pinDefaultColor", byte4swap(this->pinDefaultColor)));
 	this->pinDefaultTextColor  = byte4swap(obvconfig.ParseHex("pinDefaultTextColor", byte4swap(this->pinDefaultTextColor)));
 	this->pinTextBackgroundColor  = byte4swap(obvconfig.ParseHex("pinTextBackgroundColor", byte4swap(this->pinTextBackgroundColor)));
-	this->pinGroundColor       = byte4swap(obvconfig.ParseHex("pinGroundColor", byte4swap(this->pinGroundColor)));
-	this->pinNotConnectedColor = byte4swap(obvconfig.ParseHex("pinNotConnectedColor", byte4swap(this->pinNotConnectedColor)));
+	this->pinGroundColor          = byte4swap(obvconfig.ParseHex("pinGroundColor",          byte4swap(this->pinGroundColor)));
+	this->pinGroundFillColor      = byte4swap(obvconfig.ParseHex("pinGroundFillColor",      byte4swap(this->pinGroundFillColor)));
+	this->pinPowerColor           = byte4swap(obvconfig.ParseHex("pinPowerColor",           byte4swap(this->pinPowerColor)));
+	this->pinPowerFillColor       = byte4swap(obvconfig.ParseHex("pinPowerFillColor",       byte4swap(this->pinPowerFillColor)));
+	this->pinResistorColor        = byte4swap(obvconfig.ParseHex("pinResistorColor",        byte4swap(this->pinResistorColor)));
+	this->pinResistorFillColor    = byte4swap(obvconfig.ParseHex("pinResistorFillColor",    byte4swap(this->pinResistorFillColor)));
+	this->pinCapacitorColor       = byte4swap(obvconfig.ParseHex("pinCapacitorColor",       byte4swap(this->pinCapacitorColor)));
+	this->pinCapacitorFillColor   = byte4swap(obvconfig.ParseHex("pinCapacitorFillColor",   byte4swap(this->pinCapacitorFillColor)));
+	this->pinInductorColor        = byte4swap(obvconfig.ParseHex("pinInductorColor",        byte4swap(this->pinInductorColor)));
+	this->pinInductorFillColor    = byte4swap(obvconfig.ParseHex("pinInductorFillColor",    byte4swap(this->pinInductorFillColor)));
+	this->pinICColor              = byte4swap(obvconfig.ParseHex("pinICColor",              byte4swap(this->pinICColor)));
+	this->pinICFillColor          = byte4swap(obvconfig.ParseHex("pinICFillColor",          byte4swap(this->pinICFillColor)));
+	this->pinConnectorColor       = byte4swap(obvconfig.ParseHex("pinConnectorColor",       byte4swap(this->pinConnectorColor)));
+	this->pinConnectorFillColor   = byte4swap(obvconfig.ParseHex("pinConnectorFillColor",   byte4swap(this->pinConnectorFillColor)));
+	this->pinFuseColor            = byte4swap(obvconfig.ParseHex("pinFuseColor",            byte4swap(this->pinFuseColor)));
+	this->pinFuseFillColor        = byte4swap(obvconfig.ParseHex("pinFuseFillColor",        byte4swap(this->pinFuseFillColor)));
+	this->pinCrystalColor         = byte4swap(obvconfig.ParseHex("pinCrystalColor",         byte4swap(this->pinCrystalColor)));
+	this->pinCrystalFillColor     = byte4swap(obvconfig.ParseHex("pinCrystalFillColor",     byte4swap(this->pinCrystalFillColor)));
+	this->pinDiodeColor           = byte4swap(obvconfig.ParseHex("pinDiodeColor",           byte4swap(this->pinDiodeColor)));
+	this->pinDiodeFillColor       = byte4swap(obvconfig.ParseHex("pinDiodeFillColor",       byte4swap(this->pinDiodeFillColor)));
+	this->pinTransistorColor      = byte4swap(obvconfig.ParseHex("pinTransistorColor",      byte4swap(this->pinTransistorColor)));
+	this->pinTransistorFillColor  = byte4swap(obvconfig.ParseHex("pinTransistorFillColor",  byte4swap(this->pinTransistorFillColor)));
+	this->pinNotConnectedColor    = byte4swap(obvconfig.ParseHex("pinNotConnectedColor",    byte4swap(this->pinNotConnectedColor)));
 	this->pinTestPadColor      = byte4swap(obvconfig.ParseHex("pinTestPadColor", byte4swap(this->pinTestPadColor)));
 	this->pinTestPadFillColor  = byte4swap(obvconfig.ParseHex("pinTestPadFillColor", byte4swap(this->pinTestPadFillColor)));
 	this->pinA1PadColor        = byte4swap(obvconfig.ParseHex("pinA1PadColor", byte4swap(this->pinA1PadColor)));
@@ -247,6 +424,8 @@ void ColorScheme::readFromConfig(Confparse &obvconfig) {
 
 	this->pinHaloColor   = byte4swap(obvconfig.ParseHex("pinHaloColor", byte4swap(this->pinHaloColor)));
 	this->pinNetWebColor = byte4swap(obvconfig.ParseHex("pinNetWebColor", byte4swap(this->pinNetWebColor)));
+	this->pinVoltageMismatchColor     = byte4swap(obvconfig.ParseHex("pinVoltageMismatchColor", byte4swap(this->pinVoltageMismatchColor)));
+	this->pinVoltageMismatchFillColor = byte4swap(obvconfig.ParseHex("pinVoltageMismatchFillColor", byte4swap(this->pinVoltageMismatchFillColor)));
 
 	this->annotationPartAliasColor =
 	    byte4swap(obvconfig.ParseHex("annotationPartAliasColor", byte4swap(this->annotationPartAliasColor)));
@@ -264,6 +443,19 @@ void ColorScheme::readFromConfig(Confparse &obvconfig) {
 	this->orMaskPins    = byte4swap(obvconfig.ParseHex("orMaskPins", byte4swap(this->orMaskPins)));
 	this->orMaskParts   = byte4swap(obvconfig.ParseHex("orMaskParts", byte4swap(this->orMaskParts)));
 	this->orMaskOutline = byte4swap(obvconfig.ParseHex("orMaskOutline", byte4swap(this->orMaskOutline)));
+
+	this->partTextSize            = (float)obvconfig.ParseDouble("partTextSize", 1.0);
+	this->partHighlightedTextSize = (float)obvconfig.ParseDouble("partHighlightedTextSize", 1.0);
+	this->pinDefaultTextSize      = (float)obvconfig.ParseDouble("pinDefaultTextSize", 1.0);
+	this->pinSelectedTextSize     = (float)obvconfig.ParseDouble("pinSelectedTextSize", 1.0);
+	this->pinSameNetTextSize      = (float)obvconfig.ParseDouble("pinSameNetTextSize", 1.0);
+	this->annotationPopupTextSize = (float)obvconfig.ParseDouble("annotationPopupTextSize", 1.0);
+
+	this->boardOutlineThickness  = (float)obvconfig.ParseDouble("boardOutlineThickness", 1.0);
+	this->partOutlineThickness   = (float)obvconfig.ParseDouble("partOutlineThickness", 1.0);
+	this->partResistorThickness  = (float)obvconfig.ParseDouble("partResistorThickness", 1.0);
+	this->partCapacitorThickness = (float)obvconfig.ParseDouble("partCapacitorThickness", 1.0);
+	this->partEmptyThickness     = (float)obvconfig.ParseDouble("partEmptyThickness", 1.0);
 }
 
 void ColorScheme::writeToConfig(Confparse &obvconfig) {
@@ -281,8 +473,29 @@ void ColorScheme::writeToConfig(Confparse &obvconfig) {
 	obvconfig.WriteHex("pinDefaultColor", byte4swap(this->pinDefaultColor));
 	obvconfig.WriteHex("pinDefaultTextColor", byte4swap(this->pinDefaultTextColor));
 	obvconfig.WriteHex("pinTextBackgroundColor", byte4swap(this->pinTextBackgroundColor));
-	obvconfig.WriteHex("pinGroundColor", byte4swap(this->pinGroundColor));
-	obvconfig.WriteHex("pinNotConnectedColor", byte4swap(this->pinNotConnectedColor));
+	obvconfig.WriteHex("pinGroundColor",         byte4swap(this->pinGroundColor));
+	obvconfig.WriteHex("pinGroundFillColor",     byte4swap(this->pinGroundFillColor));
+	obvconfig.WriteHex("pinPowerColor",          byte4swap(this->pinPowerColor));
+	obvconfig.WriteHex("pinPowerFillColor",      byte4swap(this->pinPowerFillColor));
+	obvconfig.WriteHex("pinResistorColor",        byte4swap(this->pinResistorColor));
+	obvconfig.WriteHex("pinResistorFillColor",    byte4swap(this->pinResistorFillColor));
+	obvconfig.WriteHex("pinCapacitorColor",       byte4swap(this->pinCapacitorColor));
+	obvconfig.WriteHex("pinCapacitorFillColor",   byte4swap(this->pinCapacitorFillColor));
+	obvconfig.WriteHex("pinInductorColor",        byte4swap(this->pinInductorColor));
+	obvconfig.WriteHex("pinInductorFillColor",    byte4swap(this->pinInductorFillColor));
+	obvconfig.WriteHex("pinICColor",              byte4swap(this->pinICColor));
+	obvconfig.WriteHex("pinICFillColor",          byte4swap(this->pinICFillColor));
+	obvconfig.WriteHex("pinConnectorColor",       byte4swap(this->pinConnectorColor));
+	obvconfig.WriteHex("pinConnectorFillColor",   byte4swap(this->pinConnectorFillColor));
+	obvconfig.WriteHex("pinFuseColor",            byte4swap(this->pinFuseColor));
+	obvconfig.WriteHex("pinFuseFillColor",        byte4swap(this->pinFuseFillColor));
+	obvconfig.WriteHex("pinCrystalColor",         byte4swap(this->pinCrystalColor));
+	obvconfig.WriteHex("pinCrystalFillColor",     byte4swap(this->pinCrystalFillColor));
+	obvconfig.WriteHex("pinDiodeColor",           byte4swap(this->pinDiodeColor));
+	obvconfig.WriteHex("pinDiodeFillColor",       byte4swap(this->pinDiodeFillColor));
+	obvconfig.WriteHex("pinTransistorColor",      byte4swap(this->pinTransistorColor));
+	obvconfig.WriteHex("pinTransistorFillColor",  byte4swap(this->pinTransistorFillColor));
+	obvconfig.WriteHex("pinNotConnectedColor",    byte4swap(this->pinNotConnectedColor));
 	obvconfig.WriteHex("pinTestPadColor", byte4swap(this->pinTestPadColor));
 	obvconfig.WriteHex("pinTestPadFillColor", byte4swap(this->pinTestPadFillColor));
 	obvconfig.WriteHex("pinA1PadColor", byte4swap(this->pinA1PadColor));
@@ -295,6 +508,8 @@ void ColorScheme::writeToConfig(Confparse &obvconfig) {
 	obvconfig.WriteHex("pinHaloColor", byte4swap(this->pinHaloColor));
 	obvconfig.WriteHex("pinNetWebColor", byte4swap(this->pinNetWebColor));
 	obvconfig.WriteHex("pinNetWebOSColor", byte4swap(this->pinNetWebOSColor));
+	obvconfig.WriteHex("pinVoltageMismatchColor", byte4swap(this->pinVoltageMismatchColor));
+	obvconfig.WriteHex("pinVoltageMismatchFillColor", byte4swap(this->pinVoltageMismatchFillColor));
 	obvconfig.WriteHex("annotationPopupTextColor", byte4swap(this->annotationPopupTextColor));
 	obvconfig.WriteHex("annotationPopupBackgroundColor", byte4swap(this->annotationPopupBackgroundColor));
 	obvconfig.WriteHex("annotationBoxColor", byte4swap(this->annotationBoxColor));
@@ -305,4 +520,40 @@ void ColorScheme::writeToConfig(Confparse &obvconfig) {
 	obvconfig.WriteHex("orMaskPins", byte4swap(this->orMaskPins));
 	obvconfig.WriteHex("orMaskParts", byte4swap(this->orMaskParts));
 	obvconfig.WriteHex("orMaskOutline", byte4swap(this->orMaskOutline));
+
+	obvconfig.WriteHex("partResistorColor",       byte4swap(this->partResistorColor));
+	obvconfig.WriteHex("partResistorFillColor",   byte4swap(this->partResistorFillColor));
+	obvconfig.WriteHex("partCapacitorColor",      byte4swap(this->partCapacitorColor));
+	obvconfig.WriteHex("partCapacitorFillColor",  byte4swap(this->partCapacitorFillColor));
+	obvconfig.WriteHex("partInductorColor",       byte4swap(this->partInductorColor));
+	obvconfig.WriteHex("partInductorFillColor",   byte4swap(this->partInductorFillColor));
+	obvconfig.WriteHex("partICColor",             byte4swap(this->partICColor));
+	obvconfig.WriteHex("partICFillColor",         byte4swap(this->partICFillColor));
+	obvconfig.WriteHex("partConnectorColor",      byte4swap(this->partConnectorColor));
+	obvconfig.WriteHex("partConnectorFillColor",  byte4swap(this->partConnectorFillColor));
+	obvconfig.WriteHex("partEMIFilterColor",      byte4swap(this->partEMIFilterColor));
+	obvconfig.WriteHex("partEMIFilterFillColor",  byte4swap(this->partEMIFilterFillColor));
+	obvconfig.WriteHex("partFuseColor",           byte4swap(this->partFuseColor));
+	obvconfig.WriteHex("partFuseFillColor",       byte4swap(this->partFuseFillColor));
+	obvconfig.WriteHex("partCrystalColor",        byte4swap(this->partCrystalColor));
+	obvconfig.WriteHex("partCrystalFillColor",    byte4swap(this->partCrystalFillColor));
+	obvconfig.WriteHex("partDiodeColor",          byte4swap(this->partDiodeColor));
+	obvconfig.WriteHex("partDiodeFillColor",      byte4swap(this->partDiodeFillColor));
+	obvconfig.WriteHex("partTransistorColor",     byte4swap(this->partTransistorColor));
+	obvconfig.WriteHex("partTransistorFillColor", byte4swap(this->partTransistorFillColor));
+	obvconfig.WriteHex("partEmptyColor",          byte4swap(this->partEmptyColor));
+	obvconfig.WriteHex("partEmptyFillColor",      byte4swap(this->partEmptyFillColor));
+
+	obvconfig.WriteFloat("partTextSize", this->partTextSize);
+	obvconfig.WriteFloat("partHighlightedTextSize", this->partHighlightedTextSize);
+	obvconfig.WriteFloat("pinDefaultTextSize", this->pinDefaultTextSize);
+	obvconfig.WriteFloat("pinSelectedTextSize", this->pinSelectedTextSize);
+	obvconfig.WriteFloat("pinSameNetTextSize", this->pinSameNetTextSize);
+	obvconfig.WriteFloat("annotationPopupTextSize", this->annotationPopupTextSize);
+
+	obvconfig.WriteFloat("boardOutlineThickness",  this->boardOutlineThickness);
+	obvconfig.WriteFloat("partOutlineThickness",   this->partOutlineThickness);
+	obvconfig.WriteFloat("partResistorThickness",  this->partResistorThickness);
+	obvconfig.WriteFloat("partCapacitorThickness", this->partCapacitorThickness);
+	obvconfig.WriteFloat("partEmptyThickness",     this->partEmptyThickness);
 }

@@ -13,13 +13,29 @@ Color::Color(KeyBindings &keyBindings, Confparse &obvconfig, ColorScheme &colorS
 }
 
 void Color::ColorPreferencesItem(
-    const char *label, int label_width, const char *butlabel, const char *conflabel, int var_width, uint32_t *c) {
-	std::string desc_id = "##ColorButton" + std::string(label);
+    const char *label, int label_width, const char *butlabel, const char *conflabel, int var_width, uint32_t *c,
+    float *size, const char *size_conflabel, float *thickness, const char *thickness_conflabel) {
+	std::string picker_id = "##cp_" + std::string(label);
 	char buf[20];
 	snprintf(buf, sizeof(buf), "%08X", ColorScheme::byte4swap(*c));
 	RightAlignedText(label, label_width);
 	ImGui::SameLine();
-	ImGui::ColorButton(desc_id.c_str(), ImColor(*c));
+
+	// Clickable swatch — opens inline color picker popup
+	{
+		ImVec4 col = ImGui::ColorConvertU32ToFloat4(*c);
+		float col4[4] = {col.x, col.y, col.z, col.w};
+		if (ImGui::ColorEdit4(picker_id.c_str(), col4,
+		        ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
+		        ImGuiColorEditFlags_AlphaPreview | ImGuiColorEditFlags_AlphaBar)) {
+			*c = ImGui::ColorConvertFloat4ToU32(ImVec4(col4[0], col4[1], col4[2], col4[3]));
+			snprintf(buf, sizeof(buf), "%08X", ColorScheme::byte4swap(*c));
+			char cfgbuf[24];
+			snprintf(cfgbuf, sizeof(cfgbuf), "0x%08x", ColorScheme::byte4swap(*c));
+			obvconfig.WriteStr(conflabel, cfgbuf);
+		}
+	}
+
 	ImGui::SameLine();
 	ImGui::PushItemWidth(var_width);
 	if (ImGui::InputText(
@@ -29,6 +45,26 @@ void Color::ColorPreferencesItem(
 		obvconfig.WriteStr(conflabel, buf);
 	}
 	ImGui::PopItemWidth();
+	if (size != nullptr && size_conflabel != nullptr) {
+		ImGui::SameLine();
+		std::string size_id = "##size_" + std::string(label);
+		ImGui::PushItemWidth(DPI(70));
+		if (ImGui::DragFloat(size_id.c_str(), size, 0.05f, 0.1f, 5.0f, "%.1fx")) {
+			obvconfig.WriteFloat(size_conflabel, *size);
+		}
+		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Text size multiplier (1.0 = default)");
+		ImGui::PopItemWidth();
+	}
+	if (thickness != nullptr && thickness_conflabel != nullptr) {
+		ImGui::SameLine();
+		std::string thick_id = "##thick_" + std::string(label);
+		ImGui::PushItemWidth(DPI(70));
+		if (ImGui::DragFloat(thick_id.c_str(), thickness, 0.5f, 0.5f, 20.0f, "%.1fpx")) {
+			obvconfig.WriteFloat(thickness_conflabel, *thickness);
+		}
+		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Outline thickness in pixels");
+		ImGui::PopItemWidth();
+	}
 }
 
 void Color::menuItem() {
@@ -75,15 +111,17 @@ bool Color::render() {
 		ColorPreferencesItem("Background", DPI(200), "##Background", "backgroundColor", DPI(150), &colorScheme.backgroundColor);
 		ColorPreferencesItem("Board fill", DPI(200), "##Boardfill", "boardFillColor", DPI(150), &colorScheme.boardFillColor);
 		ColorPreferencesItem(
-		    "Board outline", DPI(200), "##BoardOutline", "boardOutlineColor", DPI(150), &colorScheme.boardOutlineColor);
+		    "Board outline", DPI(200), "##BoardOutline", "boardOutlineColor", DPI(150), &colorScheme.boardOutlineColor,
+		    nullptr, nullptr, &colorScheme.boardOutlineThickness, "boardOutlineThickness");
 
 		ImGui::Dummy(ImVec2(1, DPI(10)));
 		ImGui::Text("Parts");
 		ImGui::Separator();
-		ColorPreferencesItem("Outline", DPI(200), "##PartOutline", "partOutlineColor", DPI(150), &colorScheme.partOutlineColor);
+		ColorPreferencesItem("Outline", DPI(200), "##PartOutline", "partOutlineColor", DPI(150), &colorScheme.partOutlineColor,
+		    nullptr, nullptr, &colorScheme.partOutlineThickness, "partOutlineThickness");
 		ColorPreferencesItem("Hull", DPI(200), "##PartHull", "partHullColor", DPI(150), &colorScheme.partHullColor);
 		ColorPreferencesItem("Fill", DPI(200), "##PartFill", "partFillColor", DPI(150), &colorScheme.partFillColor);
-		ColorPreferencesItem("Text", DPI(200), "##PartText", "partTextColor", DPI(150), &colorScheme.partTextColor);
+		ColorPreferencesItem("Text", DPI(200), "##PartText", "partTextColor", DPI(150), &colorScheme.partTextColor, &colorScheme.partTextSize, "partTextSize");
 		ColorPreferencesItem(
 		    "Selected", DPI(200), "##PartSelected", "partHighlightedColor", DPI(150), &colorScheme.partHighlightedColor);
 		ColorPreferencesItem("Fill (selected)",
@@ -92,23 +130,69 @@ bool Color::render() {
 		                     "partHighlightedFillColor",
 		                     DPI(150),
 		                     &colorScheme.partHighlightedFillColor);
-		ColorPreferencesItem("Text (selected)", DPI(200), "##PartHighlightedText", "partHighlightedTextColor", DPI(150), &colorScheme.partHighlightedTextColor);
+		ColorPreferencesItem("Text (selected)", DPI(200), "##PartHighlightedText", "partHighlightedTextColor", DPI(150), &colorScheme.partHighlightedTextColor, &colorScheme.partHighlightedTextSize, "partHighlightedTextSize");
 		ColorPreferencesItem("Text background (selected)",
 		                     DPI(200),
 		                     "##PartHighlightedTextBackground",
 		                     "partHighlightedTextBackgroundColor",
 		                     DPI(150),
 		                     &colorScheme.partHighlightedTextBackgroundColor);
+		ColorPreferencesItem("Resistor outline",    DPI(200), "##ResistorOutline",   "partResistorColor",       DPI(150), &colorScheme.partResistorColor,
+		    nullptr, nullptr, &colorScheme.partResistorThickness, "partResistorThickness");
+		ColorPreferencesItem("Resistor fill",       DPI(200), "##ResistorFill",     "partResistorFillColor",   DPI(150), &colorScheme.partResistorFillColor);
+		ColorPreferencesItem("Capacitor outline",   DPI(200), "##CapacitorOutline", "partCapacitorColor",      DPI(150), &colorScheme.partCapacitorColor,
+		    nullptr, nullptr, &colorScheme.partCapacitorThickness, "partCapacitorThickness");
+		ColorPreferencesItem("Capacitor fill",      DPI(200), "##CapacitorFill",    "partCapacitorFillColor",  DPI(150), &colorScheme.partCapacitorFillColor);
+		ColorPreferencesItem("Inductor outline",    DPI(200), "##InductorOutline",  "partInductorColor",       DPI(150), &colorScheme.partInductorColor);
+		ColorPreferencesItem("Inductor fill",       DPI(200), "##InductorFill",     "partInductorFillColor",   DPI(150), &colorScheme.partInductorFillColor);
+		ColorPreferencesItem("IC outline",          DPI(200), "##ICOutline",        "partICColor",             DPI(150), &colorScheme.partICColor);
+		ColorPreferencesItem("IC fill",             DPI(200), "##ICFill",           "partICFillColor",         DPI(150), &colorScheme.partICFillColor);
+		ColorPreferencesItem("Connector outline",   DPI(200), "##ConnectorOutline", "partConnectorColor",      DPI(150), &colorScheme.partConnectorColor);
+		ColorPreferencesItem("Connector fill",      DPI(200), "##ConnectorFill",    "partConnectorFillColor",  DPI(150), &colorScheme.partConnectorFillColor);
+		ColorPreferencesItem("EMI/RF filter outline",DPI(200), "##EMIFilterOutline", "partEMIFilterColor",      DPI(150), &colorScheme.partEMIFilterColor);
+		ColorPreferencesItem("EMI/RF filter fill",  DPI(200), "##EMIFilterFill",    "partEMIFilterFillColor",  DPI(150), &colorScheme.partEMIFilterFillColor);
+		ColorPreferencesItem("Fuse outline",        DPI(200), "##FuseOutline",      "partFuseColor",           DPI(150), &colorScheme.partFuseColor);
+		ColorPreferencesItem("Fuse fill",           DPI(200), "##FuseFill",         "partFuseFillColor",       DPI(150), &colorScheme.partFuseFillColor);
+		ColorPreferencesItem("Crystal outline",     DPI(200), "##CrystalOutline",   "partCrystalColor",        DPI(150), &colorScheme.partCrystalColor);
+		ColorPreferencesItem("Crystal fill",        DPI(200), "##CrystalFill",      "partCrystalFillColor",    DPI(150), &colorScheme.partCrystalFillColor);
+		ColorPreferencesItem("Diode outline",       DPI(200), "##DiodeOutline",     "partDiodeColor",          DPI(150), &colorScheme.partDiodeColor);
+		ColorPreferencesItem("Diode fill",          DPI(200), "##DiodeFill",        "partDiodeFillColor",      DPI(150), &colorScheme.partDiodeFillColor);
+		ColorPreferencesItem("Transistor outline",  DPI(200), "##TransistorOutline","partTransistorColor",     DPI(150), &colorScheme.partTransistorColor);
+		ColorPreferencesItem("Transistor fill",     DPI(200), "##TransistorFill",   "partTransistorFillColor", DPI(150), &colorScheme.partTransistorFillColor);
+		ColorPreferencesItem("Empty outline",       DPI(200), "##EmptyOutline",     "partEmptyColor",          DPI(150), &colorScheme.partEmptyColor,
+		    nullptr, nullptr, &colorScheme.partEmptyThickness, "partEmptyThickness");
+		ColorPreferencesItem("Empty fill",          DPI(200), "##EmptyFill",        "partEmptyFillColor",      DPI(150), &colorScheme.partEmptyFillColor);
 
 		ImGui::Dummy(ImVec2(1, DPI(10)));
 		ImGui::Text("Pins");
 		ImGui::Separator();
 		ColorPreferencesItem("Default", DPI(200), "##PinDefault", "pinDefaultColor", DPI(150), &colorScheme.pinDefaultColor);
 		ColorPreferencesItem(
-		    "Default text", DPI(200), "##PinDefaultText", "pinDefaultTextColor", DPI(150), &colorScheme.pinDefaultTextColor);
+		    "Default text", DPI(200), "##PinDefaultText", "pinDefaultTextColor", DPI(150), &colorScheme.pinDefaultTextColor, &colorScheme.pinDefaultTextSize, "pinDefaultTextSize");
 		ColorPreferencesItem(
 		    "Text background", DPI(200), "##PinTextBackground", "pinTextBackgroundColor", DPI(150), &colorScheme.pinTextBackgroundColor);
 		ColorPreferencesItem("Ground", DPI(200), "##PinGround", "pinGroundColor", DPI(150), &colorScheme.pinGroundColor);
+		ColorPreferencesItem("Ground fill", DPI(200), "##PinGroundFill", "pinGroundFillColor", DPI(150), &colorScheme.pinGroundFillColor);
+		ColorPreferencesItem("Power", DPI(200), "##PinPower", "pinPowerColor", DPI(150), &colorScheme.pinPowerColor);
+		ColorPreferencesItem("Power fill", DPI(200), "##PinPowerFill", "pinPowerFillColor", DPI(150), &colorScheme.pinPowerFillColor);
+		ColorPreferencesItem("Resistor",       DPI(200), "##PinResistor",       "pinResistorColor",       DPI(150), &colorScheme.pinResistorColor);
+		ColorPreferencesItem("Resistor fill",  DPI(200), "##PinResistorFill",   "pinResistorFillColor",   DPI(150), &colorScheme.pinResistorFillColor);
+		ColorPreferencesItem("Capacitor",      DPI(200), "##PinCapacitor",      "pinCapacitorColor",      DPI(150), &colorScheme.pinCapacitorColor);
+		ColorPreferencesItem("Capacitor fill", DPI(200), "##PinCapacitorFill",  "pinCapacitorFillColor",  DPI(150), &colorScheme.pinCapacitorFillColor);
+		ColorPreferencesItem("Inductor",       DPI(200), "##PinInductor",       "pinInductorColor",       DPI(150), &colorScheme.pinInductorColor);
+		ColorPreferencesItem("Inductor fill",  DPI(200), "##PinInductorFill",   "pinInductorFillColor",   DPI(150), &colorScheme.pinInductorFillColor);
+		ColorPreferencesItem("IC",             DPI(200), "##PinIC",             "pinICColor",             DPI(150), &colorScheme.pinICColor);
+		ColorPreferencesItem("IC fill",        DPI(200), "##PinICFill",         "pinICFillColor",         DPI(150), &colorScheme.pinICFillColor);
+		ColorPreferencesItem("Connector",      DPI(200), "##PinConnector",      "pinConnectorColor",      DPI(150), &colorScheme.pinConnectorColor);
+		ColorPreferencesItem("Connector fill", DPI(200), "##PinConnectorFill",  "pinConnectorFillColor",  DPI(150), &colorScheme.pinConnectorFillColor);
+		ColorPreferencesItem("Fuse",           DPI(200), "##PinFuse",           "pinFuseColor",           DPI(150), &colorScheme.pinFuseColor);
+		ColorPreferencesItem("Fuse fill",      DPI(200), "##PinFuseFill",       "pinFuseFillColor",       DPI(150), &colorScheme.pinFuseFillColor);
+		ColorPreferencesItem("Crystal",        DPI(200), "##PinCrystal",        "pinCrystalColor",        DPI(150), &colorScheme.pinCrystalColor);
+		ColorPreferencesItem("Crystal fill",   DPI(200), "##PinCrystalFill",    "pinCrystalFillColor",    DPI(150), &colorScheme.pinCrystalFillColor);
+		ColorPreferencesItem("Diode",          DPI(200), "##PinDiode",          "pinDiodeColor",          DPI(150), &colorScheme.pinDiodeColor);
+		ColorPreferencesItem("Diode fill",     DPI(200), "##PinDiodeFill",      "pinDiodeFillColor",      DPI(150), &colorScheme.pinDiodeFillColor);
+		ColorPreferencesItem("Transistor",     DPI(200), "##PinTransistor",     "pinTransistorColor",     DPI(150), &colorScheme.pinTransistorColor);
+		ColorPreferencesItem("Transistor fill",DPI(200), "##PinTransistorFill", "pinTransistorFillColor", DPI(150), &colorScheme.pinTransistorFillColor);
 		ColorPreferencesItem("NC", DPI(200), "##PinNC", "pinNotConnectedColor", DPI(150), &colorScheme.pinNotConnectedColor);
 		ColorPreferencesItem("Test pad", DPI(200), "##PinTP", "pinTestPadColor", DPI(150), &colorScheme.pinTestPadColor);
 		ColorPreferencesItem("Test pad fill", DPI(200), "##PinTPF", "pinTestPadFillColor", DPI(150), &colorScheme.pinTestPadFillColor);
@@ -118,13 +202,13 @@ bool Color::render() {
 		ColorPreferencesItem(
 		    "Selected fill", DPI(200), "##PinSelectedFillColor", "pinSelectedFillColor", DPI(150), &colorScheme.pinSelectedFillColor);
 		ColorPreferencesItem(
-		    "Selected text", DPI(200), "##PinSelectedTextColor", "pinSelectedTextColor", DPI(150), &colorScheme.pinSelectedTextColor);
+		    "Selected text", DPI(200), "##PinSelectedTextColor", "pinSelectedTextColor", DPI(150), &colorScheme.pinSelectedTextColor, &colorScheme.pinSelectedTextSize, "pinSelectedTextSize");
 
 		ColorPreferencesItem("Same Net", DPI(200), "##PinSameNetColor", "pinSameNetColor", DPI(150), &colorScheme.pinSameNetColor);
 		ColorPreferencesItem(
 		    "SameNet fill", DPI(200), "##PinSameNetFillColor", "pinSameNetFillColor", DPI(150), &colorScheme.pinSameNetFillColor);
 		ColorPreferencesItem(
-		    "SameNet text", DPI(200), "##PinSameNetTextColor", "pinSameNetTextColor", DPI(150), &colorScheme.pinSameNetTextColor);
+		    "SameNet text", DPI(200), "##PinSameNetTextColor", "pinSameNetTextColor", DPI(150), &colorScheme.pinSameNetTextColor, &colorScheme.pinSameNetTextSize, "pinSameNetTextSize");
 
 		ColorPreferencesItem("Halo", DPI(200), "##PinHalo", "pinHaloColor", DPI(150), &colorScheme.pinHaloColor);
 		ColorPreferencesItem("Net web strands", DPI(200), "##NetWebStrands", "pinNetWebColor", DPI(150), &colorScheme.pinNetWebColor);
@@ -137,7 +221,7 @@ bool Color::render() {
 		ColorPreferencesItem("Box", DPI(200), "##AnnBox", "annotationBoxColor", DPI(150), &colorScheme.annotationBoxColor);
 		ColorPreferencesItem("Stalk", DPI(200), "##AnnStalk", "annotationStalkColor", DPI(150), &colorScheme.annotationStalkColor);
 		ColorPreferencesItem(
-		    "Popup text", DPI(200), "##AnnPopupText", "annotationPopupTextColor", DPI(150), &colorScheme.annotationPopupTextColor);
+		    "Popup text", DPI(200), "##AnnPopupText", "annotationPopupTextColor", DPI(150), &colorScheme.annotationPopupTextColor, &colorScheme.annotationPopupTextSize, "annotationPopupTextSize");
 		ColorPreferencesItem("Popup background",
 		                     DPI(200),
 		                     "##AnnPopupBackground",
