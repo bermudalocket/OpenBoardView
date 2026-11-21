@@ -50,7 +50,7 @@ void BoardView::Pan(int direction, int amount) {
 	if (io.KeyCtrl) amount /= config.panModifier;
 
 	switch (direction) {
-		case DIR_UP: amount = -amount;
+		case DIR_UP: amount = -amount; /* fall through */
 		case DIR_DOWN:
 			if ((m_current_side) && (m_rotation % 2)) amount = -amount;
 			switch (m_rotation) {
@@ -60,7 +60,7 @@ void BoardView::Pan(int direction, int amount) {
 				case 3: m_dx += amount; break;
 			}
 			break;
-		case DIR_LEFT: amount = -amount;
+		case DIR_LEFT: amount = -amount; /* fall through */
 		case DIR_RIGHT:
 			if ((m_current_side) && ((m_rotation % 2) == 0)) amount = -amount;
 			switch (m_rotation) {

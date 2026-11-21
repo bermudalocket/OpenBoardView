@@ -169,12 +169,9 @@ void BoardView::ShowInfoPane(void) {
 				snprintf(name_and_id, sizeof(name_and_id), "Copy##%s", part->name.c_str());
 				if (ImGui::SmallButton(name_and_id)) {
 					// std::string speed is no concern here, since button action is not in UI rendering loop
-					std::string to_copy = part->name;
-					if (part->mfgcode.size()) {
-						to_copy += " " + part->mfgcode;
-					}
+					std::string to_copy = "Number,Name";
 					for (const auto &pin : part->pins) {
-						to_copy += "\n" + pin->name + " " + (pin->net ? pin->net->name : std::string(""));
+						to_copy += "\n" + pin->name + "," + (pin->net ? pin->net->name : std::string(""));
 					}
 					ImGui::SetClipboardText(to_copy.c_str());
 				}

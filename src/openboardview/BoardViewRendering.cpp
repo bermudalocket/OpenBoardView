@@ -389,7 +389,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 		ImVec2 pos = CoordToScreen(pin->position.x, pin->position.y);
 		{
-			if (!IsVisibleScreen(pos.x, pos.y, psz, io)) continue;
+			if (!IsVisibleScreen(pos.x, pos.y, psz)) continue;
 		}
 
 		if ((!m_pinSelected) && (psz < threshold)) continue;
@@ -706,7 +706,7 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 
 	for (auto &part : m_board->Components()) {
 		int pincount = 0;
-		double min_x, min_y, max_x, max_y, aspect;
+		double min_x = 0.0, min_y = 0.0, max_x = 0.0, max_y = 0.0, aspect;
 		std::vector<ImVec2> pva;
 		std::array<ImVec2, 4> dbox; // default box, if there's nothing else claiming to render the part different.
 
@@ -1589,7 +1589,9 @@ void BoardView::DrawBoard() {
 
 	ImDrawList *draw = ImGui::GetWindowDrawList();
 	if (!m_needsRedraw) {
-		memcpy(draw, m_cachedDrawList, sizeof(ImDrawList));
+		// ImDrawList owns internal buffers; restore its cached header, then restore
+		// the command buffer separately below. Keep the raw copy explicit here.
+		memcpy(static_cast<void *>(draw), m_cachedDrawList, sizeof(ImDrawList));
 		memcpy(draw->CmdBuffer.Data, m_cachedDrawCommands.Data, m_cachedDrawCommands.Size);
 		return;
 	}
@@ -1613,7 +1615,7 @@ void BoardView::DrawBoard() {
 	draw->ChannelsMerge();
 
 	// Copy the new draw list and cmd buffer:
-	memcpy(m_cachedDrawList, draw, sizeof(ImDrawList));
+	memcpy(m_cachedDrawList, static_cast<const void *>(draw), sizeof(ImDrawList));
 	int cmds_size = draw->CmdBuffer.size() * sizeof(ImDrawCmd);
 	m_cachedDrawCommands.resize(cmds_size);
 	memcpy(m_cachedDrawCommands.Data, draw->CmdBuffer.Data, cmds_size);
@@ -1686,8 +1688,7 @@ bool BoardView::BoardElementIsVisible(const std::shared_ptr<BoardElement> be) {
 	return false;
 }
 
-inline bool BoardView::IsVisibleScreen(float x, float y, float radius, const ImGuiIO &io) {
-	// if (x < -radius || y < -radius || x - radius > io.DisplaySize.x || y - radius > io.DisplaySize.y) return false;
+inline bool BoardView::IsVisibleScreen(float x, float y, float radius) {
 	if (x < -radius || y < -radius || x - radius > m_board_surface.x || y - radius > m_board_surface.y) return false;
 	return true;
 }

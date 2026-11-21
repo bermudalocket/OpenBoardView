@@ -22,15 +22,15 @@
 
 namespace {
 	struct ComponentGeometrySnapshot {
-		std::vector<ImVec2> outline;
+		std::array<ImVec2, 4> outline;
 		std::vector<ImVec2> hull;
-		std::vector<ImVec2> pinPositions;
+		std::vector<Point> pinPositions;
 		std::vector<float> pinDiameters;
 		ImVec2 centerpoint;
 		ImVec2 omin;
 		ImVec2 omax;
-		ImVec2 p1;
-		ImVec2 p2;
+		Point p1;
+		Point p2;
 		bool outlineDone;
 	};
 

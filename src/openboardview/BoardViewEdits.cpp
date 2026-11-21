@@ -127,6 +127,10 @@ void BoardView::ResizeComponentTo(std::shared_ptr<Component> comp, float target_
 	for (auto &pt : comp->outline) sc(pt.x, pt.y);
 	for (auto &pt : comp->hull)    sc(pt.x, pt.y);
 	for (auto &pin : comp->pins) sc(pin->position.x, pin->position.y);
+	// Pin diameters are radii in board coordinates. Scale circular pads with
+	// the tighter axis so a non-uniform resize cannot leave them oversized.
+	float pad_scale = std::min(sx, sy);
+	for (auto &pin : comp->pins) pin->diameter *= pad_scale;
 	if (comp->pins.size() == 2 &&
 	    (comp->component_type == kComponentTypeResistor || comp->component_type == kComponentTypeCapacitor ||
 	     comp->component_type == kComponentTypeInductor)) {

@@ -480,9 +480,10 @@ int main(int argc, char **argv) {
 		// Update the title of the SDL app if the board filename has changed. -
 		// PLD20160618
 		if (app.history_file_has_changed) {
-			char scratch[1024];
-			snprintf(scratch, sizeof(scratch), "%s - %s", OBV_NAME, app.fhistory.history[0]);
-			SDL_SetWindowTitle(window, scratch);
+			std::string title = OBV_NAME;
+			title += " - ";
+			title += app.fhistory.history[0];
+			SDL_SetWindowTitle(window, title.c_str());
 			app.history_file_has_changed = 0;
 		}
 

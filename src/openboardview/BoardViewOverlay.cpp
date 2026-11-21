@@ -35,7 +35,6 @@ void BoardView::ShowNetList(bool *p_open) {
 		    m_voltageDialogNetDisplay  = display;
 		    auto it = m_boardState.netVoltages.find(original);
 		    if (it != m_boardState.netVoltages.end()) {
-			    char buf[64];
 			    if (it->second.has_expected)
 				    snprintf(m_voltageExpectedBuf, sizeof(m_voltageExpectedBuf), "%g", it->second.expected);
 			    else
