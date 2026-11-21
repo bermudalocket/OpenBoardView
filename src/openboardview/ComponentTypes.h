@@ -1,0 +1,39 @@
+#pragma once
+
+#include <cstring>
+#include <cctype>
+#include <string>
+
+enum EComponentType : int {
+	kComponentTypeUnknown = 0,
+	kComponentTypeDummy,
+	kComponentTypeTestPad,
+	kComponentTypeResistor,
+	kComponentTypeCapacitor,
+	kComponentTypeInductor,
+	kComponentTypeIC,
+	kComponentTypeConnector,
+	kComponentTypeFuse,
+	kComponentTypeEMIFilter,
+	kComponentTypeCrystal,
+	kComponentTypeDiode,
+	kComponentTypeTransistor,
+	kComponentTypeJellyBean,
+	kComponentTypeCount
+};
+
+struct ComponentTypeEntry {
+	EComponentType type;
+	const char*    displayName;
+	const char*    refdesPrefix; // "" = no REFDES prefix; table ordered longest-first
+};
+
+extern const ComponentTypeEntry kComponentTypeTable[];
+extern const int                kComponentTypeTableCount;
+
+// Returns the type whose refdesPrefix is a case-insensitive prefix of name,
+// using the longest matching prefix. Returns kComponentTypeUnknown if none match.
+EComponentType ClassifyByRefdes(const std::string &name);
+
+// Returns the table entry for the given type.
+const ComponentTypeEntry &GetTypeEntry(EComponentType type);

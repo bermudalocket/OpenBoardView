@@ -4,6 +4,7 @@
 #include "Searcher.h"
 #include "SpellCorrector.h"
 #include "annotations.h"
+#include "BoardState.h"
 #include "confparse.h"
 #include "history.h"
 #include "imgui/imgui.h"
@@ -22,6 +23,8 @@
 #include "PDFBridge/PDFBridgeSumatra.h"
 #include "PDFBridge/PDFFile.h"
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <vector>
 
 struct BRDPart;
@@ -134,13 +137,180 @@ struct BoardView {
 
 	/* Context menu, sql stuff */
 	Annotations m_annotations;
+	BoardState m_boardState;
 	void ContextMenu(void);
+	void RenameDialog(void);
+	void MeasurementDialog(void);
+	void VoltageDialog(void);
+	// Nets absorbed by a DoRenameNet call because the rename made them share a display name
+	// with the renamed net (empty if no collision occurred). Kept alive here so UndoRenameNet
+	// can splice them back onto the board exactly as they were.
+	using NetMergeSnapshot = std::vector<std::shared_ptr<Net>>;
+	NetMergeSnapshot DoRenameNet(const std::string &original, const std::string &alias);
+	void UndoRenameNet(const std::string &original, const std::string &priorAlias, const NetMergeSnapshot &absorbed);
+	void DoRenameComponent(const std::string &original, const std::string &alias);
+	void DoSetComponentType(const std::string &original, EComponentType type);
+	void ApplyStickyType(std::shared_ptr<Component> comp);
+	void DoRenamePin(const std::string &comp_original, const std::string &pin_original, const std::string &alias);
+	void DoSetPinFunction(const std::string &comp_original, const std::string &pin_original, const std::string &function);
+	void DoSetPinNet(const std::string &comp_original, const std::string &pin_original, const std::string &net_original_name);
+	// Looks up a net by original_name among m_board->Nets(), creating (and appending) one on
+	// the fly if it doesn't exist yet -- used both for live pin/net assignment and for
+	// reattaching pins on reload to nets that only ever existed as such an on-the-fly creation
+	// (e.g. "NC" or another name typed in that isn't part of the board file's netlist).
+	std::shared_ptr<Net> FindOrCreateNetByOriginalName(const std::string &net_original_name);
+	// Captures the pin's current net (before it's changed) and records an undo/redo
+	// pair for it. Must be called BEFORE DoSetPinNet() runs.
+	void PushPinNetUndo(const std::string &comp_original, const std::string &pin_original, const std::string &new_net_original);
+	void DoRotateComponent(std::shared_ptr<Component> comp, float angle_deg);
+	void CommitComponentMove();
+	// includePins=false moves/rotates only the outline/centerpoint, leaving comp->pins
+	// untouched -- needed when a component's pins already hold final absolute positions
+	// (e.g. Fine-Tune overrides restored from BoardState) and must not be shifted again
+	// on top of the saved offset.
+	void MoveComponentBy(std::shared_ptr<Component> comp, float dx, float dy, bool includePins = true);
+	void RotateComponentBy(std::shared_ptr<Component> comp, float angle_deg, bool includePins = true);
+	void ResizeComponentTo(std::shared_ptr<Component> comp, float target_w, float target_h);
+	void ApplyRenames(void);
+	// Snapshots the current pan/zoom and selection into m_boardState -- call before the
+	// current board is torn down (a new file loading, or the app quitting).
+	void SaveViewState();
+	// Applies m_boardState.viewState/selectedComponents/selectedPin to the just-(re)loaded
+	// board -- call after ApplyRenames() and CenterView() so it overrides the default view.
+	void RestoreViewState();
+
+	// Undo/redo: each action stores closures that replay the same mutation
+	// functions used for normal edits (rather than a distinct Command class
+	// per action type). Buttons only (this build is on-screen-keyboard-only,
+	// no Ctrl+Z) -- see the Undo/Redo toolbar buttons in the main menu bar.
+	struct UndoAction {
+		std::string label;
+		std::function<void()> undo;
+		std::function<void()> redo;
+	};
+	std::deque<UndoAction> m_undoStack;
+	std::deque<UndoAction> m_redoStack;
+	bool m_undoRedoInProgress = false;
+	static constexpr size_t kUndoStackCap = 100;
+	void PushUndo(const std::string &label, std::function<void()> undo, std::function<void()> redo);
+	void Undo();
+	void Redo();
+
+	bool m_componentMoveActive = false;
+	std::shared_ptr<Component> m_componentMoving;
+	ImVec2 m_componentMoveAccum{0.f, 0.f};
+	float m_componentMoveRotation = 0.f;
+	int m_componentMoveAxis = 0; // 0 = free, 1 = board X, 2 = board Y
+	struct ComponentMoveNeighbor {
+		std::shared_ptr<Component> component;
+		float x;
+		float y;
+	};
+	std::vector<ComponentMoveNeighbor> m_componentMoveNeighbors;
+	struct ComponentMoveSpacingCandidate {
+		std::shared_ptr<Component> first;
+		std::shared_ptr<Component> second;
+		float firstValue;
+		float secondValue;
+		float targetValue;
+	};
+	std::vector<ComponentMoveSpacingCandidate> m_componentMoveSpacingCandidates;
+	std::shared_ptr<Component> m_componentMoveSnapTarget;
+	float m_componentMoveSnapValue = 0.f;
+	bool m_componentMoveSpacingSnap = false;
+	std::shared_ptr<Component> m_componentMoveSpacingFirst;
+	std::shared_ptr<Component> m_componentMoveSpacingSecond;
+
+	bool m_padMoveActive = false;
+	std::shared_ptr<Pin> m_padMoving;
+	std::shared_ptr<Component> m_padMoveComp;
+	bool m_showRenameDialog        = false;
+	std::string m_renameType; // "net", "component", "pin", or "pinfunction"
+	std::string m_renameOriginal;
+	std::string m_renamePinCompOriginal;
+	char m_renameBuf[256]          = {};
+
+	bool m_showMeasurementDialog        = false;
+	std::string m_measurementCompOriginal;
+	std::string m_measurementCompDisplay;
+	char m_measurementBuf[256]          = {};
+
+	bool m_showVoltageDialog          = false;
+	std::string m_voltageDialogNetOriginal;
+	std::string m_voltageDialogNetDisplay;
+	char m_voltageExpectedBuf[64]     = {};
+	char m_voltageActualBuf[64]       = {};
+
+	// Sticky set-type mode: -1 = off, else index into kStickyTypes[]
+	int m_stickyTypeIdx = -1;
+	// Rectangular drag-select while sticky set-type is active (screen-space coords)
+	bool m_stickyBoxSelecting = false;
+	ImVec2 m_stickyBoxStart{};
+	ImVec2 m_stickyBoxCurrent{};
+
+	// Add-component / BGA mode
+	bool  m_addComponentMode         = false;
+	bool  m_addBGAMode               = false;
+	bool  m_showAddComponentDialog   = false;
+	char  m_addComponentNameBuf[64]  = {};
+	float m_addComponentW            = 80.f;
+	float m_addComponentH            = 40.f;
+	int   m_addComponentSide         = 0; // 0 = Top, 1 = Bottom
+	int   m_addComponentPinCount     = 2;
+	int   m_addComponentPinAxis      = 0;   // 0=Horizontal, 1=Vertical, 2=DIP
+	float m_addComponentPinPitch     = 50.f; // mils
+	std::string m_addComponentRevision;
+	bool m_showRevisionDialog = false;
+	char m_revisionNameBuf[128] = {};
+	std::string m_revisionSelected;
+	std::string m_contextRevision;
+	int   m_addBGARows               = 4;
+	int   m_addBGACols               = 4;
+	float m_addBGAPitch              = 20.f;
+	float m_addBGABallD              = 10.f;
+	float m_addBGAPadding            = 20.f; // mils, package edge to outermost ball center
+	void AddComponentDialog();
+	void RevisionDialog();
+	bool ComponentIsEmpty(const std::string &original) const;
+	bool ComponentIsPresentInActiveRevision(const Component *component) const;
+	std::shared_ptr<Component> MakeUserComponent(const BoardState::UserComponent &uc);
+	std::pair<std::shared_ptr<Component>, std::vector<std::shared_ptr<Pin>>>
+	    MakeBGAComponent(const BoardState::UserBGA &bga);
+	// Duplicates any component (board-file or user-added) into a new rectangular
+	// user-component placed beside it, with unconnected pins.
+	std::shared_ptr<Component> DuplicateComponent(Component *src);
+
+	bool m_showCxnExportDialog = false;
+	std::shared_ptr<Component> m_cxnExportRoot = nullptr;
+	Net *m_cxnExportFocusNet = nullptr;
+	std::string m_cxnExportJSON;
+	int m_cxnExportDepth = 1;
+	void CxnExportDialog(void);
+	std::string BuildCxnJSON(std::shared_ptr<Component> root, Net *focusNet = nullptr, int depth = 1);
+
+	// Fine-tune editor for user-added components (pin drag/align/respace/snap)
+	bool m_showFineTuneDialog = false;
+	std::string m_fineTuneCompOriginal;
+	std::vector<std::string> m_fineTuneSelectedPins; // pin original_numbers
+	std::string m_fineTuneDraggingPin;               // "" if not dragging
+	ImVec2 m_fineTuneDragStartMouse{0.f, 0.f};
+	ImVec2 m_fineTuneDragStartBoardPos{0.f, 0.f};
+	float m_fineTunePadding   = 5.f;  // mils, snap-to-edge inset
+	float m_fineTunePitch     = 20.f; // mils, respace spacing
+	float m_fineTuneSnapDelta = 3.f;  // mils, drag alignment-guide threshold
+	bool  m_fineTuneShowVSym  = true;
+	bool  m_fineTuneShowHSym  = true;
+	int   m_fineTuneGridRows   = 2;
+	int   m_fineTuneGridCols   = 10;
+	float m_fineTuneGridRadius = 10.f; // mils, matches "Add Pad here" default
+	void FineTuneDialog(void);
 	int AnnotationIsHovered(void);
 	bool AnnotationWasHovered     = false;
 	bool m_annotationnew_retain   = false;
 	bool m_annotationedit_retain  = false;
 	int m_annotation_last_hovered = 0;
 	int m_annotation_clicked_id   = 0;
+	int m_annotationDragging      = -1;
 	int m_hoverframes             = 0;
 	ImVec2 m_previous_mouse_pos;
 
@@ -200,6 +370,9 @@ struct BoardView {
 	// The app will crash or break if this flag is not set when it should be.
 	bool m_needsRedraw = true;
 	bool m_draggingLastFrame;
+	// Set while the middle mouse button is being dragged to pan (sticky set-type mode
+	// only) so the middle-click-release flip doesn't also fire at the end of the drag.
+	bool m_middleDraggingLastFrame = false;
 	bool m_showContextMenu;
 	//	bool m_showNetfilterSearch;
 	bool m_showSearch;

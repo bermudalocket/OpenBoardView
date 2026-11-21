@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ComponentTypes.h"
 #include "FileFormats/BRDFile.h"
 
 #include "imgui/imgui.h"
@@ -24,6 +25,7 @@ struct Component;
 
 typedef std::function<void(const char *)> TcharStringCallback;
 typedef std::function<void(BoardElement *)> TboardElementCallback;
+typedef std::function<std::string(const std::string &)> TMeasurementLookup;
 
 template <class T>
 using SharedVector = std::vector<std::shared_ptr<T>>;
@@ -98,7 +100,9 @@ struct Point {
 struct Net : BoardElement {
 	int number;
 	std::string name;
-	bool is_ground;
+	std::string original_name; // name as-loaded from the board file, before any user renames
+	bool is_ground = false;
+	bool is_power  = false;
 
 	SharedVector<Pin> pins;
 
@@ -108,6 +112,11 @@ struct Net : BoardElement {
 
 	std::vector<const std::string *> searchableStringDetails() const;
 };
+
+// Sets is_ground/is_power from net.name (GND/VSS -> ground; VDD/+3.3V/1V8/PWR_x -> power).
+// Call this any time a net's display name changes -- initial parse, a user rename, or an
+// on-the-fly net created from a typed name -- so the flags always match what's shown.
+void ClassifyNetPowerGround(Net &net);
 
 // Any observeable contact (nails, component pins).
 // Convieniently/Confusingly named Pin not Contact here.
@@ -125,6 +134,7 @@ struct Pin : BoardElement {
 
 	// Pin number / Nail count.
 	std::string number;
+	std::string original_number; // pin number as-loaded from board file, before user renames
 
 	std::string name; // for BGA pads will be AZ82 etc
 
@@ -149,19 +159,6 @@ struct Pin : BoardElement {
 struct Component : BoardElement {
 	enum EMountType { kMountTypeUnknown = 0, kMountTypeSMD, kMountTypeDIP };
 
-	enum EComponentType {
-		kComponentTypeUnknown = 0,
-		kComponentTypeDummy,
-		kComponentTypeConnector,
-		kComponentTypeIC,
-		kComponentTypeResistor,
-		kComponentTypeCapacitor,
-		kComponentTypeDiode,
-		kComponentTypeTransistor,
-		kComponentTypeCrystal,
-		kComponentTypeJellyBean
-	};
-
 	// How the part is attached to the board, either SMD, .., through-hole?
 	EMountType mount_type = kMountTypeUnknown;
 
@@ -170,6 +167,8 @@ struct Component : BoardElement {
 
 	// Part name as stored in board file.
 	std::string name;
+	std::string original_name; // name as-loaded from the board file, before any user renames
+	std::string revision; // user-added component restriction; empty means all revisions
 
 	// Part manufacturing code (aka. part number).
 	std::string mfgcode;
@@ -183,6 +182,7 @@ struct Component : BoardElement {
 	Point p1{0.0f, 0.0f}, p2{0.0f, 0.0f}; // for debugging
 
 	bool outline_done = false;
+	bool saved_size_applied = false;
 	std::vector<ImVec2> hull;
 	ImVec2 omin, omax;
 	ImVec2 centerpoint;

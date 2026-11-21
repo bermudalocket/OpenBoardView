@@ -103,3 +103,57 @@ std::vector<std::string> split_string(const std::string &str, char delimeter) {
 	}
 	return strs;
 }
+
+std::string FormatMeasurement(const std::string &raw) {
+	// Trim leading/trailing whitespace
+	size_t start = raw.find_first_not_of(" \t\r\n");
+	if (start == std::string::npos) return raw;
+	size_t end = raw.find_last_not_of(" \t\r\n");
+	std::string s = raw.substr(start, end - start + 1);
+
+	// Replace 'u'/'U' with UTF-8 μ (U+03BC = 0xCE 0xBC) when followed by
+	// a unit letter, regardless of the unit's casing (e.g. uf, UF, uF, Uf).
+	std::string result;
+	result.reserve(s.size() + 4);
+	for (size_t i = 0; i < s.size(); i++) {
+		if ((s[i] == 'u' || s[i] == 'U') && i + 1 < s.size()) {
+			char next = (char)toupper((unsigned char)s[i + 1]);
+			if (next == 'F' || next == 'H' || next == 'V' || next == 'A' || next == 'W') {
+				result += "\xCE\xBC";
+				continue;
+			}
+		}
+		result += s[i];
+	}
+	s = std::move(result);
+
+	if (s.empty()) return s;
+
+	// If it already ends with Ω (UTF-8 U+03A9 = 0xCE 0xA9), leave it
+	if (s.size() >= 2 &&
+	    (uint8_t)s[s.size() - 2] == 0xCE &&
+	    (uint8_t)s[s.size() - 1] == 0xA9) return s;
+
+	// If it ends with a known unit letter, leave it as-is
+	char last = s.back();
+	if (last == 'F' || last == 'H' || last == 'V' || last == 'A' || last == 'W') return s;
+	if (last == 'f' || last == 'h' || last == 'v' || last == 'a' || last == 'w') return s;
+
+	// If the string consists only of digits, decimal points, spaces, and known
+	// SI prefix/resistance designator characters, treat it as ohms and append Ω
+	bool looks_like_resistance = true;
+	for (size_t i = 0; i < s.size(); i++) {
+		uint8_t c = (uint8_t)s[i];
+		if (isdigit(c) || c == '.' || c == ',' || c == ' ') continue;
+		if (c == 'k' || c == 'K' || c == 'M' || c == 'm') continue;
+		if (c == 'n' || c == 'p' || c == 'R' || c == 'G' || c == 'T') continue;
+		// μ is two bytes: 0xCE 0xBC
+		if (c == 0xCE && i + 1 < s.size() && (uint8_t)s[i + 1] == 0xBC) { i++; continue; }
+		looks_like_resistance = false;
+		break;
+	}
+
+	if (looks_like_resistance) s += "\xCE\xA9"; // Ω
+
+	return s;
+}

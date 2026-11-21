@@ -61,13 +61,29 @@ endif()
 
 set(SOURCES
 	annotations.cpp
+	ComponentTypes.cpp
 	confparse.cpp
 	vectorhulls.cpp
 	history.cpp
 	utils.cpp
+	BoardState.cpp
 	BoardView.cpp
+	BoardViewBoard.cpp
+	BoardViewContextMenu.cpp
+	BoardViewConfig.cpp
+	BoardViewDialogs.cpp
+	BoardViewEdits.cpp
+	BoardViewFile.cpp
+	BoardViewInput.cpp
+	BoardViewOverlay.cpp
+	BoardViewNavigation.cpp
+	BoardViewRendering.cpp
+	BoardViewSearch.cpp
+	BoardViewInfoPane.cpp
+	BoardViewUpdate.cpp
 	Board.cpp
 	BRDBoard.cpp
+	TransistorClassifier.cpp
 	Crypto/des.c
 	FileFormats/BRDFileBase.cpp
 	FileFormats/ADFile.cpp

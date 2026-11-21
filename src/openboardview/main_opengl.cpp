@@ -262,6 +262,10 @@ int main(int argc, char **argv) {
 		app.fhistory.Load();
 	}
 
+	// Reopen the most recently used file if none was given on the command line.
+	if (!g.input_file && app.fhistory.count > 0 && app.fhistory.history[0][0])
+		g.input_file = app.fhistory.history[0];
+
 	// If we've chosen to override the normally found config.
 	if (g.config_file) app.obvconfig.Load(g.config_file, true);
 
@@ -443,13 +447,17 @@ int main(int argc, char **argv) {
 		}
 
 		if (!(sleepout--)) {
+			if (ImGui::GetIO().WantTextInput) {
+				sleepout = 1; // keep rendering to advance DeltaTime and animate cursor blink
+			} else {
 #ifdef _WIN32
-			Sleep(50);
+				Sleep(50);
 #else
-			usleep(50000);
+				usleep(50000);
 #endif
-			sleepout = 0;
-			continue;
+				sleepout = 0;
+				continue;
+			}
 		} // puts OBV to sleep if nothing is happening.
 		// Prepare frame
 		Renderers::current->initFrame();
@@ -492,6 +500,8 @@ int main(int argc, char **argv) {
 			nextFrame += frameDuration;
 		}
 	}
+
+	app.SaveViewState();
 
 	// Cleanup
 	Renderers::current->shutdown();

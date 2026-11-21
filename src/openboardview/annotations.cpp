@@ -14,24 +14,12 @@ int Annotations::SetFilename(const std::string &f) {
 	return 0;
 }
 
-/*
-static int sqlCallback(void *NotUsed, int argc, char **argv, char **azColName) {
-    int i;
-    for (i = 0; i < argc; i++) {
-        printf("%s = %s\n", azColName[i], argv[i] ? argv[i] : "NULL");
-    }
-    printf("\n");
-    return 0;
-}
-*/
-
 int Annotations::Init(void) {
 
 	char *zErrMsg = 0;
 	int rc;
-	//	char sql_table_test[] = "SELECT name FROM sqlite_master WHERE type='table' AND name='annotations'";
 	char sql_table_create[] =
-	    "CREATE TABLE annotations("
+	    "CREATE TABLE IF NOT EXISTS annotations("
 	    "ID INTEGER PRIMARY KEY AUTOINCREMENT,"
 	    "VISIBLE INTEGER,"
 	    "PIN TEXT,"
@@ -44,14 +32,16 @@ int Annotations::Init(void) {
 
 	if (!sqldb) return 1;
 
-	/* Execute SQL statement */
 	rc = sqlite3_exec(sqldb, sql_table_create, NULL, 0, &zErrMsg);
 	if (rc != SQLITE_OK) {
 		if (debug) fprintf(stderr, "SQL error: %s\n", zErrMsg);
 		sqlite3_free(zErrMsg);
-	} else {
-		if (debug) fprintf(stdout, "Table created successfully\n");
 	}
+
+	// Migrate: add label position and alignment columns (errors silently discarded if already present)
+	sqlite3_exec(sqldb, "ALTER TABLE annotations ADD COLUMN LABELX REAL DEFAULT 0;",  NULL, 0, NULL);
+	sqlite3_exec(sqldb, "ALTER TABLE annotations ADD COLUMN LABELY REAL DEFAULT 0;",  NULL, 0, NULL);
+	sqlite3_exec(sqldb, "ALTER TABLE annotations ADD COLUMN ALIGN  INTEGER DEFAULT 1;", NULL, 0, NULL);
 
 	return 0;
 }
@@ -79,19 +69,20 @@ int Annotations::Close(void) {
 		sqlite3_close(sqldb);
 		sqldb = NULL;
 	}
-
 	return 0;
 }
 
 void Annotations::GenerateList(void) {
 	sqlite3_stmt *stmt;
-	char sql[] = "SELECT id,side,posx,posy,net,part,pin,note from annotations where visible=1;";
+	const char sql[] =
+	    "SELECT id,side,posx,posy,net,part,pin,note,labelx,labely,align"
+	    " FROM annotations WHERE visible=1;";
 	int rc;
 
 	rc = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, NULL);
 	if (rc != SQLITE_OK) {
 		if (debug) std::cerr << "SELECT failed: " << sqlite3_errmsg(sqldb) << std::endl;
-		return; // or throw
+		return;
 	}
 
 	annotations.clear();
@@ -99,99 +90,96 @@ void Annotations::GenerateList(void) {
 		Annotation ann;
 		ann.id      = sqlite3_column_int(stmt, 0);
 		ann.side    = sqlite3_column_int(stmt, 1);
-		ann.x       = sqlite3_column_int(stmt, 2);
-		ann.y       = sqlite3_column_int(stmt, 3);
+		ann.x       = sqlite3_column_double(stmt, 2);
+		ann.y       = sqlite3_column_double(stmt, 3);
 		ann.hovered = false;
 
 		const char *p = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 4));
-		if (!p) p     = "";
-		ann.net       = p;
+		ann.net       = p ? p : "";
+		p             = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 5));
+		ann.part      = p ? p : "";
+		p             = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 6));
+		ann.pin       = p ? p : "";
+		p             = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 7));
+		ann.note      = p ? p : "";
 
-		p         = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 5));
-		if (!p) p = "";
-		ann.part  = p;
+		ann.lx    = sqlite3_column_double(stmt, 8);
+		ann.ly    = sqlite3_column_double(stmt, 9);
+		ann.align = sqlite3_column_int(stmt, 10);
 
-		p         = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 6));
-		if (!p) p = "";
-		ann.pin   = p;
-
-		p         = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 7));
-		if (!p) p = "";
-		ann.note  = p;
-
-		if (debug)
-			fprintf(stderr,
-			        "%d(%d:%f,%f) Net:%s Part:%s Pin:%s: Note:%s\nAdded\n",
-			        ann.id,
-			        ann.side,
-			        ann.x,
-			        ann.y,
-			        ann.net.c_str(),
-			        ann.part.c_str(),
-			        ann.pin.c_str(),
-			        ann.note.c_str());
+		// Freshly migrated rows: default label position to pin position
+		// (user can drag it away; position is saved on next drag)
+		if (ann.lx == 0.0 && ann.ly == 0.0) {
+			ann.lx = ann.x;
+			ann.ly = ann.y;
+		}
 
 		annotations.push_back(ann);
-	}
-	if (rc != SQLITE_DONE) {
-		if (debug) std::cerr << "SELECT failed: " << sqlite3_errmsg(sqldb) << std::endl;
-		// if you return/throw here, don't forget the finalize
 	}
 	sqlite3_finalize(stmt);
 }
 
-void Annotations::Add(int side, double x, double y, const char *net, const char *part, const char *pin, const char *note) {
+void Annotations::Add(int side, double x, double y, double lx, double ly, int align,
+                      const char *net, const char *part, const char *pin, const char *note) {
 	char sql[10240];
 	char *zErrMsg = 0;
 	int r;
 
-	sqlite3_snprintf(sizeof(sql),
-	                 sql,
-	                 "INSERT into annotations ( visible, side, posx, posy, net, part, pin, note ) \
-			values ( 1, %d, %0.0f, %0.0f, '%s', '%s', '%s', '%q' );",
-	                 side,
-	                 x,
-	                 y,
-	                 net,
-	                 part,
-	                 pin,
-	                 note);
+	sqlite3_snprintf(sizeof(sql), sql,
+	                 "INSERT INTO annotations"
+	                 " (visible,side,posx,posy,net,part,pin,note,labelx,labely,align)"
+	                 " VALUES (1,%d,%0.0f,%0.0f,'%s','%s','%s','%q',%f,%f,%d);",
+	                 side, x, y, net, part, pin, note, lx, ly, align);
 
 	r = sqlite3_exec(sqldb, sql, NULL, 0, &zErrMsg);
 	if (r != SQLITE_OK) {
 		if (debug) fprintf(stderr, "SQL error: %s\n", zErrMsg);
 		sqlite3_free(zErrMsg);
-	} else {
-		if (debug) fprintf(stdout, "Records created successfully\n");
 	}
 }
 
 void Annotations::Remove(int id) {
 	char sql[1024];
 	char *zErrMsg = 0;
-	int r;
-
-	sqlite3_snprintf(sizeof(sql), sql, "UPDATE annotations set visible = 0 where id=%d;", id);
-	r = sqlite3_exec(sqldb, sql, NULL, 0, &zErrMsg);
+	sqlite3_snprintf(sizeof(sql), sql, "UPDATE annotations SET visible=0 WHERE id=%d;", id);
+	int r = sqlite3_exec(sqldb, sql, NULL, 0, &zErrMsg);
 	if (r != SQLITE_OK) {
 		if (debug) fprintf(stderr, "SQL error: %s\n", zErrMsg);
 		sqlite3_free(zErrMsg);
-	} else {
-		if (debug) fprintf(stdout, "Records created successfully\n");
 	}
 }
 
 void Annotations::Update(int id, char *note) {
 	char sql[10240];
 	char *zErrMsg = 0;
-	int r;
-
-	sqlite3_snprintf(sizeof(sql), sql, "UPDATE annotations set note = '%q' where id=%d;", note, id);
-	r = sqlite3_exec(sqldb, sql, NULL, 0, &zErrMsg);
+	sqlite3_snprintf(sizeof(sql), sql, "UPDATE annotations SET note='%q' WHERE id=%d;", note, id);
+	int r = sqlite3_exec(sqldb, sql, NULL, 0, &zErrMsg);
 	if (r != SQLITE_OK) {
 		if (debug) fprintf(stderr, "SQL error: %s\n", zErrMsg);
 		sqlite3_free(zErrMsg);
-	} else {
-		if (debug) fprintf(stdout, "Records created successfully\n");
+	}
+}
+
+void Annotations::UpdatePosition(int id, double lx, double ly) {
+	char sql[256];
+	char *zErrMsg = 0;
+	sqlite3_snprintf(sizeof(sql), sql,
+	                 "UPDATE annotations SET labelx=%f,labely=%f WHERE id=%d;", lx, ly, id);
+	int r = sqlite3_exec(sqldb, sql, NULL, 0, &zErrMsg);
+	if (r != SQLITE_OK) {
+		if (debug) fprintf(stderr, "SQL error: %s\n", zErrMsg);
+		sqlite3_free(zErrMsg);
+	}
+}
+
+void Annotations::UpdateAlign(int id, int align) {
+	char sql[128];
+	char *zErrMsg = 0;
+	sqlite3_snprintf(sizeof(sql), sql,
+	                 "UPDATE annotations SET align=%d WHERE id=%d;", align, id);
+	int r = sqlite3_exec(sqldb, sql, NULL, 0, &zErrMsg);
+	if (r != SQLITE_OK) {
+		if (debug) fprintf(stderr, "SQL error: %s\n", zErrMsg);
+		sqlite3_free(zErrMsg);
 	}
 }

@@ -2,6 +2,7 @@
 
 #include "FileFormats/BRDFile.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <fstream>
 #include <functional>
@@ -44,17 +45,20 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 	SharedStringMap<Net> net_map;
 	{
 		// adding special net 'UNCONNECTED'
-		auto net_nc           = std::make_shared<Net>();
-		net_nc->name          = kNetUnconnectedPrefix;
-		net_nc->is_ground     = false;
-		net_map[net_nc->name] = net_nc;
+		auto net_nc               = std::make_shared<Net>();
+		net_nc->name              = kNetUnconnectedPrefix;
+		net_nc->original_name     = kNetUnconnectedPrefix;
+		net_nc->is_ground         = false;
+		net_map[net_nc->name]     = net_nc;
 
 		// handle all the others
 		for (auto &brd_nail : m_nails) {
 			auto net = std::make_shared<Net>();
 
 			// copy NET name and number (probe)
-			net->name = std::string(brd_nail.net);
+			net->name          = std::string(brd_nail.net);
+			net->name.erase(std::remove(net->name.begin(), net->name.end(), '?'), net->name.end());
+			net->original_name = net->name;
 
 			// avoid having multiple UNCONNECTED<XXX> references
 			if (is_prefix(kNetUnconnectedPrefix, net->name)) continue;
@@ -77,14 +81,15 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 		for (auto &brd_part : m_parts) {
 			auto comp = std::make_shared<Component>();
 
-			comp->name    = std::string(brd_part.name);
-			comp->mfgcode = std::move(brd_part.mfgcode);
+			comp->name          = std::string(brd_part.name);
+			comp->name.erase(std::remove(comp->name.begin(), comp->name.end(), '?'), comp->name.end());
+			comp->original_name = comp->name;
+			comp->mfgcode       = std::move(brd_part.mfgcode);
 
 			comp->p1 = {brd_part.p1.x, brd_part.p1.y};
 			comp->p2 = {brd_part.p2.x, brd_part.p2.y};
 
-			// is it some dummy component to indicate test pads?
-			if (is_prefix(kComponentDummyName, comp->name)) comp->component_type = Component::kComponentTypeDummy;
+			comp->component_type = ClassifyByRefdes(comp->name);
 
 			// check what side the board is on (sorcery?)
 			if (brd_part.mounting_side == BRDPartMountingSide::Top) {
@@ -106,7 +111,7 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 		// generate dummy component as reference
 		auto comp_dummy            = std::make_shared<Component>();
 		comp_dummy->name           = kComponentDummyName;
-		comp_dummy->component_type = Component::kComponentTypeDummy;
+		comp_dummy->component_type = kComponentTypeDummy;
 
 		// NOTE: originally the pin diameter depended on part.name[0] == 'U' ?
 		unsigned int pin_idx  = 0;
@@ -130,9 +135,11 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 				comp_dummy->pins.push_back(pin);
 			} else {
 				// component is regular / not virtual
-				pin->type       = Pin::kPinTypeComponent;
-				pin->component  = comp;
+				pin->component = comp;
 				comp->pins.push_back(pin);
+				pin->type = (comp->component_type == kComponentTypeTestPad)
+				              ? Pin::kPinTypeTestPad
+				              : Pin::kPinTypeComponent;
 			}
 
 			// determine pin number on part
@@ -146,6 +153,7 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 			} else {
 				pin->number = std::to_string(pin_idx);
 			}
+			pin->original_number = pin->number;
 
 			// Lets us see BGA pad names finally
 			//
@@ -169,6 +177,7 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 
 			// set net reference (here's our NET key string again)
 			std::string net_name = std::string(brd_pin.net);
+			net_name.erase(std::remove(net_name.begin(), net_name.end(), '?'), net_name.end());
 			if (net_map.count(net_name)) {
 				// there is a net with that name in our map
 				pin->net = net_map[net_name].get();
@@ -177,8 +186,9 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 				if (!net_name.empty()) {
 					if (is_prefix(kNetUnconnectedPrefix, net_name)) {
 						// pin is unconnected, so reference our special net
-						pin->net  = net_map[kNetUnconnectedPrefix].get();
-						pin->type = Pin::kPinTypeNotConnected;
+						pin->net = net_map[kNetUnconnectedPrefix].get();
+						if (pin->type != Pin::kPinTypeTestPad)
+							pin->type = Pin::kPinTypeNotConnected;
 					} else {
 						// indeed a new net
 						auto net        = std::make_shared<Net>();
@@ -192,8 +202,9 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 					// not sure this can happen -> no info
 					// It does happen in .fz apparently and produces a SEGFAULT… Use
 					// unconnected net.
-					pin->net  = net_map[kNetUnconnectedPrefix].get();
-					pin->type = Pin::kPinTypeNotConnected;
+					pin->net = net_map[kNetUnconnectedPrefix].get();
+					if (pin->type != Pin::kPinTypeTestPad)
+						pin->type = Pin::kPinTypeNotConnected;
 				}
 			}
 
@@ -218,8 +229,7 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 
 	// Populate Net vector by using the map. (sorted by keys)
 	for (auto &net : net_map) {
-		// check whether the pin represents ground
-		net.second->is_ground = (net.second->name == "GND" || net.second->name == "GROUND");
+		ClassifyNetPowerGround(*net.second);
 		nets_.push_back(net.second);
 	}
 

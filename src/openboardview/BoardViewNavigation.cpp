@@ -1,0 +1,259 @@
+#include "platform.h" // Should be kept first
+#include "BoardView.h"
+#include "Board.h"
+#include "BoardState.h"
+#include "GUI/DPI.h"
+#include "PDFBridge/PDFBridge.h"
+#include "PDFBridge/PDFFile.h"
+#include "imgui/imgui.h"
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <string>
+
+#define DIR_RIGHT 4
+#define DIR_DOWN 2
+
+void BoardView::Rotate(int count) {
+	// too lazy to do math
+	while (count > 0) {
+		ImVec2 viewportCenter(m_board_surface.x / 2.0f, m_board_surface.y / 2.0f);
+		ImVec2 boardCenter = ScreenToCoord(viewportCenter.x, viewportCenter.y);
+		m_rotation = (m_rotation + 1) & 3;
+		float dx   = m_dx;
+		float dy   = m_dy;
+		if (m_current_side == 0) {
+			m_dx = -dy;
+			m_dy = dx;
+		} else {
+			m_dx = dy;
+			m_dy = -dx;
+		}
+		ImVec2 rotatedBoardCenter = ScreenToCoord(viewportCenter.x, viewportCenter.y);
+		m_dx += rotatedBoardCenter.x - boardCenter.x;
+		m_dy += rotatedBoardCenter.y - boardCenter.y;
+		--count;
+		m_needsRedraw = true;
+	}
+	while (count < 0) {
+		ImVec2 viewportCenter(m_board_surface.x / 2.0f, m_board_surface.y / 2.0f);
+		ImVec2 boardCenter = ScreenToCoord(viewportCenter.x, viewportCenter.y);
+		m_rotation = (m_rotation - 1) & 3;
+		float dx   = m_dx;
+		float dy   = m_dy;
+		if (m_current_side == 1) {
+			m_dx = -dy;
+			m_dy = dx;
+		} else {
+			m_dx = dy;
+			m_dy = -dx;
+		}
+		ImVec2 rotatedBoardCenter = ScreenToCoord(viewportCenter.x, viewportCenter.y);
+		m_dx += rotatedBoardCenter.x - boardCenter.x;
+		m_dy += rotatedBoardCenter.y - boardCenter.y;
+		++count;
+		m_needsRedraw = true;
+	}
+}
+
+void BoardView::Mirror(void) {
+	auto &outline = m_board->OutlinePoints();
+	ImVec2 min, max;
+
+	// find the orthagonal bounding box
+	// probably can put this as a predefined
+	min.x = min.y = FLT_MAX;
+	max.x = max.y = FLT_MIN;
+	for (auto &p : outline) {
+		if (p->x < min.x) min.x = p->x;
+		if (p->y < min.y) min.y = p->y;
+		if (p->x > max.x) max.x = p->x;
+		if (p->y > max.y) max.y = p->y;
+	}
+
+	for (auto &p : outline) {
+		p->x = max.x - p->x;
+	}
+
+	for (auto &p : m_board->Pins()) {
+		//	auto p        = pin.get();
+		p->position.x = max.x - p->position.x;
+	}
+
+	for (auto &part : m_board->Components()) {
+
+		part->centerpoint.x = max.x - part->centerpoint.x;
+
+		if (part->outline_done) {
+			for (size_t i = 0; i < part->outline.size(); i++) {
+				part->outline[i].x = max.x - part->outline[i].x;
+			}
+		}
+
+		for (size_t i = 0; i < part->hull.size(); i++) {
+			part->hull[i].x = max.x - part->hull[i].x;
+		}
+	}
+
+	for (auto &ann : m_annotations.annotations) {
+		ann.x = max.x - ann.x;
+	}
+}
+
+void BoardView::SetTarget(float x, float y) {
+	// ImVec2 view  = ImGui::GetIO().DisplaySize;
+	ImVec2 view  = m_board_surface;
+	ImVec2 coord = ScreenToCoord(view.x / 2.0f, view.y / 2.0f);
+	m_dx += coord.x - x;
+	m_dy += coord.y - y;
+}
+
+bool BoardView::PartIsHighlighted(const std::shared_ptr<Component> component) {
+	bool highlighted = contains(component, m_partHighlighted);
+
+	// is any pin of this part selected?
+	if (m_pinSelected) highlighted |= m_pinSelected->component == component;
+
+	return highlighted;
+}
+
+bool BoardView::AnyItemVisible(void) {
+	bool any_visible = false;
+
+	if (m_searchComponents) {
+		for (auto &p : m_partHighlighted) {
+			any_visible |= BoardElementIsVisible(p);
+		}
+	}
+
+	if (!any_visible) {
+		if (m_searchNets) {
+			for (auto &p : m_pinHighlighted) {
+				any_visible |= BoardElementIsVisible(p->component);
+			}
+		}
+	}
+
+	return any_visible;
+}
+
+void BoardView::FindNetNoClear(const char *name) {
+	if (!m_file || !m_board || !(*name)) return;
+
+	auto results = searcher.nets(name);
+
+	for (auto &net : results) {
+		for (auto &pin : net->pins) m_pinHighlighted.push_back(pin);
+	}
+}
+
+void BoardView::FindNet(const char *name) {
+	m_pinHighlighted.clear();
+	FindNetNoClear(name);
+}
+
+void BoardView::FindComponentNoClear(const char *name) {
+	if (!m_file || !m_board || !name) return;
+
+	auto results = searcher.parts(name);
+
+	for (auto &p : results) {
+		m_partHighlighted.push_back(p);
+
+		for (auto &pin : p->pins) {
+			m_pinHighlighted.push_back(pin);
+		}
+	}
+	m_needsRedraw = true;
+}
+
+void BoardView::FindComponent(const char *name) {
+	if (!m_file || !m_board) return;
+
+	m_pinHighlighted.clear();
+	m_partHighlighted.clear();
+
+	FindComponentNoClear(name);
+}
+
+void BoardView::SearchCompoundNoClear(const char *item) {
+	if (*item == '\0') return;
+	if (debug) fprintf(stderr, "Searching for '%s'\n", item);
+	if (m_searchComponents) FindComponentNoClear(item);
+	if (m_searchNets) FindNetNoClear(item);
+	if (!m_partHighlighted.empty() && !m_pinHighlighted.empty() && !AnyItemVisible())
+		FlipBoard(1); // passing 1 to override flipBoard parameter
+}
+
+void BoardView::SearchCompound(const char *item) {
+	m_pinHighlighted.clear();
+	m_partHighlighted.clear();
+	//	ClearAllHighlights();
+	if (*item == '\0') return;
+
+	SearchCompoundNoClear(item);
+}
+
+void BoardView::SetLastFileOpenName(const std::string &name) {
+	m_lastFileOpenName = name;
+}
+
+void BoardView::FlipBoard(int mode) {
+	ImVec2 mpos = ImGui::GetMousePos();
+	// ImVec2 view = ImGui::GetIO().DisplaySize;
+	ImVec2 view = m_board_surface;
+	ImVec2 bpos = ScreenToCoord(mpos.x, mpos.y);
+	auto io     = ImGui::GetIO();
+
+	if (mode == 1)
+		mode = 0;
+	else
+		mode = config.flipMode;
+
+	m_current_side ^= 1;
+	m_dx = -m_dx;
+	if (m_flipVertically) {
+		Rotate(2);
+		if (io.KeyShift ^ mode) {
+			SetTarget(bpos.x, bpos.y);
+			Pan(DIR_RIGHT, view.x / 2 - mpos.x);
+			Pan(DIR_DOWN, view.y / 2 - mpos.y);
+		}
+	}
+	m_needsRedraw = true;
+}
+
+void BoardView::HandlePDFBridgeSelection() {
+	if (pdfBridge.HasNewSelection()) {
+		auto selection = pdfBridge.GetSelection();
+		if (selection.empty()) {
+			m_pinHighlighted.clear();
+			m_partHighlighted.clear();
+		} else {
+			SearchCompound(selection.c_str());
+			CenterZoomSearchResults();
+		}
+	};
+}
+
+BitVec::~BitVec() {
+	free(m_bits);
+}
+
+void BitVec::Resize(uint32_t new_size) {
+	if (new_size > m_size) {
+		uint32_t bytelen     = 4 * ((m_size + 31) / 32);
+		uint32_t new_bytelen = 4 * ((new_size + 31) / 32);
+		uint32_t *new_bits   = (uint32_t *)malloc(new_bytelen);
+		if (m_bits) {
+			memcpy(new_bits, m_bits, bytelen);
+			free(m_bits);
+			memset((char *)new_bits + bytelen, 0, new_bytelen - bytelen);
+		} else {
+			memset(new_bits, 0, new_bytelen);
+		}
+		m_bits = new_bits;
+	}
+	m_size = new_size;
+}

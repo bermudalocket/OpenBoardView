@@ -1,0 +1,50 @@
+#include "ComponentTypes.h"
+
+// Ordered longest-prefix-first so ClassifyByRefdes finds the most specific match.
+// Single-char entries must come after any multi-char entry sharing that first character
+// (e.g. "FL" before "F", "TP" before a bare "T", "CN" before "C", "LED" before "L").
+const ComponentTypeEntry kComponentTypeTable[] = {
+	{ kComponentTypeDummy,      "Dummy",      "..."  },
+	{ kComponentTypeDiode,      "Diode",      "LED"  },
+	{ kComponentTypeEMIFilter,  "EMI Filter", "FL"   },
+	{ kComponentTypeTestPad,    "Test Pad",   "TP"   },
+	{ kComponentTypeConnector,  "Connector",  "CN"   },
+	{ kComponentTypeResistor,   "Resistor",   "R"    },
+	{ kComponentTypeCapacitor,  "Capacitor",  "C"    },
+	{ kComponentTypeInductor,   "Inductor",   "L"    },
+	{ kComponentTypeIC,         "IC",         "U"    },
+	{ kComponentTypeConnector,  "Connector",  "J"    },
+	{ kComponentTypeFuse,       "Fuse",       "F"    },
+	{ kComponentTypeCrystal,    "Crystal",    "Y"    },
+	{ kComponentTypeDiode,      "Diode",      "D"    },
+	{ kComponentTypeDiode,      "Diode",      "Z"    }, // zener / varistor
+	{ kComponentTypeTransistor, "Transistor", "Q"    },
+	{ kComponentTypeJellyBean,  "Jellybean",  ""     },
+	{ kComponentTypeUnknown,    "Unknown",    ""     },
+};
+
+const int kComponentTypeTableCount = (int)(sizeof(kComponentTypeTable) / sizeof(kComponentTypeTable[0]));
+
+EComponentType ClassifyByRefdes(const std::string &name) {
+	for (int i = 0; i < kComponentTypeTableCount; i++) {
+		const char *pfx  = kComponentTypeTable[i].refdesPrefix;
+		size_t      plen = strlen(pfx);
+		if (plen == 0 || name.size() < plen) continue;
+		bool ok = true;
+		for (size_t j = 0; j < plen; j++) {
+			if (toupper((unsigned char)name[j]) != (unsigned char)pfx[j]) {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) return kComponentTypeTable[i].type;
+	}
+	return kComponentTypeUnknown;
+}
+
+const ComponentTypeEntry &GetTypeEntry(EComponentType type) {
+	for (int i = 0; i < kComponentTypeTableCount; i++) {
+		if (kComponentTypeTable[i].type == type) return kComponentTypeTable[i];
+	}
+	return kComponentTypeTable[kComponentTypeTableCount - 1]; // Unknown
+}
