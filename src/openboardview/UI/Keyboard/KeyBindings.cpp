@@ -45,7 +45,7 @@ const std::array<std::pair<const std::string, const std::string>, 26> KeyBinding
 	{"", ""}, // Separator for display
 	{"InfoPanel", "Show/hide information panel"},
 	{"PartList", "Show/hide component list"},
-	{"NetList", "Show/hide component list"},
+	{"NetList", "Show/hide net list"},
 	{"TogglePins", "Show/hide pins"},
 }};
 

@@ -343,6 +343,19 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 	if (m_pinSelected->net->name.rfind("UNCONNECTED", 0) == 0) return;
 
 	ImVec2 src = CoordToScreen(m_pinSelected->position.x, m_pinSelected->position.y);
+	struct OffscreenPin {
+		ImVec2 edgePoint;
+		ImVec2 direction;
+		std::string label;
+		uint32_t color;
+		int edge; // left, right, top, bottom
+	};
+	std::vector<OffscreenPin> offscreenPins;
+	ImVec2 clipMin = draw->GetClipRectMin();
+	ImVec2 clipMax = draw->GetClipRectMax();
+	float inset = DPIF(12.f);
+	float left = clipMin.x + inset, right = clipMax.x - inset;
+	float top = clipMin.y + inset, bottom = clipMax.y - inset;
 
 	for (auto &p : m_board->Pins()) {
 		if (p->component && !ComponentIsPresentInActiveRevision(p->component.get())) continue;
@@ -355,6 +368,23 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 			}
 
 			ImVec2 dst = CoordToScreen(p->position.x, p->position.y);
+			if (p != m_pinSelected && (dst.x < left || dst.x > right || dst.y < top || dst.y > bottom)) {
+				float dx = dst.x - src.x, dy = dst.y - src.y;
+				float t = 1.f;
+				int edge = -1;
+				if (dx < 0.f && src.x > left) { float candidate = (left - src.x) / dx; if (candidate < t) { t = candidate; edge = 0; } }
+				if (dx > 0.f && src.x < right) { float candidate = (right - src.x) / dx; if (candidate < t) { t = candidate; edge = 1; } }
+				if (dy < 0.f && src.y > top) { float candidate = (top - src.y) / dy; if (candidate < t) { t = candidate; edge = 2; } }
+				if (dy > 0.f && src.y < bottom) { float candidate = (bottom - src.y) / dy; if (candidate < t) { t = candidate; edge = 3; } }
+				if (edge >= 0) {
+					ImVec2 point(src.x + dx * t, src.y + dy * t);
+					point.x = std::max(left, std::min(right, point.x));
+					point.y = std::max(top, std::min(bottom, point.y));
+					std::string label = p->component ? p->component->name : std::string("?");
+					label += "." + (p->name.empty() ? p->number : p->name);
+					offscreenPins.push_back({point, ImVec2(dx, dy), label, m_colors.pinNetWebColor, edge});
+				}
+			}
 
 			// Test pad: either the pin itself is a probe/test-pad contact, or the whole
 			// part is a TP-prefixed test-pad component (ClassifyByRefdes -> kComponentTypeTestPad).
@@ -376,6 +406,75 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 				draw->AddLine(src, dst, ImColor(col), config.netWebThickness);
 			}
 		}
+	}
+
+	// Net strands are clipped at the board window. Put a labeled, outward-pointing
+	// marker where each hidden strand leaves the viewport, so the destinations stay
+	// identifiable without changing the current zoom.
+	if (!offscreenPins.empty()) {
+		struct EdgeLabel { OffscreenPin *pin; float along; float width; };
+		std::vector<EdgeLabel> edges[4];
+		ImFont *font = ImGui::GetIO().Fonts->Fonts[0];
+		float fontSize = std::min(ImGui::GetFontSize() * 0.85f, DPIF(13.f));
+		for (auto &pin : offscreenPins) {
+			float width = font->CalcTextSizeA(fontSize, FLT_MAX, 0.f, pin.label.c_str()).x;
+			width = std::min(width, m_board_surface.x * 0.35f);
+			edges[pin.edge].push_back({&pin, pin.edge < 2 ? pin.edgePoint.y : pin.edgePoint.x, width});
+		}
+
+		draw->ChannelsSetCurrent(kChannelAnnotations);
+		for (int edge = 0; edge < 4; ++edge) {
+			auto &labels = edges[edge];
+			if (labels.empty()) continue;
+			std::sort(labels.begin(), labels.end(), [](const EdgeLabel &a, const EdgeLabel &b) { return a.along < b.along; });
+			bool vertical = edge < 2;
+			float edgeStart = vertical ? top : left;
+			float edgeEnd = vertical ? bottom : right;
+			for (auto &label : labels) {
+				float half = label.width * 0.5f + DPIF(7.f);
+				label.along = std::max(edgeStart + half, std::min(edgeEnd - half, label.along));
+			}
+			for (size_t i = 1; i < labels.size(); ++i) {
+				float gap = (labels[i - 1].width + labels[i].width) * 0.5f + DPIF(10.f);
+				labels[i].along = std::max(labels[i].along, labels[i - 1].along + gap);
+			}
+			for (size_t i = labels.size(); i > 1; --i) {
+				EdgeLabel &current = labels[i - 1];
+				EdgeLabel &previous = labels[i - 2];
+				float gap = (current.width + previous.width) * 0.5f + DPIF(10.f);
+				float maxCenter = edgeEnd - current.width * 0.5f - DPIF(7.f);
+				current.along = std::min(current.along, maxCenter);
+				previous.along = std::min(previous.along, current.along - gap);
+			}
+			for (auto &label : labels) {
+				OffscreenPin &pin = *label.pin;
+				float dx = pin.direction.x, dy = pin.direction.y;
+				float len = std::max(1.f, sqrtf(dx * dx + dy * dy));
+				dx /= len; dy /= len;
+				float nx = -dy, ny = dx;
+				ImVec2 tip = pin.edgePoint;
+				ImVec2 base(tip.x - dx * DPIF(8.f), tip.y - dy * DPIF(8.f));
+				draw->AddTriangleFilled(tip,
+				    ImVec2(base.x + nx * DPIF(4.f), base.y + ny * DPIF(4.f)),
+				    ImVec2(base.x - nx * DPIF(4.f), base.y - ny * DPIF(4.f)), pin.color);
+
+				float boxW = label.width + DPIF(10.f), boxH = fontSize + DPIF(6.f);
+				ImVec2 center;
+				if (edge == 0) center = ImVec2(left + boxW * 0.5f + DPIF(5.f), label.along);
+				else if (edge == 1) center = ImVec2(right - boxW * 0.5f - DPIF(5.f), label.along);
+				else if (edge == 2) center = ImVec2(label.along, top + boxH * 0.5f + DPIF(5.f));
+				else center = ImVec2(label.along, bottom - boxH * 0.5f - DPIF(5.f));
+				draw->AddRectFilled(ImVec2(center.x - boxW * 0.5f, center.y - boxH * 0.5f),
+				                    ImVec2(center.x + boxW * 0.5f, center.y + boxH * 0.5f),
+				                    m_colors.annotationPopupBackgroundColor, DPIF(3.f));
+				draw->AddRect(ImVec2(center.x - boxW * 0.5f, center.y - boxH * 0.5f),
+				              ImVec2(center.x + boxW * 0.5f, center.y + boxH * 0.5f), pin.color, DPIF(3.f));
+				draw->AddText(font, fontSize,
+				              ImVec2(center.x - label.width * 0.5f, center.y - fontSize * 0.5f),
+				              m_colors.annotationPopupTextColor, pin.label.c_str());
+			}
+		}
+		draw->ChannelsSetCurrent(kChannelPins);
 	}
 
 	return;
