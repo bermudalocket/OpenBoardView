@@ -21,9 +21,22 @@ bool BoardState::Init() {
 	    "id INTEGER PRIMARY KEY AUTOINCREMENT,"
 	    "component TEXT NOT NULL UNIQUE,"
 	    "value TEXT NOT NULL);"
+	    "CREATE TABLE IF NOT EXISTS transistor_subtypes("
+	    "component TEXT NOT NULL PRIMARY KEY,"
+	    "subtype TEXT NOT NULL,"
+	    "r1 TEXT NOT NULL DEFAULT '',"
+	    "r2 TEXT NOT NULL DEFAULT '');"
 	    "CREATE TABLE IF NOT EXISTS component_types("
 	    "component TEXT NOT NULL PRIMARY KEY,"
 	    "type INTEGER NOT NULL);"
+	    "CREATE TABLE IF NOT EXISTS component_ic_details("
+	    "component TEXT NOT NULL PRIMARY KEY,"
+	    "name TEXT NOT NULL,"
+	    "top_mark TEXT NOT NULL);"
+	    "CREATE TABLE IF NOT EXISTS component_merges("
+	    "survivor TEXT NOT NULL,"
+	    "absorbed TEXT NOT NULL UNIQUE,"
+	    "PRIMARY KEY(survivor, absorbed));"
 	    "CREATE TABLE IF NOT EXISTS net_voltages("
 	    "net TEXT NOT NULL PRIMARY KEY,"
 	    "expected REAL,"
@@ -40,8 +53,17 @@ bool BoardState::Init() {
 	    "component TEXT NOT NULL,"
 	    "state INTEGER NOT NULL,"
 	    "PRIMARY KEY(revision, component));"
+	    "CREATE TABLE IF NOT EXISTS revision_component_measurements("
+	    "revision TEXT NOT NULL, component TEXT NOT NULL, value TEXT NOT NULL,"
+	    "PRIMARY KEY(revision, component));"
 	    "CREATE TABLE IF NOT EXISTS pin_empty("
 	    "pin TEXT NOT NULL PRIMARY KEY);"
+	    "CREATE TABLE IF NOT EXISTS test_pad_shapes("
+	    "pin TEXT NOT NULL PRIMARY KEY,"
+	    "shape INTEGER NOT NULL);"
+	    "CREATE TABLE IF NOT EXISTS test_pad_outlines("
+	    "component TEXT NOT NULL PRIMARY KEY,"
+	    "shape INTEGER NOT NULL);"
 	    "CREATE TABLE IF NOT EXISTS pin_deleted("
 	    "pin TEXT NOT NULL PRIMARY KEY);"
 	    "CREATE TABLE IF NOT EXISTS component_offsets("
@@ -51,13 +73,25 @@ bool BoardState::Init() {
 	    "angle REAL NOT NULL DEFAULT 0);"
 	    "CREATE TABLE IF NOT EXISTS component_sizes("
 	    "component TEXT NOT NULL PRIMARY KEY,"
-	    "w REAL NOT NULL, h REAL NOT NULL);"
+	    "w REAL NOT NULL, h REAL NOT NULL, outline_only INTEGER NOT NULL DEFAULT 0);"
+	    "CREATE TABLE IF NOT EXISTS aligned_pin_edges("
+	    "component TEXT NOT NULL, pin TEXT NOT NULL, edge INTEGER NOT NULL,"
+	    "PRIMARY KEY(component, pin));"
+	    "CREATE TABLE IF NOT EXISTS component_packages("
+	    "component TEXT NOT NULL PRIMARY KEY,"
+	    "package TEXT NOT NULL);"
 	    "CREATE TABLE IF NOT EXISTS pin_nets("
 	    "pin TEXT NOT NULL PRIMARY KEY,"
 	    "net TEXT NOT NULL);"
 	    "CREATE TABLE IF NOT EXISTS pin_functions("
 	    "pin TEXT NOT NULL PRIMARY KEY,"
 	    "function TEXT NOT NULL);"
+	    "CREATE TABLE IF NOT EXISTS component_datasheets("
+	    "component TEXT NOT NULL PRIMARY KEY,"
+	    "path TEXT NOT NULL);"
+	    "CREATE TABLE IF NOT EXISTS datasheet_pin_descriptions("
+	    "pin TEXT NOT NULL PRIMARY KEY,"
+	    "description TEXT NOT NULL);"
 	    "CREATE TABLE IF NOT EXISTS user_components("
 	    "name TEXT NOT NULL PRIMARY KEY,"
 	    "x REAL NOT NULL,"
@@ -84,6 +118,8 @@ bool BoardState::Init() {
 	    "y REAL NOT NULL,"
 	    "diameter REAL NOT NULL DEFAULT 10,"
 	    "PRIMARY KEY(comp, number));"
+	    "CREATE TRIGGER IF NOT EXISTS manual_pad_position AFTER INSERT ON user_component_pins "
+	    "BEGIN DELETE FROM aligned_pin_edges WHERE component=new.comp AND pin=new.comp || ':' || new.number; END;"
 	    "CREATE TABLE IF NOT EXISTS view_state("
 	    "id INTEGER PRIMARY KEY CHECK(id = 1),"
 	    "scale REAL NOT NULL,"
@@ -104,10 +140,13 @@ bool BoardState::Init() {
 	}
 	// Migration: add columns to existing databases (silently ignored if already present)
 	sqlite3_exec(sqldb, "ALTER TABLE component_offsets ADD COLUMN angle REAL NOT NULL DEFAULT 0;", nullptr, 0, nullptr);
+	sqlite3_exec(sqldb, "ALTER TABLE component_sizes ADD COLUMN outline_only INTEGER NOT NULL DEFAULT 0;", nullptr, 0, nullptr);
 	sqlite3_exec(sqldb, "ALTER TABLE user_bga ADD COLUMN padding REAL NOT NULL DEFAULT 20;", nullptr, 0, nullptr);
 	sqlite3_exec(sqldb, "ALTER TABLE view_state ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0;", nullptr, 0, nullptr);
 	sqlite3_exec(sqldb, "ALTER TABLE user_components ADD COLUMN revision TEXT NOT NULL DEFAULT '';", nullptr, 0, nullptr);
 	sqlite3_exec(sqldb, "ALTER TABLE user_bga ADD COLUMN revision TEXT NOT NULL DEFAULT '';", nullptr, 0, nullptr);
+	sqlite3_exec(sqldb, "ALTER TABLE transistor_subtypes ADD COLUMN r1 TEXT NOT NULL DEFAULT '';", nullptr, 0, nullptr);
+	sqlite3_exec(sqldb, "ALTER TABLE transistor_subtypes ADD COLUMN r2 TEXT NOT NULL DEFAULT '';", nullptr, 0, nullptr);
 	return true;
 }
 
@@ -144,6 +183,7 @@ bool BoardState::Load() {
 
 	netRenames.clear();
 	componentRenames.clear();
+	pinRenames.clear();
 
 	while ((r = sqlite3_step(stmt)) == SQLITE_ROW) {
 		const char *type     = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
@@ -160,6 +200,34 @@ bool BoardState::Load() {
 			pinRenames[original] = alias;
 	}
 	sqlite3_finalize(stmt);
+
+	transistorDetails.clear();
+	if (sqlite3_prepare_v2(sqldb, "SELECT component, subtype, r1, r2 FROM transistor_subtypes;", -1, &stmt, nullptr) == SQLITE_OK) {
+		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *component = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
+			const char *subtype = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
+			const char *r1 = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
+			const char *r2 = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3));
+			if (component && subtype) transistorDetails[component] = {subtype, r1 ? r1 : "", r2 ? r2 : ""};
+		}
+		sqlite3_finalize(stmt);
+	}
+
+	componentICDetails.clear();
+	{
+		static const char sql[] = "SELECT component, name, top_mark FROM component_ic_details;";
+		sqlite3_stmt *detailStmt;
+		r = sqlite3_prepare_v2(sqldb, sql, -1, &detailStmt, nullptr);
+		if (r == SQLITE_OK) {
+			while ((r = sqlite3_step(detailStmt)) == SQLITE_ROW) {
+				const char *component = reinterpret_cast<const char *>(sqlite3_column_text(detailStmt, 0));
+				const char *name = reinterpret_cast<const char *>(sqlite3_column_text(detailStmt, 1));
+				const char *topMark = reinterpret_cast<const char *>(sqlite3_column_text(detailStmt, 2));
+				if (component) componentICDetails[component] = {name ? name : "", topMark ? topMark : ""};
+			}
+			sqlite3_finalize(detailStmt);
+		}
+	}
 
 	{
 		static const char msql[] = "SELECT component, value FROM measurements;";
@@ -190,6 +258,21 @@ bool BoardState::Load() {
 					componentTypes[comp] = (EComponentType)t;
 			}
 			sqlite3_finalize(tstmt);
+		}
+	}
+
+	{
+		static const char msql[] = "SELECT survivor, absorbed FROM component_merges;";
+		sqlite3_stmt *mstmt;
+		r = sqlite3_prepare_v2(sqldb, msql, -1, &mstmt, nullptr);
+		if (r == SQLITE_OK) {
+			componentMerges.clear();
+			while ((r = sqlite3_step(mstmt)) == SQLITE_ROW) {
+				const char *survivor = reinterpret_cast<const char *>(sqlite3_column_text(mstmt, 0));
+				const char *absorbed = reinterpret_cast<const char *>(sqlite3_column_text(mstmt, 1));
+				if (survivor && absorbed) componentMerges.emplace_back(survivor, absorbed);
+			}
+			sqlite3_finalize(mstmt);
 		}
 	}
 
@@ -278,6 +361,22 @@ bool BoardState::Load() {
 	}
 
 	{
+		revisionComponentMeasurements.clear();
+		static const char sql[] = "SELECT revision, component, value FROM revision_component_measurements "
+		                          "JOIN board_revisions USING(revision);";
+		if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+			while (sqlite3_step(stmt) == SQLITE_ROW) {
+				const char *revision = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
+				const char *component = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
+				const char *value = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
+				if (revision && component && value && *value)
+					revisionComponentMeasurements[revision][component] = value;
+			}
+			sqlite3_finalize(stmt);
+		}
+	}
+
+	{
 		static const char pesql[] = "SELECT pin FROM pin_empty;";
 		sqlite3_stmt *pestmt;
 		r = sqlite3_prepare_v2(sqldb, pesql, -1, &pestmt, nullptr);
@@ -288,6 +387,25 @@ bool BoardState::Load() {
 				if (pin) pinEmpty.insert(pin);
 			}
 			sqlite3_finalize(pestmt);
+		}
+	}
+
+	{
+		static const char sql[] = "SELECT component, shape, 0 FROM test_pad_outlines"
+		                          " UNION ALL SELECT pin, shape, 1 FROM test_pad_shapes;";
+		sqlite3_stmt *stmt;
+		testPadOutlines.clear();
+		legacyTestPadShapes.clear();
+		r = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr);
+		if (r == SQLITE_OK) {
+			while ((r = sqlite3_step(stmt)) == SQLITE_ROW) {
+				const char *key = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
+				int shape = sqlite3_column_int(stmt, 1);
+				if (!key || (shape != kTestPadOutlineCircle && shape != kTestPadOutlineSquare)) continue;
+				auto &shapes = sqlite3_column_int(stmt, 2) ? legacyTestPadShapes : testPadOutlines;
+				shapes[key] = static_cast<TestPadOutline>(shape);
+			}
+			sqlite3_finalize(stmt);
 		}
 	}
 
@@ -324,13 +442,40 @@ bool BoardState::Load() {
 		}
 	}
 	{
-		static const char sql[] = "SELECT component, w, h FROM component_sizes;";
+		static const char sql[] = "SELECT component, w, h, outline_only FROM component_sizes;";
 		sqlite3_stmt *stmt;
 		if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) == SQLITE_OK) {
 			componentSizes.clear();
 			while (sqlite3_step(stmt) == SQLITE_ROW) {
 				const char *name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-				if (name) componentSizes[name] = {(float)sqlite3_column_double(stmt, 1), (float)sqlite3_column_double(stmt, 2)};
+				if (name) componentSizes[name] = {(float)sqlite3_column_double(stmt, 1),
+				                                 (float)sqlite3_column_double(stmt, 2), sqlite3_column_int(stmt, 3) != 0};
+			}
+			sqlite3_finalize(stmt);
+		}
+	}
+	alignedPinEdges.clear();
+	{
+		static const char sql[] = "SELECT component, pin, edge FROM aligned_pin_edges WHERE edge BETWEEN 0 AND 3;";
+		sqlite3_stmt *stmt;
+		if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+			while (sqlite3_step(stmt) == SQLITE_ROW) {
+				const char *component = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
+				const char *pin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
+				if (component && pin) alignedPinEdges[component][pin] = sqlite3_column_int(stmt, 2);
+			}
+			sqlite3_finalize(stmt);
+		}
+	}
+	{
+		static const char sql[] = "SELECT component, package FROM component_packages;";
+		sqlite3_stmt *stmt;
+		if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+			componentPackages.clear();
+			while (sqlite3_step(stmt) == SQLITE_ROW) {
+				const char *name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
+				const char *package = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
+				if (name && package) componentPackages[name] = package;
 			}
 			sqlite3_finalize(stmt);
 		}
@@ -363,6 +508,36 @@ bool BoardState::Load() {
 				if (pin && func) pinFunctions[pin] = func;
 			}
 			sqlite3_finalize(pfstmt);
+		}
+	}
+
+	{
+		static const char dssql[] = "SELECT component, path FROM component_datasheets;";
+		sqlite3_stmt *dsstmt;
+		r = sqlite3_prepare_v2(sqldb, dssql, -1, &dsstmt, nullptr);
+		if (r == SQLITE_OK) {
+			componentDatasheets.clear();
+			while ((r = sqlite3_step(dsstmt)) == SQLITE_ROW) {
+				const char *component = reinterpret_cast<const char *>(sqlite3_column_text(dsstmt, 0));
+				const char *path = reinterpret_cast<const char *>(sqlite3_column_text(dsstmt, 1));
+				if (component && path) componentDatasheets[component] = path;
+			}
+			sqlite3_finalize(dsstmt);
+		}
+	}
+
+	{
+		static const char dpsql[] = "SELECT pin, description FROM datasheet_pin_descriptions;";
+		sqlite3_stmt *dpstmt;
+		r = sqlite3_prepare_v2(sqldb, dpsql, -1, &dpstmt, nullptr);
+		if (r == SQLITE_OK) {
+			datasheetPinDescriptions.clear();
+			while ((r = sqlite3_step(dpstmt)) == SQLITE_ROW) {
+				const char *pin = reinterpret_cast<const char *>(sqlite3_column_text(dpstmt, 0));
+				const char *description = reinterpret_cast<const char *>(sqlite3_column_text(dpstmt, 1));
+				if (pin && description) datasheetPinDescriptions[pin] = description;
+			}
+			sqlite3_finalize(dpstmt);
 		}
 	}
 
@@ -511,37 +686,36 @@ bool BoardState::AddRevision(const std::string &revision) {
 	return true;
 }
 
-bool BoardState::RemoveRevision(const std::string &revision) {
+bool BoardState::RemoveRevision(std::string revision) {
 	if (!sqldb || revision.empty()) return false;
-	sqlite3_stmt *stmt;
+	if (sqlite3_exec(sqldb, "SAVEPOINT remove_revision;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+	auto rollback = [this]() {
+		sqlite3_exec(sqldb, "ROLLBACK TO remove_revision; RELEASE remove_revision;", nullptr, nullptr, nullptr);
+		return false;
+	};
 	const char *queries[] = {
 	    "DELETE FROM board_revisions WHERE revision=?;",
-	    "DELETE FROM revision_component_states WHERE revision=?;"
-	};
-	for (const char *query : queries) {
-		if (sqlite3_prepare_v2(sqldb, query, -1, &stmt, nullptr) != SQLITE_OK) return false;
-		sqlite3_bind_text(stmt, 1, revision.c_str(), -1, SQLITE_TRANSIENT);
-		int r = sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-		if (r != SQLITE_DONE) return false;
-	}
-	// A deleted revision no longer constrains user-added geometry; keep those
-	// components as board-wide additions instead of leaving them orphaned.
-	const char *unscoped[] = {
+	    "DELETE FROM revision_component_states WHERE revision=?;",
+	    "DELETE FROM revision_component_measurements WHERE revision=?;",
+	    "DELETE FROM active_revision WHERE revision=?;",
+	    // Keep geometry from deleted revisions as board-wide additions.
 	    "UPDATE user_components SET revision='' WHERE revision=?;",
 	    "UPDATE user_bga SET revision='' WHERE revision=?;"
 	};
-	for (const char *query : unscoped) {
-		if (sqlite3_prepare_v2(sqldb, query, -1, &stmt, nullptr) != SQLITE_OK) return false;
-		sqlite3_bind_text(stmt, 1, revision.c_str(), -1, SQLITE_TRANSIENT);
-		int r = sqlite3_step(stmt);
+	for (const char *query : queries) {
+		sqlite3_stmt *stmt;
+		if (sqlite3_prepare_v2(sqldb, query, -1, &stmt, nullptr) != SQLITE_OK) return rollback();
+		int r = sqlite3_bind_text(stmt, 1, revision.c_str(), -1, SQLITE_TRANSIENT);
+		if (r == SQLITE_OK) r = sqlite3_step(stmt);
 		sqlite3_finalize(stmt);
-		if (r != SQLITE_DONE) return false;
+		if (r != SQLITE_DONE) return rollback();
 	}
+	if (sqlite3_exec(sqldb, "RELEASE remove_revision;", nullptr, nullptr, nullptr) != SQLITE_OK) return rollback();
 	for (auto &uc : userComponents) if (uc.revision == revision) uc.revision.clear();
 	for (auto &bga : userBGAs) if (bga.revision == revision) bga.revision.clear();
-	if (activeRevision == revision) SetActiveRevision("");
+	if (activeRevision == revision) activeRevision.clear();
 	revisions.erase(std::remove(revisions.begin(), revisions.end(), revision), revisions.end());
+	revisionComponentMeasurements.erase(revision);
 	const std::string prefix = revision + "\x1f";
 	for (auto it = revisionComponentStates.begin(); it != revisionComponentStates.end();) {
 		if (it->first.compare(0, prefix.size(), prefix) == 0) it = revisionComponentStates.erase(it);
@@ -720,6 +894,91 @@ bool BoardState::RemoveComponentMeasurement(const std::string &original) {
 	return false;
 }
 
+bool BoardState::SetComponentMeasurement(const std::string &original, const std::string &value,
+                                         const std::string &revision) {
+	if (revision.empty()) return SetComponentMeasurement(original, value);
+	if (original.empty() || !sqldb || std::find(revisions.begin(), revisions.end(), revision) == revisions.end()) return false;
+
+	const char *sql = value.empty()
+	    ? "DELETE FROM revision_component_measurements WHERE revision=?1 AND component=?2;"
+	    : "INSERT OR REPLACE INTO revision_component_measurements(revision, component, value) "
+	      "SELECT revision, ?2, ?3 FROM board_revisions WHERE revision=?1;";
+	sqlite3_stmt *stmt;
+	if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+	int r = sqlite3_bind_text(stmt, 1, revision.c_str(), -1, SQLITE_TRANSIENT);
+	if (r == SQLITE_OK) r = sqlite3_bind_text(stmt, 2, original.c_str(), -1, SQLITE_TRANSIENT);
+	if (r == SQLITE_OK && !value.empty()) r = sqlite3_bind_text(stmt, 3, value.c_str(), -1, SQLITE_TRANSIENT);
+	if (r == SQLITE_OK) r = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (r != SQLITE_DONE || (!value.empty() && sqlite3_changes(sqldb) == 0)) return false;
+
+	if (value.empty()) {
+		auto scoped = revisionComponentMeasurements.find(revision);
+		if (scoped != revisionComponentMeasurements.end()) scoped->second.erase(original);
+	} else {
+		revisionComponentMeasurements[revision][original] = value;
+	}
+	return true;
+}
+
+const std::string &BoardState::GetAssignedComponentMeasurement(const std::string &original,
+                                                              const std::string &revision) const {
+	static const std::string empty;
+	if (revision.empty()) {
+		auto value = componentMeasurements.find(original);
+		return value == componentMeasurements.end() ? empty : value->second;
+	}
+	auto scoped = revisionComponentMeasurements.find(revision);
+	if (scoped == revisionComponentMeasurements.end()) return empty;
+	auto value = scoped->second.find(original);
+	return value == scoped->second.end() ? empty : value->second;
+}
+
+const std::string &BoardState::GetComponentMeasurement(const std::string &original) const {
+	const auto &value = GetAssignedComponentMeasurement(original, activeRevision);
+	return !activeRevision.empty() && value.empty() ? GetAssignedComponentMeasurement(original, "") : value;
+}
+
+const char BoardState::TransistorDetails::kPreBiasedBJT[] = "Pre-biased BJT";
+
+bool BoardState::TransistorDetails::IsPreBiasedBJT() const {
+	return SDL_strcasecmp(subtype.c_str(), kPreBiasedBJT) == 0 ||
+	       SDL_strcasecmp(subtype.c_str(), "PBBJT") == 0;
+}
+
+const char *BoardState::TransistorDetails::SubtypeLabel() const {
+	return IsPreBiasedBJT() ? kPreBiasedBJT : subtype.c_str();
+}
+
+BoardState::TransistorDetails BoardState::GetTransistorDetails(const std::string &original) const {
+	auto it = transistorDetails.find(original);
+	return it == transistorDetails.end() ? TransistorDetails{} : it->second;
+}
+
+bool BoardState::SetTransistorDetails(const std::string &original, const TransistorDetails &details) {
+	if (!sqldb && (!Open(true) || !Init())) return false;
+	const bool clear = details.subtype.empty();
+	const bool hasBiasResistors = details.IsPreBiasedBJT();
+	const char *sql = clear
+	    ? "DELETE FROM transistor_subtypes WHERE component=?;"
+	    : "INSERT OR REPLACE INTO transistor_subtypes(component, subtype, r1, r2) VALUES(?, ?, ?, ?);";
+	sqlite3_stmt *stmt;
+	if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+	int result = sqlite3_bind_text(stmt, 1, original.c_str(), -1, SQLITE_TRANSIENT);
+	if (result == SQLITE_OK && !clear)
+		result = sqlite3_bind_text(stmt, 2, details.subtype.c_str(), -1, SQLITE_TRANSIENT);
+	if (result == SQLITE_OK && !clear)
+		result = sqlite3_bind_text(stmt, 3, hasBiasResistors ? details.r1.c_str() : "", -1, SQLITE_TRANSIENT);
+	if (result == SQLITE_OK && !clear)
+		result = sqlite3_bind_text(stmt, 4, hasBiasResistors ? details.r2.c_str() : "", -1, SQLITE_TRANSIENT);
+	if (result == SQLITE_OK) result = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (result != SQLITE_DONE) return false;
+	if (clear) transistorDetails.erase(original);
+	else transistorDetails[original] = {details.subtype, hasBiasResistors ? details.r1 : "", hasBiasResistors ? details.r2 : ""};
+	return true;
+}
+
 bool BoardState::SetComponentType(const std::string &original, EComponentType type) {
 	if (!sqldb && !Open(true)) return false;
 	if (!Init()) return false;
@@ -755,6 +1014,76 @@ bool BoardState::RemoveComponentType(const std::string &original) {
 		return true;
 	}
 	return false;
+}
+
+bool BoardState::SetComponentICDetails(const std::string &original, const std::string &name, const std::string &top_mark) {
+	if (name.empty() && top_mark.empty()) return RemoveComponentICDetails(original);
+	if (!sqldb && !Open(true)) return false;
+	if (!Init()) return false;
+	static const char sql[] = "INSERT OR REPLACE INTO component_ic_details(component, name, top_mark) VALUES(?, ?, ?);";
+	sqlite3_stmt *stmt;
+	int r = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr);
+	if (r != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, original.c_str(), -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 2, name.c_str(), -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 3, top_mark.c_str(), -1, SQLITE_TRANSIENT);
+	r = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (r == SQLITE_DONE) {
+		componentICDetails[original] = {name, top_mark};
+		return true;
+	}
+	return false;
+}
+
+bool BoardState::RemoveComponentICDetails(const std::string &original) {
+	if (!sqldb) return false;
+	sqlite3_stmt *stmt;
+	int r = sqlite3_prepare_v2(sqldb, "DELETE FROM component_ic_details WHERE component=?;", -1, &stmt, nullptr);
+	if (r != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, original.c_str(), -1, SQLITE_TRANSIENT);
+	r = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (r == SQLITE_DONE) {
+		componentICDetails.erase(original);
+		return true;
+	}
+	return false;
+}
+
+bool BoardState::SetComponentMerge(const std::string &survivor, const std::string &absorbed) {
+	if (survivor.empty() || absorbed.empty() || survivor == absorbed) return false;
+	if (!sqldb && !Open(true)) return false;
+	if (!Init()) return false;
+	static const char sql[] = "INSERT OR REPLACE INTO component_merges(survivor, absorbed) VALUES(?, ?);";
+	sqlite3_stmt *stmt;
+	int r = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr);
+	if (r != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, survivor.c_str(), -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 2, absorbed.c_str(), -1, SQLITE_TRANSIENT);
+	r = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (r != SQLITE_DONE) return false;
+	componentMerges.erase(std::remove_if(componentMerges.begin(), componentMerges.end(),
+	    [&](const std::pair<std::string, std::string> &merge) { return merge.second == absorbed; }), componentMerges.end());
+	componentMerges.emplace_back(survivor, absorbed);
+	return true;
+}
+
+bool BoardState::RemoveComponentMerge(const std::string &survivor, const std::string &absorbed) {
+	if (!sqldb) return false;
+	static const char sql[] = "DELETE FROM component_merges WHERE survivor=? AND absorbed=?;";
+	sqlite3_stmt *stmt;
+	int r = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr);
+	if (r != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, survivor.c_str(), -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 2, absorbed.c_str(), -1, SQLITE_TRANSIENT);
+	r = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (r != SQLITE_DONE) return false;
+	componentMerges.erase(std::remove_if(componentMerges.begin(), componentMerges.end(),
+	    [&](const std::pair<std::string, std::string> &merge) { return merge.first == survivor && merge.second == absorbed; }), componentMerges.end());
+	return true;
 }
 
 bool BoardState::SetNetVoltage(const std::string &original, bool set_expected, float expected, bool set_actual, float actual) {
@@ -866,6 +1195,26 @@ bool BoardState::RemovePinEmpty(const std::string &comp_original, const std::str
 	return false;
 }
 
+bool BoardState::SetTestPadOutline(const std::string &original, TestPadOutline shape) {
+	if (original.empty() || (shape != kDefaultTestPadOutline && shape != kTestPadOutlineCircle &&
+	                         shape != kTestPadOutlineSquare)) return false;
+	if (!sqldb && (!Open(true) || !Init())) return false;
+	bool clear = shape == kDefaultTestPadOutline;
+	const char *sql = clear ? "DELETE FROM test_pad_outlines WHERE component=?;"
+	                        : "INSERT OR REPLACE INTO test_pad_outlines(component, shape) VALUES(?, ?);";
+	sqlite3_stmt *stmt;
+	int r = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr);
+	if (r != SQLITE_OK) return false;
+	r = sqlite3_bind_text(stmt, 1, original.c_str(), -1, SQLITE_TRANSIENT);
+	if (r == SQLITE_OK && !clear) r = sqlite3_bind_int(stmt, 2, shape);
+	if (r == SQLITE_OK) r = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (r != SQLITE_DONE) return false;
+	if (clear) testPadOutlines.erase(original);
+	else testPadOutlines[original] = shape;
+	return true;
+}
+
 bool BoardState::SetPinDeleted(const std::string &comp_original, const std::string &pin_number) {
 	if (!sqldb && !Open(true)) return false;
 	if (!Init()) return false;
@@ -973,6 +1322,43 @@ bool BoardState::RemovePinFunction(const std::string &comp_original, const std::
 	return false;
 }
 
+bool BoardState::SetComponentDatasheet(const std::string &comp_original, const std::string &path) {
+	if (comp_original.empty()) return false;
+	if (!sqldb && !Open(true)) return false;
+	if (!Init()) return false;
+	static const char sql[] = "INSERT OR REPLACE INTO component_datasheets(component, path) VALUES(?, ?);";
+	sqlite3_stmt *stmt;
+	int r = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr);
+	if (r != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, comp_original.c_str(), -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 2, path.c_str(), -1, SQLITE_TRANSIENT);
+	r = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (r != SQLITE_DONE) return false;
+	if (path.empty()) componentDatasheets.erase(comp_original);
+	else componentDatasheets[comp_original] = path;
+	return true;
+}
+
+bool BoardState::SetDatasheetPinDescription(const std::string &comp_original, const std::string &pin_original,
+                                            const std::string &description) {
+	if (comp_original.empty() || pin_original.empty() || description.empty()) return false;
+	if (!sqldb && !Open(true)) return false;
+	if (!Init()) return false;
+	const std::string key = comp_original + ":" + pin_original;
+	static const char sql[] = "INSERT OR REPLACE INTO datasheet_pin_descriptions(pin, description) VALUES(?, ?);";
+	sqlite3_stmt *stmt;
+	int r = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr);
+	if (r != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 2, description.c_str(), -1, SQLITE_TRANSIENT);
+	r = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (r != SQLITE_DONE) return false;
+	datasheetPinDescriptions[key] = description;
+	return true;
+}
+
 bool BoardState::SetComponentOffset(const std::string &comp_original, float dx, float dy, float angle) {
 	if (!sqldb && !Open(true)) return false;
 	if (!Init()) return false;
@@ -994,18 +1380,80 @@ bool BoardState::SetComponentOffset(const std::string &comp_original, float dx, 
 }
 
 bool BoardState::SetComponentSize(const std::string &comp_original, float w, float h) {
+	auto it = componentSizes.find(comp_original);
+	return SetComponentSize(comp_original, {w, h, it != componentSizes.end() && it->second.outlineOnly});
+}
+
+bool BoardState::SetComponentSize(const std::string &comp_original, const ComponentSize &size) {
 	if (!sqldb && !Open(true)) return false;
 	if (!Init()) return false;
-	static const char sql[] = "INSERT OR REPLACE INTO component_sizes(component, w, h) VALUES(?, ?, ?);";
+	static const char sql[] = "INSERT OR REPLACE INTO component_sizes(component, w, h, outline_only) VALUES(?, ?, ?, ?);";
 	sqlite3_stmt *stmt;
 	if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
 	sqlite3_bind_text(stmt, 1, comp_original.c_str(), -1, SQLITE_TRANSIENT);
-	sqlite3_bind_double(stmt, 2, w);
-	sqlite3_bind_double(stmt, 3, h);
+	sqlite3_bind_double(stmt, 2, size.w);
+	sqlite3_bind_double(stmt, 3, size.h);
+	sqlite3_bind_int(stmt, 4, size.outlineOnly);
 	int r = sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
 	if (r != SQLITE_DONE) return false;
-	componentSizes[comp_original] = {w, h};
+	componentSizes[comp_original] = size;
+	return true;
+}
+
+bool BoardState::RemoveComponentSize(const std::string &comp_original) {
+	if (!sqldb) return false;
+	static const char sql[] = "DELETE FROM component_sizes WHERE component=?;";
+	sqlite3_stmt *stmt;
+	if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, comp_original.c_str(), -1, SQLITE_TRANSIENT);
+	int r = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (r != SQLITE_DONE) return false;
+	componentSizes.erase(comp_original);
+	return true;
+}
+
+bool BoardState::SetAlignedPinEdges(const std::string &component, const std::array<std::string, 2> &pins,
+                                   const std::array<int, 2> &edges) {
+	if (!sqldb && !Open(true)) return false;
+	if (!Init()) return false;
+	// Write both terminals atomically. An edge of -1 restores the default position.
+	static const char sql[] = "INSERT OR REPLACE INTO aligned_pin_edges(component, pin, edge) VALUES(?1, ?2, ?3), (?1, ?4, ?5);";
+	sqlite3_stmt *stmt;
+	if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, component.c_str(), -1, SQLITE_TRANSIENT);
+	for (size_t i = 0; i < pins.size(); ++i) {
+		sqlite3_bind_text(stmt, 2 + 2 * i, pins[i].c_str(), -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt, 3 + 2 * i, edges[i]);
+	}
+	const int result = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (result != SQLITE_DONE) return false;
+	auto &saved = alignedPinEdges[component];
+	for (size_t i = 0; i < pins.size(); ++i) {
+		if (edges[i] < 0) saved.erase(pins[i]);
+		else saved[pins[i]] = edges[i];
+	}
+	if (saved.empty()) alignedPinEdges.erase(component);
+	return true;
+}
+
+bool BoardState::SetComponentPackage(const std::string &comp_original, const std::string &package) {
+	if (!sqldb && !Open(true)) return false;
+	if (!Init()) return false;
+	sqlite3_stmt *stmt;
+	const char *sql = package.empty()
+	                       ? "DELETE FROM component_packages WHERE component=?;"
+	                       : "INSERT OR REPLACE INTO component_packages(component, package) VALUES(?, ?);";
+	if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, comp_original.c_str(), -1, SQLITE_TRANSIENT);
+	if (!package.empty()) sqlite3_bind_text(stmt, 2, package.c_str(), -1, SQLITE_TRANSIENT);
+	int r = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (r != SQLITE_DONE) return false;
+	if (package.empty()) componentPackages.erase(comp_original);
+	else componentPackages[comp_original] = package;
 	return true;
 }
 
@@ -1228,6 +1676,11 @@ bool BoardState::AddUserComponentPin(const UserComponentPin &p) {
 	r = sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
 	if (r == SQLITE_DONE) {
+		auto alignment = alignedPinEdges.find(p.comp_name);
+		if (alignment != alignedPinEdges.end()) {
+			alignment->second.erase(p.comp_name + ":" + p.number);
+			if (alignment->second.empty()) alignedPinEdges.erase(alignment);
+		}
 		auto it = std::find_if(userComponentPins.begin(), userComponentPins.end(),
 		    [&](const UserComponentPin &up) { return up.comp_name == p.comp_name && up.number == p.number; });
 		if (it != userComponentPins.end()) *it = p;

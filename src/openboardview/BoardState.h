@@ -1,9 +1,11 @@
 #pragma once
 
+#include <array>
 #include <algorithm>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "ComponentTypes.h"
@@ -21,6 +23,7 @@ class BoardState {
 private:
 	std::string filename;
 	sqlite3 *sqldb = nullptr;
+	std::unordered_map<std::string, std::unordered_map<std::string, std::string>> revisionComponentMeasurements;
 
 	bool Init();
 	bool Open(bool create);
@@ -29,12 +32,25 @@ public:
 	// original board file name -> user alias
 	std::unordered_map<std::string, std::string> netRenames;
 	std::unordered_map<std::string, std::string> componentRenames;
+	struct ICDetails { std::string name; std::string topMark; };
+	std::unordered_map<std::string, ICDetails> componentICDetails;
 
 	// original component name -> measurement value (e.g. "10k", "100nF")
 	std::unordered_map<std::string, std::string> componentMeasurements;
 
+	struct TransistorDetails {
+		static const char kPreBiasedBJT[];
+		std::string subtype;
+		std::string r1;
+		std::string r2;
+		bool IsPreBiasedBJT() const;
+		const char *SubtypeLabel() const;
+	};
+	std::unordered_map<std::string, TransistorDetails> transistorDetails; // keyed by original component name
+
 	// original component name -> user-assigned type override (takes precedence over ClassifyByRefdes)
 	std::unordered_map<std::string, EComponentType> componentTypes;
+	std::vector<std::pair<std::string, std::string>> componentMerges; // survivor original -> absorbed original
 
 	// original net name -> voltage entry (expected / actual)
 	std::unordered_map<std::string, NetVoltageEntry> netVoltages;
@@ -50,7 +66,7 @@ public:
 	std::unordered_map<std::string, int> revisionComponentStates;
 	static std::string RevisionComponentKey(const std::string &revision, const std::string &component);
 	bool AddRevision(const std::string &revision);
-	bool RemoveRevision(const std::string &revision);
+	bool RemoveRevision(std::string revision);
 	bool SetActiveRevision(const std::string &revision);
 	bool SetRevisionComponentState(const std::string &revision, const std::string &component, int state);
 	bool RemoveRevisionComponentState(const std::string &revision, const std::string &component);
@@ -58,6 +74,10 @@ public:
 
 	// set of "component_original:pin_number" keys for per-pin DNP
 	std::unordered_set<std::string> pinEmpty;
+
+	enum TestPadOutline { kDefaultTestPadOutline = -1, kTestPadOutlineCircle = 0, kTestPadOutlineSquare = 1 };
+	std::unordered_map<std::string, TestPadOutline> testPadOutlines; // original component name
+	std::unordered_map<std::string, TestPadOutline> legacyTestPadShapes; // original component:original pin
 
 	// set of "component_original:pin_number" keys for pins the user has permanently deleted
 	std::unordered_set<std::string> pinDeleted;
@@ -69,10 +89,14 @@ public:
 	// name when the owning IC (or one of its pins) is selected; key format:
 	// "comp_original:pin_original_number"
 	std::unordered_map<std::string, std::string> pinFunctions;
+	std::unordered_map<std::string, std::string> componentDatasheets;
+	std::unordered_map<std::string, std::string> datasheetPinDescriptions;
 
 	struct ComponentOffset { float dx = 0.f; float dy = 0.f; float angle = 0.f; };
-	struct ComponentSize { float w = 0.f; float h = 0.f; };
+	struct ComponentSize { float w; float h; bool outlineOnly; };
 	std::unordered_map<std::string, ComponentSize> componentSizes;
+	std::unordered_map<std::string, std::unordered_map<std::string, int>> alignedPinEdges;
+	std::unordered_map<std::string, std::string> componentPackages;
 	// user-applied position/rotation keyed by original component name
 	std::unordered_map<std::string, ComponentOffset> componentOffsets;
 
@@ -104,14 +128,23 @@ public:
 
 	bool SetNetRename(const std::string &original, const std::string &alias);
 	bool SetComponentRename(const std::string &original, const std::string &alias);
+	bool SetComponentICDetails(const std::string &original, const std::string &name, const std::string &top_mark);
+	bool RemoveComponentICDetails(const std::string &original);
 	bool RemoveNetRename(const std::string &original);
 	bool RemoveComponentRename(const std::string &original);
 
 	bool SetComponentMeasurement(const std::string &original, const std::string &value);
+	bool SetComponentMeasurement(const std::string &original, const std::string &value, const std::string &revision);
 	bool RemoveComponentMeasurement(const std::string &original);
+	const std::string &GetAssignedComponentMeasurement(const std::string &original, const std::string &revision) const;
+	const std::string &GetComponentMeasurement(const std::string &original) const;
+	TransistorDetails GetTransistorDetails(const std::string &original) const;
+	bool SetTransistorDetails(const std::string &original, const TransistorDetails &details);
 
 	bool SetComponentType(const std::string &original, EComponentType type);
 	bool RemoveComponentType(const std::string &original);
+	bool SetComponentMerge(const std::string &survivor, const std::string &absorbed);
+	bool RemoveComponentMerge(const std::string &survivor, const std::string &absorbed);
 
 	bool SetNetVoltage(const std::string &original, bool set_expected, float expected, bool set_actual, float actual);
 	bool RemoveNetVoltage(const std::string &original);
@@ -121,6 +154,7 @@ public:
 
 	bool SetPinEmpty(const std::string &comp_original, const std::string &pin_number);
 	bool RemovePinEmpty(const std::string &comp_original, const std::string &pin_number);
+	bool SetTestPadOutline(const std::string &original, TestPadOutline shape);
 
 	bool SetPinDeleted(const std::string &comp_original, const std::string &pin_number);
 	bool RemovePinDeleted(const std::string &comp_original, const std::string &pin_number);
@@ -130,9 +164,16 @@ public:
 
 	bool SetPinFunction(const std::string &comp_original, const std::string &pin_original, const std::string &function);
 	bool RemovePinFunction(const std::string &comp_original, const std::string &pin_original);
+	bool SetComponentDatasheet(const std::string &comp_original, const std::string &path);
+	bool SetDatasheetPinDescription(const std::string &comp_original, const std::string &pin_original, const std::string &description);
 
 	bool SetComponentOffset(const std::string &comp_original, float dx, float dy, float angle = 0.f);
 	bool SetComponentSize(const std::string &comp_original, float w, float h);
+	bool SetComponentSize(const std::string &comp_original, const ComponentSize &size);
+	bool RemoveComponentSize(const std::string &comp_original);
+	bool SetAlignedPinEdges(const std::string &component, const std::array<std::string, 2> &pins,
+	                        const std::array<int, 2> &edges);
+	bool SetComponentPackage(const std::string &comp_original, const std::string &package);
 	bool RemoveComponentOffset(const std::string &comp_original);
 
 	bool SetPinNet(const std::string &comp_original, const std::string &pin_original, const std::string &net_name);
