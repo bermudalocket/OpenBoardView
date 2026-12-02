@@ -5,6 +5,7 @@
 
 #include "BackgroundImage.h"
 #include "PDFFile.h"
+#include "filesystem_impl.h"
 
 #include <string>
 
@@ -16,12 +17,18 @@ private:
 	const KeyBindings &keybindings;
 	Preferences::BackgroundImage backgroundImagePreferences;
 	Preferences::PDFFile pdfFilePreferences;
+	filesystem::path configPath;
+	float testPadSize = 0.f;
+	float testPadSizeDraft = 0.f;
+	bool testPadSizeSaveFailed = false;
 
 public:
 	BoardSettings(const KeyBindings &keybindings, ::BackgroundImage &backgroundImage, ::PDFFile &pdfFile);
 
+	void loadFromConfig(const filesystem::path &filepath);
+	float singlePinTestPadOutlineSize() const { return testPadSize; }
 	void menuItem();
-	void render();
+	bool render();
 };
 
 } // namespace Preferences

@@ -70,12 +70,20 @@ set(SOURCES
 	BoardView.cpp
 	BoardViewBoard.cpp
 	BoardViewContextMenu.cpp
+	BoardViewContextMenuAnnotation.cpp
+	BoardViewContextMenuComponentActions.cpp
+	BoardViewContextMenuComponent.cpp
+	BoardViewContextMenuNet.cpp
+	BoardViewContextMenuPin.cpp
+	BoardViewContextMenuTransform.cpp
 	BoardViewConfig.cpp
 	BoardViewDialogs.cpp
 	BoardViewEdits.cpp
 	BoardViewFile.cpp
 	BoardViewInput.cpp
 	BoardViewOverlay.cpp
+	BoardViewQuickEdit.cpp
+	BoardViewComponentRepair.cpp
 	BoardViewNavigation.cpp
 	BoardViewRendering.cpp
 	BoardViewSearch.cpp

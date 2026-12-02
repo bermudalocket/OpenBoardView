@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 struct BRDPart;
@@ -138,9 +140,68 @@ struct BoardView {
 	/* Context menu, sql stuff */
 	Annotations m_annotations;
 	BoardState m_boardState;
+	struct ContextMenuState {
+		char annotationBuffer[10240] = {};
+		char newAnnotationBuffer[10240] = {};
+		std::string pin;
+		std::string pinNumber;
+		std::string pinOriginalNumber;
+		std::string pinOwnerOriginal;
+		std::string componentName;
+		std::string netName;
+		std::string transistorOriginal;
+		BoardState::TransistorDetails transistorDraft;
+		bool editingCustomTransistorSubtype = false;
+		bool transistorSaveFailed = false;
+		bool hasPinContext = false;
+		Net *net = nullptr;
+		Component *component = nullptr;
+		Pin *pinEntity = nullptr;
+	};
 	void ContextMenu(void);
+	void RenderComponentContextMenu(ContextMenuState &context, const ImVec2 &pos);
+	void RenderTransistorContextMenu(ContextMenuState &context);
+	void RenderComponentTransformContextMenu(ContextMenuState &context);
+	void BuildComponentOutline(Component &part);
+	void PrepareComponentGeometry(const std::shared_ptr<Component> &part);
+	BoardState::TestPadOutline TestPadPackageOutline(const Component &part) const;
+	float DefaultTestPadOutlineSize(const Component &part) const;
+	std::array<ImVec2, 4> ComponentDisplayOutline(const Component &part) const;
+	bool ComponentOutlineContains(const Component &part, const ImVec2 &point) const;
+	bool ComponentOutlineIsValid(const Component &part) const;
+	const char *ComponentGeometryIssue(const Component &part) const;
+	ImVec2 ComponentRepairPosition(const Component &part) const;
+	bool RebuildComponentOutline(Component &part, float width, float height) const;
+	bool DoRepairComponentOutline(const std::shared_ptr<Component> &part, float width, float height);
+	float RenderComponentGeometryWarning();
+	void ComponentRepairDialog();
+	void FocusComponentForRepair(const std::shared_ptr<Component> &part);
+	SharedVector<Component> m_componentsWithGeometryIssues;
+	std::shared_ptr<Component> m_componentRepairTarget;
+	bool m_openComponentRepair = false;
+	bool m_componentRepairFailed = false;
+	float m_componentRepairWidth = 0.f;
+	float m_componentRepairHeight = 0.f;
+	void RenderComponentActionsContextMenu(ContextMenuState &context, const ImVec2 &pos);
+	void RenderNetContextMenu(ContextMenuState &context);
+	void RenderPinContextMenu(ContextMenuState &context);
+	void RenderAnnotationContextMenu(ContextMenuState &context, double tx, double ty);
 	void RenameDialog(void);
+	void ICDetailsDialog(void);
+	void OpenComponentValueDialog(const Component &component);
+	bool RenderComponentValueScope(std::string &revision);
+	bool ChangeComponentValue(const Component &component, const std::string &revision, const std::string &value);
 	void MeasurementDialog(void);
+	void QuickEditDialog(void);
+	bool AlignTwoTerminalPins(const std::shared_ptr<Component> &comp);
+	void RestoreAlignedPins(Component &comp);
+	bool m_showQuickEditDialog = false;
+	bool m_quickEditAlignPinsFailed = false;
+	std::string m_quickEditCompOriginal;
+	char m_quickEditNameBuf[128] = {};
+	std::string m_quickEditValueRevision;
+	std::string m_quickEditValue;
+	bool m_quickEditValueSaveFailed = false;
 	void VoltageDialog(void);
 	// Nets absorbed by a DoRenameNet call because the rename made them share a display name
 	// with the renamed net (empty if no collision occurred). Kept alive here so UndoRenameNet
@@ -149,6 +210,8 @@ struct BoardView {
 	NetMergeSnapshot DoRenameNet(const std::string &original, const std::string &alias);
 	void UndoRenameNet(const std::string &original, const std::string &priorAlias, const NetMergeSnapshot &absorbed);
 	void DoRenameComponent(const std::string &original, const std::string &alias);
+	void DoSetComponentICDetails(const std::string &original, const std::string &name, const std::string &topMark);
+	void DoMergeSingleTerminalComponents(const std::string &survivor, const std::string &absorbed, bool merge);
 	void DoSetComponentType(const std::string &original, EComponentType type);
 	void ApplyStickyType(std::shared_ptr<Component> comp);
 	void DoRenamePin(const std::string &comp_original, const std::string &pin_original, const std::string &alias);
@@ -190,6 +253,7 @@ struct BoardView {
 	};
 	std::deque<UndoAction> m_undoStack;
 	std::deque<UndoAction> m_redoStack;
+	std::unordered_map<std::string, std::shared_ptr<Component>> m_absorbedComponents;
 	bool m_undoRedoInProgress = false;
 	static constexpr size_t kUndoStackCap = 100;
 	void PushUndo(const std::string &label, std::function<void()> undo, std::function<void()> redo);
@@ -207,6 +271,12 @@ struct BoardView {
 		float y;
 	};
 	std::vector<ComponentMoveNeighbor> m_componentMoveNeighbors;
+	struct ComponentMoveEdgeSnap {
+		std::shared_ptr<Component> component;
+		float targetValue;
+		float guideValue;
+	};
+	std::vector<ComponentMoveEdgeSnap> m_componentMoveEdgeSnaps;
 	struct ComponentMoveSpacingCandidate {
 		std::shared_ptr<Component> first;
 		std::shared_ptr<Component> second;
@@ -217,6 +287,8 @@ struct BoardView {
 	std::vector<ComponentMoveSpacingCandidate> m_componentMoveSpacingCandidates;
 	std::shared_ptr<Component> m_componentMoveSnapTarget;
 	float m_componentMoveSnapValue = 0.f;
+	float m_componentMoveSnapGuideValue = 0.f;
+	bool m_componentMoveEdgeSnap = false;
 	bool m_componentMoveSpacingSnap = false;
 	std::shared_ptr<Component> m_componentMoveSpacingFirst;
 	std::shared_ptr<Component> m_componentMoveSpacingSecond;
@@ -229,11 +301,16 @@ struct BoardView {
 	std::string m_renameOriginal;
 	std::string m_renamePinCompOriginal;
 	char m_renameBuf[256]          = {};
+	bool m_showICDetailsDialog = false;
+	std::string m_icDetailsOriginal;
+	char m_icNameBuf[256] = {};
+	char m_icTopMarkBuf[128] = {};
 
 	bool m_showMeasurementDialog        = false;
 	std::string m_measurementCompOriginal;
-	std::string m_measurementCompDisplay;
-	char m_measurementBuf[256]          = {};
+	std::string m_measurementRevision;
+	std::string m_measurementValue;
+	bool m_measurementSaveFailed = false;
 
 	bool m_showVoltageDialog          = false;
 	std::string m_voltageDialogNetOriginal;
@@ -257,8 +334,12 @@ struct BoardView {
 	float m_addComponentH            = 40.f;
 	int   m_addComponentSide         = 0; // 0 = Top, 1 = Bottom
 	int   m_addComponentPinCount     = 2;
-	int   m_addComponentPinAxis      = 0;   // 0=Horizontal, 1=Vertical, 2=DIP
+	int   m_addComponentPinAxis      = 0;   // 0=Horizontal, 1=Vertical, 2=two rows, 3=perimeter
 	float m_addComponentPinPitch     = 50.f; // mils
+	int   m_addComponentPackage      = 0;
+	int   m_addComponentPin1Corner   = 0;
+	int   m_addComponentStyle        = 0; // 0=generic, 1=QFN, 2=BGA
+	char  m_addComponentPin1Buf[16]  = "1";
 	std::string m_addComponentRevision;
 	bool m_showRevisionDialog = false;
 	char m_revisionNameBuf[128] = {};

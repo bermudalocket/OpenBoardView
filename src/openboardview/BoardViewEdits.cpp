@@ -28,12 +28,73 @@ bool BoardView::ComponentIsPresentInActiveRevision(const Component *component) c
 	       BoardState::kRevisionAbsent;
 }
 
+bool BoardView::ChangeComponentValue(const Component &component, const std::string &revision,
+                                    const std::string &value) {
+	const std::string original = component.original_name;
+	const std::string previous = m_boardState.GetAssignedComponentMeasurement(original, revision);
+	if (previous == value) return true;
+	auto apply = [this, original, revision](const std::string &next) {
+		if (!m_boardState.SetComponentMeasurement(original, next, revision)) return false;
+		m_needsRedraw = true;
+		return true;
+	};
+	if (!apply(value)) return false;
+	std::string label = (value.empty() ? "Clear value: " : "Set value: ") + component.name;
+	if (!revision.empty()) label += " (" + revision + ")";
+	PushUndo(label, [apply, previous]() { apply(previous); }, [apply, value]() { apply(value); });
+	return true;
+}
+
 namespace {
 	struct StickyTypeEntry { const char *label; const char *prefix; };
 	constexpr StickyTypeEntry kStickyTypes[] = {
 		{"R", "R"}, {"C", "C"}, {"L", "L"}, {"D", "D"}, {"IC", "U"},
 		{"Q", "Q"}, {"Y", "Y"}, {"FL", "FL"}, {"TP", "TP"}, {"DNP", nullptr},
 	};
+
+	std::string OriginalPinKey(const Pin &pin) {
+		const std::string &owner = pin.original_component_name.empty() ? pin.component->original_name : pin.original_component_name;
+		return owner + ":" + pin.original_number;
+	}
+
+	void AbsorbNet(Net &survivor, const Net &absorbed) {
+		survivor.merged_original_names.push_back(absorbed.original_name);
+		survivor.merged_original_names.insert(survivor.merged_original_names.end(),
+		    absorbed.merged_original_names.begin(), absorbed.merged_original_names.end());
+		for (const auto &pin : absorbed.pins) {
+			pin->net = &survivor;
+			survivor.pins.push_back(pin);
+		}
+	}
+
+	std::array<std::string, 2> TwoTerminalPinKeys(const Component &comp) {
+		std::array<std::string, 2> keys = {{OriginalPinKey(*comp.pins[0]), OriginalPinKey(*comp.pins[1])}};
+		if (keys[0] == keys[1]) keys[1] += ":2";
+		return keys;
+	}
+
+	Point EdgeMidpoint(const Component &comp, int edge) {
+		const ImVec2 &a = comp.outline[edge];
+		const ImVec2 &b = comp.outline[(edge + 1) % comp.outline.size()];
+		return Point(a.x * 0.5f + b.x * 0.5f, a.y * 0.5f + b.y * 0.5f);
+	}
+
+	std::array<Point, 2> AlignedPinPositions(const Component &comp, const std::array<int, 2> &edges) {
+		// Use the same inset at both ends and keep the existing pad sizes.
+		const float radius = std::max({0.f, comp.pins[0]->diameter, comp.pins[1]->diameter});
+		std::array<Point, 2> positions = {{comp.pins[0]->position, comp.pins[1]->position}};
+		for (size_t i = 0; i < positions.size(); ++i) {
+			if (edges[i] < 0) continue;
+			const Point end = EdgeMidpoint(comp, edges[i]);
+			const Point opposite = EdgeMidpoint(comp, (edges[i] + 2) % 4);
+			const double dx = double(opposite.x) - end.x;
+			const double dy = double(opposite.y) - end.y;
+			const double length = std::hypot(dx, dy);
+			const double inset = length > 0.0 ? std::min(double(radius) / length, 1.0 / 3.0) : 0.0;
+			positions[i] = Point(float(end.x + dx * inset), float(end.y + dy * inset));
+		}
+		return positions;
+	}
 }
 
 void BoardView::MoveComponentBy(std::shared_ptr<Component> comp, float dx, float dy, bool includePins) {
@@ -84,7 +145,14 @@ void BoardView::RotateComponentBy(std::shared_ptr<Component> comp, float angle_d
 }
 
 void BoardView::ResizeComponentTo(std::shared_ptr<Component> comp, float target_w, float target_h) {
-	if (!comp || target_w <= 0.f || target_h <= 0.f) return;
+	if (!comp || !std::isfinite(target_w) || !std::isfinite(target_h) ||
+	    target_w <= 0.f || target_h <= 0.f) return;
+	auto saved = m_boardState.componentSizes.find(comp->original_name);
+	if (saved != m_boardState.componentSizes.end() && saved->second.outlineOnly) {
+		if (RebuildComponentOutline(*comp, target_w, target_h)) RestoreAlignedPins(*comp);
+		return;
+	}
+	if (!comp->outline_done) return;
 	// Use the longer outline edge as the package width axis. Some outline builders
 	// start with a short edge (notably two-pad passives), so edge 0->1 is not reliable.
 	float axis_x = 0.f, axis_y = 0.f, axis_len = 0.f;
@@ -133,7 +201,7 @@ void BoardView::ResizeComponentTo(std::shared_ptr<Component> comp, float target_
 	for (auto &pin : comp->pins) pin->diameter *= pad_scale;
 	if (comp->pins.size() == 2 &&
 	    (comp->component_type == kComponentTypeResistor || comp->component_type == kComponentTypeCapacitor ||
-	     comp->component_type == kComponentTypeInductor)) {
+	     IsInductorType(comp->component_type))) {
 		// Pin::diameter is rendered and hit-tested as a radius. Keep each pad circle
 		// fully inside the package body, with its outer edge tangent to the short end.
 		float pad_radius = std::min(target_h * 0.5f, target_w / 6.f);
@@ -163,15 +231,83 @@ void BoardView::ResizeComponentTo(std::shared_ptr<Component> comp, float target_
 	}
 	comp->outline_done = true;
 	comp->saved_size_applied = true;
+	RestoreAlignedPins(*comp);
+}
+
+bool BoardView::AlignTwoTerminalPins(const std::shared_ptr<Component> &comp) {
+	if (!comp || comp->pins.size() != 2 || !ComponentOutlineIsValid(*comp)) return false;
+	const std::array<Point, 2> oldPositions = {{comp->pins[0]->position, comp->pins[1]->position}};
+	const double pinDx = double(oldPositions[1].x) - oldPositions[0].x;
+	const double pinDy = double(oldPositions[1].y) - oldPositions[0].y;
+
+	// Pick the long axis. On a square footprint, use the direction of the existing pin pair.
+	double length[2], direction[2];
+	for (int edge = 0; edge < 2; ++edge) {
+		const Point a = EdgeMidpoint(*comp, edge), b = EdgeMidpoint(*comp, edge + 2);
+		const double dx = double(b.x) - a.x, dy = double(b.y) - a.y;
+		length[edge] = std::hypot(dx, dy);
+		if (!(length[edge] > 0.0)) return false;
+		direction[edge] = (pinDx * dx + pinDy * dy) / length[edge];
+	}
+	int axis = length[1] > length[0] ? 1 : 0;
+	if (std::abs(length[0] - length[1]) < 0.001 * length[axis])
+		axis = std::abs(direction[1]) > std::abs(direction[0]) ? 1 : 0;
+	const int firstEdge = direction[axis] < 0.0 ? axis + 2 : axis;
+	const std::array<int, 2> edges = {{firstEdge, (firstEdge + 2) % 4}};
+	const auto positions = AlignedPinPositions(*comp, edges);
+	const std::array<std::shared_ptr<Pin>, 2> pins = {{comp->pins[0], comp->pins[1]}};
+	const auto keys = TwoTerminalPinKeys(*comp);
+	const auto saved = m_boardState.alignedPinEdges.find(comp->original_name);
+	std::array<int, 2> oldEdges = {{-1, -1}};
+	if (saved != m_boardState.alignedPinEdges.end()) {
+		for (size_t i = 0; i < keys.size(); ++i) {
+			auto edge = saved->second.find(keys[i]);
+			if (edge != saved->second.end()) oldEdges[i] = edge->second;
+		}
+	}
+	if (oldEdges == edges &&
+	    positions[0].x == oldPositions[0].x && positions[0].y == oldPositions[0].y &&
+	    positions[1].x == oldPositions[1].x && positions[1].y == oldPositions[1].y) return true;
+
+	const std::string original = comp->original_name;
+	auto apply = [this, original, keys, pins](const std::array<int, 2> &edgeValues,
+	                                        const std::array<Point, 2> &pinPositions) {
+		if (!m_boardState.SetAlignedPinEdges(original, keys, edgeValues)) return false;
+		for (size_t i = 0; i < pins.size(); ++i) pins[i]->position = pinPositions[i];
+		m_needsRedraw = true;
+		return true;
+	};
+	if (!apply(edges, positions)) return false;
+	PushUndo("Align pins: " + comp->name,
+	    [apply, oldEdges, oldPositions]() { apply(oldEdges, oldPositions); },
+	    [apply, edges, positions]() { apply(edges, positions); });
+	return true;
+}
+
+void BoardView::RestoreAlignedPins(Component &comp) {
+	if (comp.pins.size() != 2) return;
+	const auto saved = m_boardState.alignedPinEdges.find(comp.original_name);
+	if (saved == m_boardState.alignedPinEdges.end() || !ComponentOutlineIsValid(comp)) return;
+	const auto keys = TwoTerminalPinKeys(comp);
+	std::array<int, 2> edges = {{-1, -1}};
+	for (size_t i = 0; i < edges.size(); ++i) {
+		auto edge = saved->second.find(keys[i]);
+		if (edge != saved->second.end()) edges[i] = edge->second;
+	}
+	const auto positions = AlignedPinPositions(comp, edges);
+	for (size_t i = 0; i < positions.size(); ++i) comp.pins[i]->position = positions[i];
 }
 
 void BoardView::DoRenamePin(const std::string &comp_original, const std::string &pin_original, const std::string &alias) {
 	if (!m_board) return;
 	for (auto &pin : m_board->Pins()) {
 		if (!pin->component) continue;
-		if (pin->component->original_name == comp_original && pin->original_number == pin_original) {
+		const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+		if (owner == comp_original && pin->original_number == pin_original) {
 			std::string effective = (alias.empty() || alias == pin_original) ? pin_original : alias;
-			if (pin->name == pin->number) pin->name = effective;
+			const bool nameFollowsNumber = pin->original_name.empty() ? pin->name == pin->number :
+			    pin->original_name == pin->original_number;
+			if (nameFollowsNumber) pin->name = effective;
 			pin->number = effective;
 			break;
 		}
@@ -198,12 +334,22 @@ std::shared_ptr<Net> BoardView::FindOrCreateNetByOriginalName(const std::string 
 	for (auto &net : m_board->Nets()) {
 		if (net->original_name == net_original_name) return net;
 	}
+	for (auto &net : m_board->Nets()) {
+		const auto &names = net->merged_original_names;
+		if (std::find(names.begin(), names.end(), net_original_name) != names.end()) return net;
+	}
 
 	// Create the net on the fly
 	auto target_net            = std::make_shared<Net>();
-	target_net->name           = net_original_name;
+	auto rename = m_boardState.netRenames.find(net_original_name);
+	target_net->name           = rename == m_boardState.netRenames.end() ? net_original_name : rename->second;
 	target_net->original_name  = net_original_name;
 	target_net->board_side     = kBoardSideBoth;
+	for (const auto &net : m_board->Nets()) {
+		if (net->name != target_net->name) continue;
+		AbsorbNet(*net, *target_net);
+		return net;
+	}
 	ClassifyNetPowerGround(*target_net);
 	m_board->Nets().push_back(target_net);
 	return target_net;
@@ -215,7 +361,9 @@ void BoardView::DoSetPinNet(const std::string &comp_original, const std::string 
 	std::shared_ptr<Net> target_net = FindOrCreateNetByOriginalName(net_original_name);
 
 	for (auto &pin : m_board->Pins()) {
-		if (!pin->component || pin->component->original_name != comp_original) continue;
+		if (!pin->component) continue;
+		const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+		if (owner != comp_original) continue;
 		if (pin->original_number != pin_original) continue;
 
 		if (pin->net) {
@@ -243,7 +391,9 @@ void BoardView::PushPinNetUndo(const std::string &comp_original, const std::stri
 	std::string oldNetOriginal;
 	bool hadNet = false;
 	for (auto &pin : m_board->Pins()) {
-		if (!pin->component || pin->component->original_name != comp_original) continue;
+		if (!pin->component) continue;
+		const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+		if (owner != comp_original) continue;
 		if (pin->original_number != pin_original) continue;
 		if (pin->net) { hadNet = true; oldNetOriginal = pin->net->original_name; }
 		break;
@@ -257,7 +407,9 @@ void BoardView::PushPinNetUndo(const std::string &comp_original, const std::stri
 		    // No previous net to restore via DoSetPinNet (it has no "detach" path) --
 		    // replicate the detach steps inline instead.
 		    for (auto &pin : m_board->Pins()) {
-			    if (!pin->component || pin->component->original_name != comp_original) continue;
+			    if (!pin->component) continue;
+			    const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+			    if (owner != comp_original) continue;
 			    if (pin->original_number != pin_original) continue;
 			    if (pin->net) {
 				    auto &npins = pin->net->pins;
@@ -311,10 +463,12 @@ void BoardView::CommitComponentMove() {
 	m_componentMoveAxis     = 0;
 	m_componentMoveSnapTarget.reset();
 	m_componentMoveNeighbors.clear();
+	m_componentMoveEdgeSnaps.clear();
 	m_componentMoveSpacingCandidates.clear();
 	m_componentMoveSpacingSnap = false;
 	m_componentMoveSpacingFirst.reset();
 	m_componentMoveSpacingSecond.reset();
+	m_componentMoveEdgeSnap = false;
 	m_componentMoveActive   = false;
 	m_dragging_token        = 0;
 	m_draggingLastFrame     = false;
@@ -364,6 +518,7 @@ void BoardView::Redo() {
 
 void BoardView::ApplyRenames() {
 	if (!m_board) return;
+	m_absorbedComponents.clear();
 	for (auto &net : m_board->Nets()) {
 		auto it = m_boardState.netRenames.find(net->original_name);
 		if (it != m_boardState.netRenames.end()) {
@@ -385,52 +540,14 @@ void BoardView::ApplyRenames() {
 				continue;
 			}
 			auto &survivor = found->second;
-			for (auto &p : (*it)->pins) {
-				p->net = survivor.get();
-				survivor->pins.push_back(p);
-			}
+			AbsorbNet(*survivor, **it);
 			it = nets.erase(it);
 		}
 	}
-	for (auto &comp : m_board->Components()) {
-		auto it = m_boardState.componentRenames.find(comp->original_name);
-		if (it != m_boardState.componentRenames.end()) {
-			comp->name = it->second;
-		}
-	}
-	for (auto &comp : m_board->Components()) {
-		auto it = m_boardState.componentTypes.find(comp->original_name);
-		if (it != m_boardState.componentTypes.end()) {
-			comp->component_type = it->second;
-		}
-	}
-	// Migration: boards renamed under the pre-consolidation code path kept their original
-	// component_type even after their REFDES prefix changed (renaming never used to touch
-	// component_type). Self-heal any component with no explicit type override by reclassifying
-	// from its current, possibly-renamed REFDES — explicit overrides above always win.
-	for (auto &comp : m_board->Components()) {
-		if (m_boardState.componentTypes.count(comp->original_name)) continue;
-		EComponentType classified = ClassifyByRefdes(comp->name);
-		if (classified != kComponentTypeUnknown && classified != comp->component_type)
-			comp->component_type = classified;
-	}
-	for (auto &pin : m_board->Pins()) {
-		if (!pin->component || pin->original_number.empty()) continue;
-		std::string key = pin->component->original_name + ":" + pin->original_number;
-		auto it = m_boardState.pinRenames.find(key);
-		if (it != m_boardState.pinRenames.end()) {
-			if (pin->name == pin->original_number) pin->name = it->second;
-			pin->number = it->second;
-		}
-	}
-	for (auto &comp : m_board->Components()) {
-		auto it = m_boardState.componentOffsets.find(comp->original_name);
-		if (it != m_boardState.componentOffsets.end()) {
-			MoveComponentBy(comp, it->second.dx, it->second.dy);
-			if (it->second.angle != 0.f) RotateComponentBy(comp, it->second.angle);
-		}
-	}
-	// Apply pin net overrides (must come after BGAs are reconstituted)
+	const size_t nativeComponentCount = m_board->Components().size();
+	// Start file-native pads at the default radius; custom pads already store their radius.
+	for (auto &pin : m_board->Pins()) pin->diameter = 7;
+
 	// Reconstitute user-added components (skip any already present to avoid duplicates)
 	for (auto &uc : m_boardState.userComponents) {
 		bool found = false;
@@ -492,6 +609,46 @@ void BoardView::ApplyRenames() {
 		}
 	}
 
+	// Apply metadata after both board-file and user-added parts exist.
+	for (auto &comp : m_board->Components()) {
+		auto it = m_boardState.componentRenames.find(comp->original_name);
+		if (it != m_boardState.componentRenames.end()) {
+			comp->name = it->second;
+		}
+	}
+	for (auto &comp : m_board->Components()) {
+		auto it = m_boardState.componentTypes.find(comp->original_name);
+		if (it != m_boardState.componentTypes.end()) {
+			comp->component_type = it->second;
+		}
+	}
+	for (auto &comp : m_board->Components()) {
+		auto it = m_boardState.componentICDetails.find(comp->original_name);
+		if (it != m_boardState.componentICDetails.end()) {
+			comp->ic_name = it->second.name;
+			comp->top_mark = it->second.topMark;
+		}
+	}
+	// Migration: boards renamed under the pre-consolidation code path kept their original
+	// component_type even after their REFDES prefix changed (renaming never used to touch
+	// component_type). Self-heal any component with no explicit type override by reclassifying
+	// from its current, possibly-renamed REFDES — explicit overrides above always win.
+	for (auto &comp : m_board->Components()) {
+		if (m_boardState.componentTypes.count(comp->original_name)) continue;
+		EComponentType classified = ClassifyByRefdes(comp->name);
+		if (classified != kComponentTypeUnknown && classified != comp->component_type)
+			comp->component_type = classified;
+	}
+	for (auto &pin : m_board->Pins()) {
+		if (!pin->component || pin->original_number.empty()) continue;
+		std::string key = pin->component->original_name + ":" + pin->original_number;
+		auto it = m_boardState.pinRenames.find(key);
+		if (it != m_boardState.pinRenames.end()) {
+			if (pin->name == pin->original_number) pin->name = it->second;
+			pin->number = it->second;
+		}
+	}
+
 	for (auto &pin : m_board->Pins()) {
 		if (!pin->component || pin->original_number.empty()) continue;
 		std::string key = pin->component->original_name + ":" + pin->original_number;
@@ -545,6 +702,41 @@ void BoardView::ApplyRenames() {
 		    }), boardPins.end());
 	}
 
+	for (size_t i = 0; i < nativeComponentCount; ++i) {
+		const auto &comp = m_board->Components()[i];
+		if (comp->is_dummy()) continue;
+		auto offset = m_boardState.componentOffsets.find(comp->original_name);
+		// The live rotate tool pivots about the footprint center. Reconstruct it
+		// from board-file coordinates before replaying a saved transform.
+		if (comp->pins.empty() || offset != m_boardState.componentOffsets.end())
+			BuildComponentOutline(*comp);
+		if (offset != m_boardState.componentOffsets.end()) {
+			const auto &saved = offset->second;
+			MoveComponentBy(comp, saved.dx, saved.dy);
+			if (saved.angle != 0.f) RotateComponentBy(comp, saved.angle);
+		}
+	}
+	// Reconstitute saved single-terminal merges after per-pin overrides have been applied
+	// against each pin's original board-file owner.
+	for (const auto &merge : m_boardState.componentMerges) {
+		std::shared_ptr<Component> survivor, absorbed;
+		for (auto &comp : m_board->Components()) {
+			if (comp->original_name == merge.first) survivor = comp;
+			if (comp->original_name == merge.second) absorbed = comp;
+		}
+		if (!survivor || !absorbed || absorbed->pins.empty()) continue;
+		for (auto &pin : absorbed->pins) {
+			pin->original_component_name = absorbed->original_name;
+			pin->component = survivor;
+			survivor->pins.push_back(pin);
+		}
+		absorbed->pins.clear();
+		survivor->outline_done = false;
+		auto &components = m_board->Components();
+		components.erase(std::remove(components.begin(), components.end(), absorbed), components.end());
+		m_absorbedComponents[merge.second] = absorbed;
+	}
+
 	searcher.setNets(m_board->Nets());
 	searcher.setParts(m_board->Components());
 	std::vector<std::string> netnames;
@@ -555,6 +747,52 @@ void BoardView::ApplyRenames() {
 	scparts.setDictionary(partnames);
 }
 
+void BoardView::DoMergeSingleTerminalComponents(const std::string &survivorName, const std::string &absorbedName, bool merge) {
+	if (!m_board) return;
+	std::shared_ptr<Component> survivor, absorbed;
+	for (auto &comp : m_board->Components()) {
+		if (comp->original_name == survivorName) survivor = comp;
+		if (comp->original_name == absorbedName) absorbed = comp;
+	}
+	if (merge) {
+		if (!survivor || !absorbed || survivor->pins.size() != 1 || absorbed->pins.size() != 1) return;
+		auto pin = absorbed->pins.front();
+		pin->original_component_name = absorbedName;
+		pin->component = survivor;
+		survivor->pins.push_back(pin);
+		absorbed->pins.clear();
+		auto &components = m_board->Components();
+		components.erase(std::remove(components.begin(), components.end(), absorbed), components.end());
+		m_absorbedComponents[absorbedName] = absorbed;
+		m_boardState.SetComponentMerge(survivorName, absorbedName);
+		survivor->outline_done = false;
+	} else {
+		if (!absorbed) {
+			auto saved = m_absorbedComponents.find(absorbedName);
+			if (saved != m_absorbedComponents.end()) absorbed = saved->second;
+		}
+		if (!survivor || survivor->pins.size() != 2 || !absorbed) return;
+		auto pinIt = std::find_if(survivor->pins.begin(), survivor->pins.end(),
+		    [&](const std::shared_ptr<Pin> &candidate) { return candidate->original_component_name == absorbedName; });
+		if (pinIt == survivor->pins.end()) return;
+		auto pin = *pinIt;
+		survivor->pins.erase(std::remove(survivor->pins.begin(), survivor->pins.end(), pin), survivor->pins.end());
+		pin->original_component_name.clear();
+		pin->component = absorbed;
+		absorbed->pins.push_back(pin);
+		m_board->Components().push_back(absorbed);
+		m_absorbedComponents.erase(absorbedName);
+		m_boardState.RemoveComponentMerge(survivorName, absorbedName);
+		survivor->outline_done = false;
+		absorbed->outline_done = false;
+	}
+	searcher.setParts(m_board->Components());
+	std::vector<std::string> partnames;
+	for (auto &part : m_board->Components()) partnames.push_back(part->name);
+	scparts.setDictionary(partnames);
+	m_needsRedraw = true;
+}
+
 void BoardView::SaveViewState() {
 	if (!m_board || !m_validBoard) return;
 
@@ -563,7 +801,7 @@ void BoardView::SaveViewState() {
 
 	std::string pinKey;
 	if (m_pinSelected && m_pinSelected->component && !m_pinSelected->original_number.empty())
-		pinKey = m_pinSelected->component->original_name + ":" + m_pinSelected->original_number;
+		pinKey = (m_pinSelected->original_component_name.empty() ? m_pinSelected->component->original_name : m_pinSelected->original_component_name) + ":" + m_pinSelected->original_number;
 
 	m_boardState.SetViewState(m_scale, m_dx, m_dy, m_rotation);
 	m_boardState.SetSelection(selected, pinKey);
@@ -591,7 +829,8 @@ void BoardView::RestoreViewState() {
 	if (!m_boardState.selectedPin.empty()) {
 		for (auto &pin : m_board->Pins()) {
 			if (!pin->component || pin->original_number.empty()) continue;
-			if (pin->component->original_name + ":" + pin->original_number == m_boardState.selectedPin) {
+			const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+			if (owner + ":" + pin->original_number == m_boardState.selectedPin) {
 				m_pinSelected = pin;
 				break;
 			}
@@ -626,10 +865,7 @@ BoardView::NetMergeSnapshot BoardView::DoRenameNet(const std::string &original, 
 	auto &nets = m_board->Nets();
 	for (auto it = nets.begin(); it != nets.end(); ) {
 		if (*it == net || (*it)->name != net->name) { ++it; continue; }
-		for (auto &p : (*it)->pins) {
-			p->net = net.get();
-			net->pins.push_back(p);
-		}
+		AbsorbNet(*net, **it);
 		absorbed.push_back(*it);
 		it = nets.erase(it);
 	}
@@ -652,6 +888,13 @@ void BoardView::UndoRenameNet(const std::string &original, const std::string &pr
 	if (!survivor) return;
 
 	for (auto &restored : absorbed) {
+		auto &names = survivor->merged_original_names;
+		auto belongsToRestored = [&](const std::string &name) {
+			const auto &restoredNames = restored->merged_original_names;
+			return name == restored->original_name ||
+			       std::find(restoredNames.begin(), restoredNames.end(), name) != restoredNames.end();
+		};
+		names.erase(std::remove_if(names.begin(), names.end(), belongsToRestored), names.end());
 		for (auto &p : restored->pins) {
 			p->net = restored.get();
 			survivor->pins.erase(std::remove(survivor->pins.begin(), survivor->pins.end(), p), survivor->pins.end());
@@ -682,6 +925,20 @@ void BoardView::DoRenameComponent(const std::string &original, const std::string
 	std::vector<std::string> partnames;
 	for (auto &p : m_board->Components()) partnames.push_back(p->name);
 	scparts.setDictionary(partnames);
+}
+
+void BoardView::DoSetComponentICDetails(const std::string &original, const std::string &name, const std::string &topMark) {
+	if (!m_board) return;
+	for (auto &comp : m_board->Components()) {
+		if (comp->original_name == original) {
+			comp->ic_name = name;
+			comp->top_mark = topMark;
+			break;
+		}
+	}
+	if (name.empty() && topMark.empty()) m_boardState.RemoveComponentICDetails(original);
+	else m_boardState.SetComponentICDetails(original, name, topMark);
+	m_needsRedraw = true;
 }
 
 void BoardView::DoSetComponentType(const std::string &original, EComponentType type) {

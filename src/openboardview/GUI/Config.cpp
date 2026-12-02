@@ -1,5 +1,7 @@
 #include "Config.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -65,6 +67,58 @@ void Config::SetXZZPCBKey(const std::string &keytext) {
 }
 
 void Config::readFromConfig(Confparse &obvconfig) {
+	static const QuickValueButton defaultQuickValues[] = {
+	    {"0\xCE\xA9", "0", 0}, {"1\xCE\xA9", "1", 0}, {"10\xCE\xA9", "10", 0},
+	    {"100\xCE\xA9", "100", 0}, {"1k", "1k", 0}, {"10k", "10k", 0},
+	    {"100k", "100k", 0}, {"1M", "1M", 0},
+	    {"1n", "1n", 1}, {"100n", "100n", 1}, {"1\xCE\xBC", "1u", 1},
+	    {"100nF", "100nF", 1}, {"120nF", "120nF", 1}, {"470nF", "470nF", 1},
+	    {"1uF", "1uF", 1}, {"2uF", "2uF", 1}, {"2.2uF", "2.2uF", 1}, {"4.7uF", "4.7uF", 1},
+	    {"1n", "1n", 2}, {"1\xCE\xBC", "1u", 2}, {"1p", "1p", 2}, {"1m", "1m", 2},
+	};
+	static const QuickResizeButton defaultQuickResize[] = {
+	    {"0201", 23.62f, 11.81f, 0}, {"0402", 39.37f, 19.69f, 0}, {"0603", 62.99f, 31.50f, 0},
+	    {"0805", 78.74f, 49.21f, 0}, {"1008", 98.43f, 78.74f, 0}, {"1206", 125.98f, 62.99f, 0},
+	    {"1210", 125.98f, 98.43f, 0}, {"2010", 196.85f, 98.43f, 0}, {"2512", 250.00f, 125.98f, 0},
+	    {"SOT-23-3", 114.17f, 51.18f, 3},
+	};
+	char quickKey[64];
+	int quickCount = obvconfig.ParseInt("quickValueButtonCount", sizeof(defaultQuickValues) / sizeof(defaultQuickValues[0]));
+	quickCount = std::max(0, std::min(128, quickCount));
+	quickValueButtons.clear();
+	for (int i = 0; i < quickCount; ++i) {
+		const QuickValueButton &fallback = i < static_cast<int>(sizeof(defaultQuickValues) / sizeof(defaultQuickValues[0]))
+		                                       ? defaultQuickValues[i]
+		                                       : QuickValueButton{"", "", 2};
+		QuickValueButton button = fallback;
+		snprintf(quickKey, sizeof(quickKey), "quickValueLabel%d", i);
+		button.label = obvconfig.ParseStr(quickKey, fallback.label.c_str());
+		snprintf(quickKey, sizeof(quickKey), "quickValueValue%d", i);
+		button.value = obvconfig.ParseStr(quickKey, fallback.value.c_str());
+		snprintf(quickKey, sizeof(quickKey), "quickValueMode%d", i);
+		button.mode = obvconfig.ParseInt(quickKey, fallback.mode);
+		if (button.mode < 0 || button.mode > 2) button.mode = 2;
+		quickValueButtons.push_back(button);
+	}
+	quickCount = obvconfig.ParseInt("quickResizeButtonCount", sizeof(defaultQuickResize) / sizeof(defaultQuickResize[0]));
+	quickCount = std::max(0, std::min(128, quickCount));
+	quickResizeButtons.clear();
+	for (int i = 0; i < quickCount; ++i) {
+		const QuickResizeButton &fallback = i < static_cast<int>(sizeof(defaultQuickResize) / sizeof(defaultQuickResize[0]))
+	                                           ? defaultQuickResize[i]
+	                                           : QuickResizeButton{"", 50.f, 50.f, 0};
+		QuickResizeButton button = fallback;
+		snprintf(quickKey, sizeof(quickKey), "quickResizeLabel%d", i);
+		button.label = obvconfig.ParseStr(quickKey, fallback.label.c_str());
+		snprintf(quickKey, sizeof(quickKey), "quickResizeWidth%d", i);
+		button.width = static_cast<float>(obvconfig.ParseDouble(quickKey, fallback.width));
+		snprintf(quickKey, sizeof(quickKey), "quickResizeHeight%d", i);
+		button.height = static_cast<float>(obvconfig.ParseDouble(quickKey, fallback.height));
+		snprintf(quickKey, sizeof(quickKey), "quickResizePinCount%d", i);
+		button.pinCount = std::max(0, obvconfig.ParseInt(quickKey, fallback.pinCount));
+		quickResizeButtons.push_back(button);
+	}
+
 	// Special test here, in case we've already set the dpi from external
 	// such as command line.
 	if (getDPI() == 0) dpi = obvconfig.ParseInt("dpi", 100);
@@ -159,6 +213,28 @@ void Config::readFromConfig(Confparse &obvconfig) {
 }
 
 void Config::writeToConfig(Confparse &obvconfig) {
+	char quickKey[64];
+	obvconfig.WriteInt("quickValueButtonCount", static_cast<int>(quickValueButtons.size()));
+	for (size_t i = 0; i < quickValueButtons.size(); ++i) {
+		snprintf(quickKey, sizeof(quickKey), "quickValueLabel%u", static_cast<unsigned int>(i));
+		obvconfig.WriteStr(quickKey, quickValueButtons[i].label.c_str());
+		snprintf(quickKey, sizeof(quickKey), "quickValueValue%u", static_cast<unsigned int>(i));
+		obvconfig.WriteStr(quickKey, quickValueButtons[i].value.c_str());
+		snprintf(quickKey, sizeof(quickKey), "quickValueMode%u", static_cast<unsigned int>(i));
+		obvconfig.WriteInt(quickKey, quickValueButtons[i].mode);
+	}
+	obvconfig.WriteInt("quickResizeButtonCount", static_cast<int>(quickResizeButtons.size()));
+	for (size_t i = 0; i < quickResizeButtons.size(); ++i) {
+		snprintf(quickKey, sizeof(quickKey), "quickResizeLabel%u", static_cast<unsigned int>(i));
+		obvconfig.WriteStr(quickKey, quickResizeButtons[i].label.c_str());
+		snprintf(quickKey, sizeof(quickKey), "quickResizeWidth%u", static_cast<unsigned int>(i));
+		obvconfig.WriteFloat(quickKey, quickResizeButtons[i].width);
+		snprintf(quickKey, sizeof(quickKey), "quickResizeHeight%u", static_cast<unsigned int>(i));
+		obvconfig.WriteFloat(quickKey, quickResizeButtons[i].height);
+		snprintf(quickKey, sizeof(quickKey), "quickResizePinCount%u", static_cast<unsigned int>(i));
+		obvconfig.WriteInt(quickKey, quickResizeButtons[i].pinCount);
+	}
+
 	obvconfig.WriteInt("dpi", dpi);
 	obvconfig.WriteInt("windowX", windowX);
 	obvconfig.WriteInt("windowY", windowY);

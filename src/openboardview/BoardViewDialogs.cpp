@@ -10,6 +10,7 @@
 #include "imgui/misc/cpp/imgui_stdlib.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -17,6 +18,41 @@
 #include <memory>
 #include <string>
 #include <vector>
+
+namespace {
+	std::string NormalizeMeasurement(const std::string &value, EComponentType type) {
+		std::string normalized = value;
+		for (char &ch : normalized) if (ch == 'K') ch = 'k';
+
+		if (type == kComponentTypeCapacitor && normalized.size() > 1) {
+			auto canonicalizePrefix = [](char ch) -> char {
+				switch (static_cast<char>(std::tolower(static_cast<unsigned char>(ch)))) {
+					case 'p': return 'p';
+					case 'n': return 'n';
+					case 'u': return 'u';
+					case 'm': return 'm';
+					default: return '\0';
+				}
+			};
+
+			char &last = normalized.back();
+			if (std::tolower(static_cast<unsigned char>(last)) == 'f' && normalized.size() > 2) {
+				char prefix = canonicalizePrefix(normalized[normalized.size() - 2]);
+				if (prefix) {
+					normalized[normalized.size() - 2] = prefix;
+					last = 'F';
+				}
+			} else {
+				char prefix = canonicalizePrefix(last);
+				if (prefix) {
+					last = prefix;
+					normalized += 'F';
+				}
+			}
+		}
+		return normalized;
+	}
+}
 
 void BoardView::RenameDialog() {
 	if (ImGui::BeginPopupModal("Rename##rendiag", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -108,56 +144,125 @@ void BoardView::RenameDialog() {
 	}
 }
 
-void BoardView::MeasurementDialog() {
-	if (ImGui::BeginPopupModal("Set Measurement##measdiag", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-		ImGui::Text("Component: %s", m_measurementCompDisplay.c_str());
-		ImGui::TextDisabled("e.g. 10k, 100nF, 1N4148, 3.3V");
-		ImGui::SetNextItemWidth(300);
-		if (ImGui::IsWindowAppearing()) {
-			if (m_measurementBuf[0] == '\0') {
-				const char *clip = ImGui::GetClipboardText();
-				if (clip && clip[0]) {
-					strncpy(m_measurementBuf, clip, sizeof(m_measurementBuf) - 1);
-					m_measurementBuf[sizeof(m_measurementBuf) - 1] = '\0';
-				}
-			}
-			ImGui::SetKeyboardFocusHere();
-		}
-		bool commit = ImGui::InputText("Value##measdiaginput", m_measurementBuf, sizeof(m_measurementBuf), ImGuiInputTextFlags_EnterReturnsTrue);
-		ImGui::Spacing();
-		std::string measOriginal = m_measurementCompOriginal;
-		auto oldMeasIt = m_boardState.componentMeasurements.find(measOriginal);
-		std::string oldMeas = (oldMeasIt != m_boardState.componentMeasurements.end()) ? oldMeasIt->second : "";
-		auto applyMeas = [this, measOriginal](const std::string &val) {
-			if (val.empty()) m_boardState.RemoveComponentMeasurement(measOriginal);
-			else              m_boardState.SetComponentMeasurement(measOriginal, val);
-		};
-		if (ImGui::Button("Apply") || commit) {
-			// Normalize K → k (both mean kilo in electrical notation; 'K' is never used for anything else here)
-			for (char *p = m_measurementBuf; *p; ++p) if (*p == 'K') *p = 'k';
-			std::string newMeas = m_measurementBuf;
-			applyMeas(newMeas);
-			PushUndo("Set value: " + measOriginal + " = " + newMeas,
-			    [applyMeas, oldMeas]() { applyMeas(oldMeas); },
-			    [applyMeas, newMeas]() { applyMeas(newMeas); });
-			m_needsRedraw = true;
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("Clear")) {
-			applyMeas("");
-			PushUndo("Clear value: " + measOriginal,
-			    [applyMeas, oldMeas]() { applyMeas(oldMeas); },
-			    [applyMeas]() { applyMeas(""); });
-			m_needsRedraw = true;
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("Cancel")) {
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::EndPopup();
+void BoardView::ICDetailsDialog() {
+	if (m_showICDetailsDialog) {
+		ImGui::OpenPopup("IC Name and Top Mark");
+		m_showICDetailsDialog = false;
 	}
+	if (!ImGui::BeginPopupModal("IC Name and Top Mark", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+	ImGui::Text("Component: %s", m_icDetailsOriginal.c_str());
+	ImGui::SetNextItemWidth(320.f);
+	bool commit = ImGui::InputText("IC name##icdetails", m_icNameBuf, sizeof(m_icNameBuf), ImGuiInputTextFlags_EnterReturnsTrue);
+	ImGui::SetNextItemWidth(320.f);
+	commit = ImGui::InputText("Top mark##icdetails", m_icTopMarkBuf, sizeof(m_icTopMarkBuf), ImGuiInputTextFlags_EnterReturnsTrue) || commit;
+	ImGui::Spacing();
+	std::string original = m_icDetailsOriginal;
+	auto oldIt = m_boardState.componentICDetails.find(original);
+	std::string oldName = oldIt == m_boardState.componentICDetails.end() ? "" : oldIt->second.name;
+	std::string oldTopMark = oldIt == m_boardState.componentICDetails.end() ? "" : oldIt->second.topMark;
+	if (ImGui::Button("Apply") || commit) {
+		std::string name = m_icNameBuf;
+		std::string topMark = m_icTopMarkBuf;
+		DoSetComponentICDetails(original, name, topMark);
+		PushUndo("Set IC details: " + original,
+		    [this, original, oldName, oldTopMark]() { DoSetComponentICDetails(original, oldName, oldTopMark); },
+		    [this, original, name, topMark]() { DoSetComponentICDetails(original, name, topMark); });
+		ImGui::CloseCurrentPopup();
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("Clear")) {
+		DoSetComponentICDetails(original, "", "");
+		PushUndo("Clear IC details: " + original,
+		    [this, original, oldName, oldTopMark]() { DoSetComponentICDetails(original, oldName, oldTopMark); },
+		    [this, original]() { DoSetComponentICDetails(original, "", ""); });
+		ImGui::CloseCurrentPopup();
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+	ImGui::EndPopup();
+}
+
+void BoardView::OpenComponentValueDialog(const Component &component) {
+	m_measurementCompOriginal = component.original_name;
+	m_measurementRevision = m_boardState.activeRevision;
+	m_measurementValue = m_boardState.GetAssignedComponentMeasurement(m_measurementCompOriginal, m_measurementRevision);
+	m_measurementSaveFailed = false;
+	m_showMeasurementDialog = true;
+}
+
+bool BoardView::RenderComponentValueScope(std::string &revision) {
+	if (m_boardState.revisions.empty()) return false;
+	bool changed = false;
+	ImGui::SetNextItemWidth(DPI(190));
+	if (ImGui::BeginCombo("Value for", revision.empty() ? "Board default" : revision.c_str())) {
+		if (ImGui::Selectable("Board default##default_value", revision.empty()) && !revision.empty()) {
+			revision.clear();
+			changed = true;
+		}
+		for (const auto &name : m_boardState.revisions) {
+			ImGui::PushID(name.c_str());
+			if (ImGui::Selectable(name.c_str(), name == revision) && name != revision) {
+				revision = name;
+				changed = true;
+			}
+			ImGui::PopID();
+		}
+		ImGui::EndCombo();
+	}
+	return changed;
+}
+
+void BoardView::MeasurementDialog() {
+	if (!ImGui::BeginPopupModal("Set Measurement##measdiag", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+
+	const Component *comp = nullptr;
+	if (m_board) {
+		for (const auto &candidate : m_board->Components()) {
+			if (candidate->original_name == m_measurementCompOriginal) {
+				comp = candidate.get();
+				break;
+			}
+		}
+	}
+	if (!comp) {
+		ImGui::TextDisabled("Component is no longer available.");
+		if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+		ImGui::EndPopup();
+		return;
+	}
+
+	ImGui::Text("Component: %s", comp->name.c_str());
+	if (RenderComponentValueScope(m_measurementRevision)) {
+		m_measurementValue = m_boardState.GetAssignedComponentMeasurement(m_measurementCompOriginal, m_measurementRevision);
+		m_measurementSaveFailed = false;
+	}
+	ImGui::TextDisabled("e.g. 10k, 100nF, 1N4148, 3.3V");
+	const std::string &boardValue = m_boardState.GetAssignedComponentMeasurement(m_measurementCompOriginal, "");
+	std::string hint;
+	if (!m_measurementRevision.empty() && !boardValue.empty()) hint = "Board default: " + boardValue;
+	ImGui::SetNextItemWidth(DPI(300));
+	if (ImGui::IsWindowAppearing()) {
+		if (m_measurementValue.empty() && hint.empty()) {
+			const char *clip = ImGui::GetClipboardText();
+			if (clip && clip[0]) m_measurementValue = clip;
+		}
+		ImGui::SetKeyboardFocusHere();
+	}
+	const bool commit = ImGui::InputTextWithHint("Value##measdiaginput", hint.c_str(), &m_measurementValue,
+	                                           ImGuiInputTextFlags_EnterReturnsTrue);
+	ImGui::Spacing();
+	const bool apply = ImGui::Button("Apply") || commit;
+	ImGui::SameLine();
+	const bool clear = ImGui::Button(m_measurementRevision.empty() ? "Clear" : "Use board default");
+	if (apply || clear) {
+		const std::string next = clear ? "" : NormalizeMeasurement(m_measurementValue, comp->component_type);
+		m_measurementSaveFailed = !ChangeComponentValue(*comp, m_measurementRevision, next);
+		if (!m_measurementSaveFailed) ImGui::CloseCurrentPopup();
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+	if (m_measurementSaveFailed) ImGui::TextUnformatted("Could not save the value.");
+	ImGui::EndPopup();
 }
 
 void BoardView::VoltageDialog() {
@@ -240,6 +345,8 @@ static bool IsPassiveShunt(const std::shared_ptr<Component> &c) {
 	switch (c->component_type) {
 		case kComponentTypeResistor:
 		case kComponentTypeInductor:
+		case kComponentTypeRFInductor:
+		case kComponentTypeFerriteBead:
 		case kComponentTypeFuse:
 		case kComponentTypeEMIFilter:
 			return true;
@@ -293,9 +400,8 @@ std::string BoardView::BuildCxnJSON(std::shared_ptr<Component> root, Net *focusN
 	auto emitPeer = [&](const std::shared_ptr<Component> &peer, const std::string &peerPinName, Net *net) -> std::string {
 		std::string s = "{ \"refdes\": \"" + cxnJsonEscape(peer->name) + "\"";
 		if (IsPassiveShunt(peer)) {
-			auto mit = m_boardState.componentMeasurements.find(peer->original_name);
-			if (mit != m_boardState.componentMeasurements.end() && !mit->second.empty())
-				s += ", \"value\": \"" + cxnJsonEscape(mit->second) + "\"";
+			const auto &value = m_boardState.GetComponentMeasurement(peer->original_name);
+			if (!value.empty()) s += ", \"value\": \"" + cxnJsonEscape(value) + "\"";
 			std::vector<Component *> visited = {root.get(), peer.get()};
 			std::string toNet = resolveThroughNet(peer, net, visited, depth - 1);
 			if (!toNet.empty()) s += ", \"to\": \"" + cxnJsonEscape(toNet) + "\"";
@@ -927,6 +1033,7 @@ std::shared_ptr<Component> BoardView::MakeUserComponent(const BoardState::UserCo
 	auto comp           = std::make_shared<Component>();
 	comp->name          = uc.name;
 	comp->original_name = uc.name;
+	comp->component_type = ClassifyByRefdes(uc.name);
 	comp->revision      = uc.revision;
 	comp->board_side    = (uc.side == 0) ? kBoardSideTop : kBoardSideBottom;
 	comp->mount_type    = Component::kMountTypeSMD;
@@ -959,6 +1066,7 @@ BoardView::MakeBGAComponent(const BoardState::UserBGA &bga) {
 	auto comp           = std::make_shared<Component>();
 	comp->name          = bga.name;
 	comp->original_name = bga.name;
+	comp->component_type = ClassifyByRefdes(bga.name);
 	comp->revision      = bga.revision;
 	comp->board_side    = (bga.side == 0) ? kBoardSideTop : kBoardSideBottom;
 	comp->mount_type    = Component::kMountTypeSMD;
@@ -1080,176 +1188,179 @@ std::shared_ptr<Component> BoardView::DuplicateComponent(Component *src) {
 }
 
 void BoardView::AddComponentDialog() {
-	if (!m_showAddComponentDialog) return;
-	ImGui::OpenPopup("Add Component");
-	if (ImGui::BeginPopupModal("Add Component", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-
-		const char *sides[] = {"Top", "Bottom"};
-
-		ImGui::InputText("Name", m_addComponentNameBuf, sizeof(m_addComponentNameBuf));
-		ImGui::Combo("Side", &m_addComponentSide, sides, 2);
-		std::string revisionPreview = m_addComponentRevision.empty() ? "All revisions" : m_addComponentRevision;
-		if (ImGui::BeginCombo("Revision", revisionPreview.c_str())) {
-			if (ImGui::Selectable("All revisions", m_addComponentRevision.empty())) m_addComponentRevision.clear();
-			for (const auto &revision : m_boardState.revisions)
-				if (ImGui::Selectable(revision.c_str(), m_addComponentRevision == revision)) m_addComponentRevision = revision;
-			ImGui::EndCombo();
-		}
-		ImGui::Separator();
-
-		bool nameEmpty = (m_addComponentNameBuf[0] == '\0');
-		bool placeComp = false, placeBGA = false;
-
-		if (ImGui::BeginTabBar("##addcomptabs")) {
-
-			// ── Component tab ──────────────────────────────────────────────
-			if (ImGui::BeginTabItem("Component")) {
-				ImGui::InputFloat("Width",  &m_addComponentW, 1.f, 10.f, "%.1f");
-				ImGui::InputFloat("Height", &m_addComponentH, 1.f, 10.f, "%.1f");
-
-				ImGui::Text("Package:");
-				static const struct { const char *lbl; float w, h; } pkgQ[] = {
-				    {"0201", 20, 10}, {"0402", 40, 20}, {"0603", 60, 30},
-				    {"0805", 80, 50}, {"1206", 120, 60}, {"1210", 120, 100},
-				    {"2010", 200, 100}, {"2512", 250, 120},
-				};
-				bool first = true;
-				for (const auto &q : pkgQ) {
-					if (!first) ImGui::SameLine();
-					first = false;
-					if (ImGui::SmallButton(q.lbl)) { m_addComponentW = q.w; m_addComponentH = q.h; }
-				}
-
-				ImGui::Separator();
-				ImGui::Text("Pins:");
-				ImGui::InputInt("Count##pins", &m_addComponentPinCount);
-				if (m_addComponentPinCount < 1)  m_addComponentPinCount = 1;
-				if (m_addComponentPinCount > 128) m_addComponentPinCount = 128;
-
-				const char *axes[] = {"Horizontal", "Vertical", "DIP (both rows)"};
-				ImGui::Combo("Layout##pinaxis", &m_addComponentPinAxis, axes, 3);
-
-				ImGui::InputFloat("Pitch (mils)##pinpitch", &m_addComponentPinPitch, 1.f, 10.f, "%.1f");
-				if (m_addComponentPinPitch < 1.f) m_addComponentPinPitch = 1.f;
-
-				ImGui::Text("Pitch presets:");
-				static const struct { const char *lbl; float pitch; } pitchPresets[] = {
-				    {"100mil", 100.f}, {"50mil", 50.f}, {"39mil/1mm", 39.37f},
-				    {"20mil/0.5mm", 19.69f}, {"16mil/0.4mm", 15.75f},
-				};
-				bool ppfirst = true;
-				for (const auto &p : pitchPresets) {
-					if (!ppfirst) ImGui::SameLine();
-					ppfirst = false;
-					if (ImGui::SmallButton(p.lbl)) m_addComponentPinPitch = p.pitch;
-				}
-
-				ImGui::Separator();
-				{
-					float span;
-					if (m_addComponentPinAxis == 2) {
-						int perRow = (m_addComponentPinCount + 1) / 2;
-						span = (perRow - 1) * m_addComponentPinPitch;
-						ImGui::Text("DIP: 2x%d = %d pins, row span %.0f mils (%.2f mm)",
-						    perRow, m_addComponentPinCount, span, span * 0.0254f);
-					} else {
-						span = (m_addComponentPinCount - 1) * m_addComponentPinPitch;
-						ImGui::Text("%d pins, span %.0f mils (%.2f mm)",
-						    m_addComponentPinCount, span, span * 0.0254f);
-					}
-				}
-				ImGui::Text("Body: %.0f × %.0f mils  (%.2f × %.2f mm)",
-				    m_addComponentW, m_addComponentH,
-				    m_addComponentW * 0.0254f, m_addComponentH * 0.0254f);
-
-				ImGui::Spacing();
-				if (ImGui::Button("Cancel##comp")) {
-					m_showAddComponentDialog = false;
-					ImGui::CloseCurrentPopup();
-				}
-				ImGui::SameLine();
-				if (nameEmpty) ImGui::BeginDisabled();
-				if (ImGui::Button("Place##comp")) placeComp = true;
-				if (nameEmpty) ImGui::EndDisabled();
-
-				ImGui::EndTabItem();
-			}
-
-			// ── BGA Builder tab ────────────────────────────────────────────
-			if (ImGui::BeginTabItem("BGA Builder")) {
-				ImGui::InputInt("Rows", &m_addBGARows);
-				ImGui::InputInt("Cols", &m_addBGACols);
-				if (m_addBGARows < 1)  m_addBGARows = 1;
-				if (m_addBGACols < 1)  m_addBGACols = 1;
-				if (m_addBGARows > 52) m_addBGARows = 52; // JEDEC max (skipped letters)
-				if (m_addBGACols > 99) m_addBGACols = 99;
-
-				ImGui::InputFloat("Pitch (mils)", &m_addBGAPitch, 1.f, 5.f, "%.1f");
-				if (m_addBGAPitch < 1.f) m_addBGAPitch = 1.f;
-
-				ImGui::Text("Pitch presets:");
-				static const struct { const char *lbl; float pitch; } pitchQ[] = {
-				    {"0.4mm", 15.75f}, {"0.5mm", 19.69f}, {"0.65mm", 25.59f},
-				    {"0.8mm", 31.50f}, {"1.0mm", 39.37f}, {"1.27mm", 50.0f},
-				};
-				bool pfirst = true;
-				for (const auto &p : pitchQ) {
-					if (!pfirst) ImGui::SameLine();
-					pfirst = false;
-					if (ImGui::SmallButton(p.lbl)) m_addBGAPitch = p.pitch;
-				}
-
-				ImGui::InputFloat("Ball dia (mils)", &m_addBGABallD, 0.5f, 2.f, "%.1f");
-				if (m_addBGABallD < 1.f) m_addBGABallD = 1.f;
-
-				ImGui::InputFloat("Package padding (mils)", &m_addBGAPadding, 1.f, 5.f, "%.1f");
-				if (m_addBGAPadding < 0.f) m_addBGAPadding = 0.f;
-
-				ImGui::Separator();
-				float pkgW = (m_addBGACols - 1) * m_addBGAPitch + 2.f * m_addBGAPadding;
-				float pkgH = (m_addBGARows - 1) * m_addBGAPitch + 2.f * m_addBGAPadding;
-				int   nballs = m_addBGARows * m_addBGACols;
-				ImGui::Text("%d×%d = %d balls,  %.0f×%.0f mils  (%.2f×%.2f mm)",
-				    m_addBGARows, m_addBGACols, nballs,
-				    pkgW, pkgH,
-				    pkgW * 0.0254f, pkgH * 0.0254f);
-
-				ImGui::Spacing();
-				if (ImGui::Button("Cancel##bga")) {
-					m_showAddComponentDialog = false;
-					ImGui::CloseCurrentPopup();
-				}
-				ImGui::SameLine();
-				if (nameEmpty) ImGui::BeginDisabled();
-				if (ImGui::Button("Place##bga")) placeBGA = true;
-				if (nameEmpty) ImGui::EndDisabled();
-
-				ImGui::EndTabItem();
-			}
-
-			ImGui::EndTabBar();
-		}
-
-		if (placeComp) {
-			m_addComponentMode       = true;
-			m_showAddComponentDialog = false;
-			ImGui::CloseCurrentPopup();
-		}
-		if (placeBGA) {
-			m_addBGAMode             = true;
-			m_showAddComponentDialog = false;
-			ImGui::CloseCurrentPopup();
-		}
-
-		ImGui::EndPopup();
+	if (m_showAddComponentDialog) {
+		ImGui::OpenPopup("Place Component");
+		m_showAddComponentDialog = false;
 	}
+	if (!ImGui::BeginPopup("Place Component", ImGuiWindowFlags_AlwaysAutoResize)) return;
+
+	const char *sides[] = {"Top", "Bottom"};
+	ImGui::InputText("Name", m_addComponentNameBuf, sizeof(m_addComponentNameBuf));
+	ImGui::InputInt("Terminals / pads / pins", &m_addComponentPinCount);
+	m_addComponentPinCount = std::max(1, std::min(256, m_addComponentPinCount));
+	ImGui::Combo("Side", &m_addComponentSide, sides, 2);
+	std::string revisionPreview = m_addComponentRevision.empty() ? "All revisions" : m_addComponentRevision;
+	if (ImGui::BeginCombo("Revision", revisionPreview.c_str())) {
+		if (ImGui::Selectable("All revisions", m_addComponentRevision.empty())) m_addComponentRevision.clear();
+		for (const auto &revision : m_boardState.revisions)
+			if (ImGui::Selectable(revision.c_str(), m_addComponentRevision == revision)) m_addComponentRevision = revision;
+		ImGui::EndCombo();
+	}
+
+	// Package choices follow common package families while still allowing a generic footprint.
+	static const char *smallPackages[] = {"Generic", "0201", "0402", "0603", "0805", "1206", "1210", "2010", "2512"};
+	static const char *threePackages[] = {"Generic 3-pin", "SOT-23"};
+	static const char *fourPackages[] = {"Generic 4-pad", "Crystal", "Dual inductor", "Filter"};
+	static const char *fivePackages[] = {"Generic 5-pin", "SOT-23-5", "QFN", "BGA"};
+	static const char *manyPackages[] = {"Generic", "QFN", "BGA"};
+	if (m_addComponentPinCount == 2) {
+		m_addComponentPackage = std::max(0, std::min(m_addComponentPackage, 8));
+		ImGui::Combo("Package", &m_addComponentPackage, smallPackages, 9);
+	} else if (m_addComponentPinCount == 3) {
+		m_addComponentPackage = std::max(0, std::min(m_addComponentPackage, 1));
+		ImGui::Combo("Package", &m_addComponentPackage, threePackages, 2);
+	} else if (m_addComponentPinCount == 4) {
+		m_addComponentPackage = std::max(0, std::min(m_addComponentPackage, 3));
+		ImGui::Combo("Package", &m_addComponentPackage, fourPackages, 4);
+	} else if (m_addComponentPinCount == 5) {
+		m_addComponentPackage = std::min(m_addComponentPackage, 3);
+		ImGui::Combo("Package", &m_addComponentPackage, fivePackages, 4);
+		m_addComponentStyle = (m_addComponentPackage >= 2) ? m_addComponentPackage - 1 : 0;
+	}
+	else
+		ImGui::Combo("Package", &m_addComponentStyle, manyPackages, 3);
+
+	if (m_addComponentPinCount == 2 && m_addComponentPackage > 0) {
+		static const float dims[][2] = {{0,0}, {20,10}, {40,20}, {60,30}, {80,50}, {120,60}, {120,100}, {200,100}, {250,120}};
+		m_addComponentW = dims[m_addComponentPackage][0];
+		m_addComponentH = dims[m_addComponentPackage][1];
+		m_addComponentPinAxis = 0;
+		m_addComponentPinPitch = m_addComponentW;
+	} else if (m_addComponentPinCount == 3 && m_addComponentPackage == 1) {
+		m_addComponentW = 70.f; m_addComponentH = 60.f; m_addComponentPinAxis = 3;
+	} else if (m_addComponentPinCount == 4 && m_addComponentPackage > 0) {
+		m_addComponentW = (m_addComponentPackage == 1) ? 80.f : 100.f;
+		m_addComponentH = (m_addComponentPackage == 1) ? 40.f : 60.f;
+		m_addComponentPinAxis = 3;
+	} else if (m_addComponentPinCount == 5 && m_addComponentPackage == 1) {
+		m_addComponentW = 80.f; m_addComponentH = 70.f; m_addComponentPinAxis = 3;
+	} else if (m_addComponentPinCount >= 5 && m_addComponentStyle == 1) {
+		m_addComponentPinAxis = 3;
+	} else if (m_addComponentPinCount >= 5 && m_addComponentStyle == 2) {
+		m_addComponentPin1Buf[0] = 'A'; m_addComponentPin1Buf[1] = '1'; m_addComponentPin1Buf[2] = '\0';
+		int rows = 1, cols = m_addComponentPinCount;
+		for (int r = 1; r <= static_cast<int>(std::sqrt(static_cast<float>(m_addComponentPinCount))); ++r)
+			if (m_addComponentPinCount % r == 0) { rows = r; cols = m_addComponentPinCount / r; }
+		m_addBGARows = rows; m_addBGACols = cols;
+		m_addComponentW = (cols - 1) * m_addBGAPitch + 2.f * m_addBGAPadding;
+		m_addComponentH = (rows - 1) * m_addBGAPitch + 2.f * m_addBGAPadding;
+	}
+
+	if (m_addComponentPinCount >= 5 && m_addComponentStyle == 2) {
+		ImGui::InputFloat("Ball pitch (mils)", &m_addBGAPitch, 1.f, 5.f, "%.1f");
+		ImGui::InputFloat("Ball diameter (mils)", &m_addBGABallD, 0.5f, 2.f, "%.1f");
+		ImGui::InputFloat("Body margin (mils)", &m_addBGAPadding, 1.f, 5.f, "%.1f");
+		m_addBGAPitch = std::max(1.f, m_addBGAPitch);
+		m_addBGABallD = std::max(1.f, m_addBGABallD);
+		m_addBGAPadding = std::max(0.f, m_addBGAPadding);
+		m_addComponentW = (m_addBGACols - 1) * m_addBGAPitch + 2.f * m_addBGAPadding;
+		m_addComponentH = (m_addBGARows - 1) * m_addBGAPitch + 2.f * m_addBGAPadding;
+		const char *corners[] = {"Top left", "Top right", "Bottom right", "Bottom left"};
+		ImGui::Combo("Ball A1 corner", &m_addComponentPin1Corner, corners, 4);
+		ImGui::TextUnformatted("Ball A1 is marked in the selected corner.");
+	} else {
+		if (m_addComponentPinCount != 2) {
+			const char *layouts[] = {"Horizontal", "Vertical", "Two rows", "Perimeter (QFN)"};
+			ImGui::Combo("Layout", &m_addComponentPinAxis, layouts, 4);
+			ImGui::InputFloat("Pin pitch (mils)", &m_addComponentPinPitch, 1.f, 10.f, "%.1f");
+			m_addComponentPinPitch = std::max(1.f, m_addComponentPinPitch);
+		}
+		const char *corners[] = {"Top left", "Top right", "Bottom right", "Bottom left"};
+		ImGui::Combo("Pin 1 corner", &m_addComponentPin1Corner, corners, 4);
+		ImGui::InputText("Pin 1 label", m_addComponentPin1Buf, sizeof(m_addComponentPin1Buf));
+		ImGui::InputFloat("Body width (mils)", &m_addComponentW, 1.f, 10.f, "%.1f");
+		ImGui::InputFloat("Body height (mils)", &m_addComponentH, 1.f, 10.f, "%.1f");
+		m_addComponentW = std::max(1.f, m_addComponentW);
+		m_addComponentH = std::max(1.f, m_addComponentH);
+	}
+
+	// Schematic preview, scaled to the available preview rectangle.
+	ImGui::Separator();
+	ImGui::TextUnformatted("Preview");
+	ImGui::BeginChild("##newcomponentpreview", ImVec2(260.f, 150.f), true);
+	ImDrawList *draw = ImGui::GetWindowDrawList();
+	ImVec2 p0 = ImGui::GetWindowPos();
+	ImVec2 avail = ImGui::GetContentRegionAvail();
+	float scale = std::min((avail.x - 36.f) / std::max(1.f, m_addComponentW), (avail.y - 30.f) / std::max(1.f, m_addComponentH));
+	if (m_addComponentPinCount >= 5 && m_addComponentStyle == 2) scale = std::min(scale, 5.f);
+	float hw = m_addComponentW * scale * 0.5f, hh = m_addComponentH * scale * 0.5f;
+	ImVec2 center(p0.x + ImGui::GetStyle().WindowPadding.x + avail.x * 0.5f,
+	              p0.y + ImGui::GetStyle().WindowPadding.y + avail.y * 0.5f);
+	draw->AddRect(ImVec2(center.x-hw, center.y-hh), ImVec2(center.x+hw, center.y+hh), IM_COL32(220,220,220,255));
+	if (m_addComponentPinCount >= 5 && m_addComponentStyle == 2) {
+		int pin1Row = m_addComponentPin1Corner >= 2 ? m_addBGARows - 1 : 0;
+		int pin1Col = (m_addComponentPin1Corner == 1 || m_addComponentPin1Corner == 2) ? m_addBGACols - 1 : 0;
+		for (int r = 0; r < m_addBGARows; ++r) for (int c = 0; c < m_addBGACols; ++c) {
+			float x = center.x + (c - (m_addBGACols-1)*0.5f) * std::min(m_addBGAPitch*scale, 8.f);
+			float y = center.y + (r - (m_addBGARows-1)*0.5f) * std::min(m_addBGAPitch*scale, 8.f);
+			draw->AddCircleFilled(ImVec2(x,y), 2.5f,
+			                      (r == pin1Row && c == pin1Col) ? IM_COL32(255,100,90,255) : IM_COL32(220,180,80,255));
+			if (r == pin1Row && c == pin1Col)
+				draw->AddText(ImVec2(x + 4.f, y + 3.f), IM_COL32(255,180,160,255), "A1");
+		}
+	} else {
+		for (int i = 0; i < m_addComponentPinCount; ++i) {
+			float x = center.x, y = center.y;
+			int firstIndex = 0;
+			if (m_addComponentPinAxis == 0 && (m_addComponentPin1Corner == 1 || m_addComponentPin1Corner == 2))
+				firstIndex = m_addComponentPinCount - 1;
+			if (m_addComponentPinAxis == 1 && m_addComponentPin1Corner >= 2)
+				firstIndex = m_addComponentPinCount - 1;
+			if (m_addComponentPinAxis == 3) {
+				float perimeter = 2.f * (m_addComponentW + m_addComponentH);
+				float cornerDistance[] = {0.f, m_addComponentW, m_addComponentW + m_addComponentH,
+				                          2.f * m_addComponentW + m_addComponentH};
+				float d = cornerDistance[m_addComponentPin1Corner] + perimeter * i / m_addComponentPinCount;
+				d = std::fmod(d, perimeter);
+				if (d < m_addComponentW) { x = center.x-hw+d*scale; y = center.y-hh; }
+				else if ((d -= m_addComponentW) < m_addComponentH) { x = center.x+hw; y = center.y-hh+d*scale; }
+				else if ((d -= m_addComponentH) < m_addComponentW) { x = center.x+hw-d*scale; y = center.y+hh; }
+				else { d -= m_addComponentW; x = center.x-hw; y = center.y+hh-d*scale; }
+			} else if (m_addComponentPinAxis == 2) {
+				int rowCount = (m_addComponentPinCount + 1) / 2;
+				int row = i / rowCount, col = i % rowCount;
+				x = center.x + (col - (rowCount-1)*0.5f) * 8.f;
+				y = center.y + (row == 0 ? -hh : hh);
+			} else {
+				float n = std::max(1, m_addComponentPinCount - 1);
+				if (m_addComponentPinAxis == 1) y += (i - n*0.5f) * 8.f;
+				else x += (i - n*0.5f) * 8.f;
+			}
+			draw->AddCircleFilled(ImVec2(x,y), 4.f, i == firstIndex ? IM_COL32(255,100,90,255) : IM_COL32(120,190,240,255));
+			if (i == firstIndex) draw->AddText(ImVec2(x + 5.f, y + 3.f), IM_COL32(255,180,160,255), m_addComponentPin1Buf);
+		}
+	}
+	ImGui::EndChild();
+
+	bool nameEmpty = m_addComponentNameBuf[0] == '\0';
+	if (ImGui::Button("Cancel")) { m_showAddComponentDialog = false; ImGui::CloseCurrentPopup(); }
+	ImGui::SameLine();
+	if (nameEmpty) ImGui::BeginDisabled();
+	if (ImGui::Button("Place on board")) {
+		if (m_addComponentPinCount >= 5 && m_addComponentStyle == 2) m_addBGAMode = true;
+		else m_addComponentMode = true;
+		m_showAddComponentDialog = false;
+		ImGui::CloseCurrentPopup();
+	}
+	if (nameEmpty) ImGui::EndDisabled();
+	ImGui::EndPopup();
 }
 
 void BoardView::RevisionDialog() {
 	if (!m_showRevisionDialog) return;
 	ImGui::OpenPopup("Board Revisions");
 	if (ImGui::BeginPopupModal("Board Revisions", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-		ImGui::TextWrapped("Create named revisions to track component population and revision-only parts.");
+		ImGui::TextWrapped("Create named revisions to track component values, population, and revision-only parts.");
 		ImGui::SetNextItemWidth(220.f);
 		ImGui::InputText("##revision_name", m_revisionNameBuf, sizeof(m_revisionNameBuf));
 		ImGui::SameLine();
@@ -1269,9 +1380,8 @@ void BoardView::RevisionDialog() {
 			}
 			ImGui::EndListBox();
 		}
-		if (ImGui::Button("Delete selected") && !m_revisionSelected.empty()) {
-			std::string revision = m_revisionSelected;
-			m_boardState.RemoveRevision(revision);
+		if (ImGui::Button("Delete selected") && !m_revisionSelected.empty() && m_boardState.RemoveRevision(m_revisionSelected)) {
+			const std::string revision = m_revisionSelected;
 			for (auto &comp : m_board->Components()) if (comp->revision == revision) comp->revision.clear();
 			if (m_addComponentRevision == revision) m_addComponentRevision.clear();
 			if (m_contextRevision == revision) m_contextRevision.clear();

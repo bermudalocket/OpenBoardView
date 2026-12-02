@@ -83,7 +83,9 @@ void BoardView::Update() {
 		SearchComponent();
 		ContextMenu();
 		RenameDialog();
+		ICDetailsDialog();
 		MeasurementDialog();
+		QuickEditDialog();
 		VoltageDialog();
 		CxnExportDialog();
 		FineTuneDialog();
@@ -135,6 +137,13 @@ void BoardView::Update() {
 				m_wantsQuit = true;
 			}
 			ImGui::EndMenu();
+		}
+		if (m_validBoard) {
+			if (ImGui::Button("Add Component")) {
+				m_addComponentRevision = m_boardState.activeRevision;
+				m_showAddComponentDialog = true;
+			}
+			AddComponentDialog();
 		}
 		if (m_validBoard && ImGui::BeginMenu(m_boardState.activeRevision.empty() ? "Revision: All" :
 		                                      ("Revision: " + m_boardState.activeRevision).c_str())) {
@@ -429,7 +438,7 @@ void BoardView::Update() {
 		};
 
 		keyboardPreferences.render();
-		boardSettings.render();
+		if (boardSettings.render()) m_needsRedraw = true;
 
 		if (m_showSearch && m_file) {
 			ImGui::OpenPopup("Search for Component / Network");
@@ -542,6 +551,7 @@ void BoardView::Update() {
 	ImGui::PopStyleVar();
 	ImGui::PopStyleVar();
 
+	m_menu_height += RenderComponentGeometryWarning();
 	if (!config.showInfoPanel) {
 		m_board_surface = ImVec2(io.DisplaySize.x, io.DisplaySize.y - (m_status_height + m_menu_height));
 	} else {
@@ -578,37 +588,50 @@ void BoardView::Update() {
 			ImDrawList *guide = ImGui::GetWindowDrawList();
 			const float offset = 14.f / m_scale;
 			const float tick = 5.f / m_scale;
-			float aValue = (m_componentMoveAxis == 1) ? m_componentMoveSpacingFirst->centerpoint.x : m_componentMoveSpacingFirst->centerpoint.y;
-			float bValue = (m_componentMoveAxis == 1) ? m_componentMoveSpacingSecond->centerpoint.x : m_componentMoveSpacingSecond->centerpoint.y;
-			float low = std::min(std::min(aValue, bValue), m_componentMoveSnapValue);
-			float high = std::max(std::max(aValue, bValue), m_componentMoveSnapValue);
+			std::shared_ptr<Component> ordered[3] = {
+			    m_componentMoveSpacingFirst, m_componentMoving, m_componentMoveSpacingSecond};
+			std::sort(ordered, ordered + 3, [this](const std::shared_ptr<Component> &a, const std::shared_ptr<Component> &b) {
+				return m_componentMoveAxis == 1 ? a->centerpoint.x < b->centerpoint.x : a->centerpoint.y < b->centerpoint.y;
+			});
 			if (m_componentMoveAxis == 1) {
 				float lineY = m_componentMoving->centerpoint.y + offset;
-				guide->AddLine(CoordToScreen(low, lineY), CoordToScreen(high, lineY), IM_COL32(255, 170, 55, 245), 2.f);
-				for (float x : {aValue, bValue, m_componentMoveSnapValue})
+				float firstEdge = ordered[0]->omax.x;
+				float middleLow = ordered[1]->omin.x;
+				float middleHigh = ordered[1]->omax.x;
+				float lastEdge = ordered[2]->omin.x;
+				guide->AddLine(CoordToScreen(firstEdge, lineY), CoordToScreen(lastEdge, lineY), IM_COL32(255, 170, 55, 245), 2.f);
+				for (float x : {firstEdge, middleLow, middleHigh, lastEdge})
 					guide->AddLine(CoordToScreen(x, lineY - tick), CoordToScreen(x, lineY + tick), IM_COL32(255, 190, 80, 245), 2.f);
-				guide->AddText(CoordToScreen((low + high) * 0.5f, lineY + tick), IM_COL32(255, 190, 80, 255), "equal spacing");
+				guide->AddText(CoordToScreen((firstEdge + lastEdge) * 0.5f, lineY + tick), IM_COL32(255, 190, 80, 255), "equal spacing");
 			} else {
 				float lineX = m_componentMoving->centerpoint.x + offset;
-				guide->AddLine(CoordToScreen(lineX, low), CoordToScreen(lineX, high), IM_COL32(255, 170, 55, 245), 2.f);
-				for (float y : {aValue, bValue, m_componentMoveSnapValue})
+				float firstEdge = ordered[0]->omax.y;
+				float middleLow = ordered[1]->omin.y;
+				float middleHigh = ordered[1]->omax.y;
+				float lastEdge = ordered[2]->omin.y;
+				guide->AddLine(CoordToScreen(lineX, firstEdge), CoordToScreen(lineX, lastEdge), IM_COL32(255, 170, 55, 245), 2.f);
+				for (float y : {firstEdge, middleLow, middleHigh, lastEdge})
 					guide->AddLine(CoordToScreen(lineX - tick, y), CoordToScreen(lineX + tick, y), IM_COL32(255, 190, 80, 245), 2.f);
-				guide->AddText(CoordToScreen(lineX + tick, (low + high) * 0.5f), IM_COL32(255, 190, 80, 255), "equal spacing");
+				guide->AddText(CoordToScreen(lineX + tick, (firstEdge + lastEdge) * 0.5f), IM_COL32(255, 190, 80, 255), "equal spacing");
 			}
 		} else if (m_componentMoveActive && m_componentMoving && m_componentMoveSnapTarget) {
 			ImDrawList *guide = ImGui::GetWindowDrawList();
 			ImVec2 a, b;
+			float guideValue = m_componentMoveEdgeSnap ? m_componentMoveSnapGuideValue : m_componentMoveSnapValue;
 			if (m_componentMoveAxis == 1) {
-				a = CoordToScreen(m_componentMoveSnapValue, m_componentMoving->centerpoint.y);
-				b = CoordToScreen(m_componentMoveSnapValue, m_componentMoveSnapTarget->centerpoint.y);
+				a = CoordToScreen(guideValue, m_componentMoving->centerpoint.y);
+				b = CoordToScreen(guideValue, m_componentMoveSnapTarget->centerpoint.y);
 			} else {
-				a = CoordToScreen(m_componentMoving->centerpoint.x, m_componentMoveSnapValue);
-				b = CoordToScreen(m_componentMoveSnapTarget->centerpoint.x, m_componentMoveSnapValue);
+				a = CoordToScreen(m_componentMoving->centerpoint.x, guideValue);
+				b = CoordToScreen(m_componentMoveSnapTarget->centerpoint.x, guideValue);
 			}
 			guide->AddLine(a, b, IM_COL32(255, 220, 70, 230), 1.5f);
+			if (m_componentMoveEdgeSnap)
+				guide->AddText(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), IM_COL32(255, 220, 70, 255), "edge align");
 		}
 		// Draw a small board-axis move gizmo for the selected component.
-		if (!m_componentMoveActive && m_partHighlighted.size() == 1 && m_partHighlighted[0]) {
+		if (!m_componentMoveActive && m_partHighlighted.size() == 1 && m_partHighlighted[0] &&
+		    !ComponentGeometryIssue(*m_partHighlighted[0])) {
 			std::shared_ptr<Component> comp = m_partHighlighted[0];
 			ImDrawList *gizmo = ImGui::GetWindowDrawList();
 			ImVec2 c = CoordToScreen(comp->centerpoint.x, comp->centerpoint.y);
@@ -661,10 +684,12 @@ void BoardView::Update() {
 				m_componentMoveRotation = 0.f;
 				m_componentMoveSnapTarget.reset();
 				m_componentMoveNeighbors.clear();
+				m_componentMoveEdgeSnaps.clear();
 				m_componentMoveSpacingCandidates.clear();
 				m_componentMoveSpacingSnap = false;
 				m_componentMoveSpacingFirst.reset();
 				m_componentMoveSpacingSecond.reset();
+				m_componentMoveEdgeSnap = false;
 				m_componentMoveActive   = false;
 				m_dragging_token        = 0;
 				m_componentMoving.reset();
@@ -696,6 +721,7 @@ void BoardView::Update() {
 
 	// Overlay
 	RenderOverlay();
+	ComponentRepairDialog();
 
 	ImGui::PopStyleVar();
 

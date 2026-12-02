@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 
@@ -140,10 +141,12 @@ void BoardView::HandleInput() {
 				m_componentMoveRotation = 0.f;
 				m_componentMoveSnapTarget.reset();
 				m_componentMoveNeighbors.clear();
+				m_componentMoveEdgeSnaps.clear();
 				m_componentMoveSpacingCandidates.clear();
 				m_componentMoveSpacingSnap = false;
 				m_componentMoveSpacingFirst.reset();
 				m_componentMoveSpacingSecond.reset();
+				m_componentMoveEdgeSnap = false;
 				m_componentMoveActive   = false;
 				m_dragging_token        = 0;
 				m_componentMoving.reset();
@@ -160,6 +163,7 @@ void BoardView::HandleInput() {
 						MoveComponentBy(m_componentMoving, bd.x, bd.y);
 						m_componentMoveSnapTarget.reset();
 						m_componentMoveSpacingSnap = false;
+						m_componentMoveEdgeSnap = false;
 						if (m_componentMoveAxis != 0) {
 							const float snapDistance = 8.f / m_scale;
 							float bestDistance = snapDistance;
@@ -171,6 +175,18 @@ void BoardView::HandleInput() {
 									bestDistance = distance;
 									m_componentMoveSnapTarget = neighbor.component;
 									m_componentMoveSnapValue = target;
+									m_componentMoveEdgeSnap = false;
+								}
+							}
+							for (const auto &candidate : m_componentMoveEdgeSnaps) {
+								float current = (m_componentMoveAxis == 1) ? m_componentMoving->centerpoint.x : m_componentMoving->centerpoint.y;
+								float distance = fabsf(candidate.targetValue - current);
+								if (distance < bestDistance) {
+									bestDistance = distance;
+									m_componentMoveSnapTarget = candidate.component;
+									m_componentMoveSnapValue = candidate.targetValue;
+									m_componentMoveSnapGuideValue = candidate.guideValue;
+									m_componentMoveEdgeSnap = true;
 								}
 							}
 							for (const auto &candidate : m_componentMoveSpacingCandidates) {
@@ -179,6 +195,7 @@ void BoardView::HandleInput() {
 								if (distance < bestDistance) {
 									bestDistance = distance;
 									m_componentMoveSnapTarget.reset();
+									m_componentMoveEdgeSnap = false;
 									m_componentMoveSnapValue = candidate.targetValue;
 									m_componentMoveSpacingSnap = true;
 									m_componentMoveSpacingFirst = candidate.first;
@@ -238,8 +255,10 @@ void BoardView::HandleInput() {
 					m_componentMoveRotation = 0.f;
 					m_componentMoveAxis = axis;
 					m_componentMoveNeighbors.clear();
+					m_componentMoveEdgeSnaps.clear();
 					m_componentMoveSpacingCandidates.clear();
 					m_componentMoveSnapTarget.reset();
+					m_componentMoveEdgeSnap = false;
 					m_componentMoveSpacingSnap = false;
 					m_componentMoveSpacingFirst.reset();
 					m_componentMoveSpacingSecond.reset();
@@ -253,6 +272,13 @@ void BoardView::HandleInput() {
 						float neighborPerpendicular = (axis == 1) ? neighbor->centerpoint.y : neighbor->centerpoint.x;
 						if (fabsf(neighborPerpendicular - ownPerpendicular) <= ownHalf + neighborHalf + 100.f) {
 							m_componentMoveNeighbors.push_back({neighbor, neighbor->centerpoint.x, neighbor->centerpoint.y});
+							const float ownLow = (axis == 1) ? selected->omin.x : selected->omin.y;
+							const float ownHigh = (axis == 1) ? selected->omax.x : selected->omax.y;
+							const float neighborLow = (axis == 1) ? neighbor->omin.x : neighbor->omin.y;
+							const float neighborHigh = (axis == 1) ? neighbor->omax.x : neighbor->omax.y;
+							const float ownCenter = (axis == 1) ? selected->centerpoint.x : selected->centerpoint.y;
+							m_componentMoveEdgeSnaps.push_back({neighbor, ownCenter + neighborLow - ownLow, neighborLow});
+							m_componentMoveEdgeSnaps.push_back({neighbor, ownCenter + neighborHigh - ownHigh, neighborHigh});
 						}
 					}
 					std::sort(m_componentMoveNeighbors.begin(), m_componentMoveNeighbors.end(), [axis](const ComponentMoveNeighbor &a, const ComponentMoveNeighbor &b) {
@@ -271,10 +297,21 @@ void BoardView::HandleInput() {
 							float secondHalf = (axis == 1) ? (second.component->omax.y - second.component->omin.y) * 0.5f
 							                             : (second.component->omax.x - second.component->omin.x) * 0.5f;
 							if (fabsf(firstPerp - secondPerp) > firstHalf + secondHalf + 100.f) continue;
-							float midpoint = (firstValue + secondValue) * 0.5f;
-							m_componentMoveSpacingCandidates.push_back({first.component, second.component, firstValue, secondValue, midpoint});
-							m_componentMoveSpacingCandidates.push_back({first.component, second.component, firstValue, secondValue, 2.f * firstValue - secondValue});
-							m_componentMoveSpacingCandidates.push_back({first.component, second.component, firstValue, secondValue, 2.f * secondValue - firstValue});
+							const float axisHalfFirst = (axis == 1)
+							                               ? (first.component->omax.x - first.component->omin.x) * 0.5f
+							                               : (first.component->omax.y - first.component->omin.y) * 0.5f;
+							const float axisHalfSecond = (axis == 1)
+							                                ? (second.component->omax.x - second.component->omin.x) * 0.5f
+							                                : (second.component->omax.y - second.component->omin.y) * 0.5f;
+							const float movingHalf = (axis == 1)
+							                            ? (selected->omax.x - selected->omin.x) * 0.5f
+							                            : (selected->omax.y - selected->omin.y) * 0.5f;
+							const float between = (firstValue + secondValue + axisHalfFirst - axisHalfSecond) * 0.5f;
+							const float before = 2.f * firstValue - secondValue + axisHalfSecond - movingHalf;
+							const float after = 2.f * secondValue - firstValue - axisHalfFirst + movingHalf;
+							m_componentMoveSpacingCandidates.push_back({first.component, second.component, firstValue, secondValue, between});
+							m_componentMoveSpacingCandidates.push_back({first.component, second.component, firstValue, secondValue, before});
+							m_componentMoveSpacingCandidates.push_back({first.component, second.component, firstValue, secondValue, after});
 					}
 					m_dragging_token = 3;
 				}
@@ -446,31 +483,50 @@ void BoardView::HandleInput() {
 
 						int N = m_addComponentPinCount;
 						float pitch = m_addComponentPinPitch;
+						std::string firstLabel = m_addComponentPin1Buf;
+						size_t digitStart = firstLabel.find_last_not_of("0123456789");
+						digitStart = (digitStart == std::string::npos) ? 0 : digitStart + 1;
+						std::string pinPrefix = firstLabel.substr(0, digitStart);
+						int pinStart = std::atoi(firstLabel.c_str() + digitStart);
+						if (pinStart < 1) pinStart = 1;
+						auto pinLabel = [&](int i) { return pinPrefix + std::to_string(pinStart + i); };
 						if (m_addComponentPinAxis == 0) {
 							// Horizontal: all pins along X at component center Y
 							float span = (N - 1) * pitch;
 							for (int i = 0; i < N; ++i)
-								addAutoPad(std::to_string(i + 1),
+								addAutoPad(pinLabel((m_addComponentPin1Corner == 1 || m_addComponentPin1Corner == 2) ? N - 1 - i : i),
 								           uc.x - span * 0.5f + i * pitch, uc.y);
 						} else if (m_addComponentPinAxis == 1) {
 							// Vertical: all pins along Y at component center X
 							float span = (N - 1) * pitch;
 							for (int i = 0; i < N; ++i)
-								addAutoPad(std::to_string(i + 1),
+								addAutoPad(pinLabel(m_addComponentPin1Corner >= 2 ? N - 1 - i : i),
 								           uc.x, uc.y - span * 0.5f + i * pitch);
-						} else {
+						} else if (m_addComponentPinAxis == 2) {
 							// DIP: two rows, pins 1..perRow top L→R, then N..perRow+1 bottom L→R
 							int perRow = (N + 1) / 2;
 							int bottomCount = N - perRow;
 							float span = (perRow - 1) * pitch;
 							float rowOff = uc.h * 0.25f;
 							for (int i = 0; i < perRow; ++i)
-								addAutoPad(std::to_string(i + 1),
+								addAutoPad(pinLabel(i),
 								           uc.x - span * 0.5f + i * pitch, uc.y - rowOff);
 							// Bottom row runs right-to-left (JEDEC DIP convention)
 							for (int i = 0; i < bottomCount; ++i)
-								addAutoPad(std::to_string(perRow + i + 1),
+								addAutoPad(pinLabel(perRow + i),
 								           uc.x + span * 0.5f - i * pitch, uc.y + rowOff);
+						} else {
+							float perimeter = 2.f * (uc.w + uc.h);
+							float cornerDistance[] = {0.f, uc.w, uc.w + uc.h, 2.f * uc.w + uc.h};
+							for (int i = 0; i < N; ++i) {
+								float d = std::fmod(cornerDistance[m_addComponentPin1Corner] + perimeter * i / N, perimeter);
+								float px, py;
+								if (d < uc.w) { px = uc.x - uc.w*0.5f + d; py = uc.y - uc.h*0.5f; }
+								else if ((d -= uc.w) < uc.h) { px = uc.x + uc.w*0.5f; py = uc.y - uc.h*0.5f + d; }
+								else if ((d -= uc.h) < uc.w) { px = uc.x + uc.w*0.5f - d; py = uc.y + uc.h*0.5f; }
+								else { d -= uc.w; px = uc.x - uc.w*0.5f; py = uc.y + uc.h*0.5f - d; }
+								addAutoPad(pinLabel(i), px, py);
+							}
 						}
 
 						m_board->Components().push_back(comp);
@@ -493,6 +549,27 @@ void BoardView::HandleInput() {
 						bga.padding = m_addBGAPadding;
 						bga.revision = m_addComponentRevision;
 						m_boardState.AddUserBGA(bga);
+						// Persist the chosen A1 corner as explicit pad coordinates so the
+						// grid orientation survives reloads through the normal pin override path.
+						static const char bgaRows[] = "ABCDEFGHJKLMNPRTUVWY"
+						                             "abcdefghjklmnprtuvwy"
+						                             "AABBCCDDEEFFGGHHKKLL";
+						const int rowLen = static_cast<int>(sizeof(bgaRows) - 1);
+						float gridHalfW = (bga.cols - 1) * bga.pitch * 0.5f;
+						float gridHalfH = (bga.rows - 1) * bga.pitch * 0.5f;
+						for (int r = 0; r < bga.rows; ++r) for (int c = 0; c < bga.cols; ++c) {
+							int labelRow = (m_addComponentPin1Corner >= 2) ? bga.rows - 1 - r : r;
+							int labelCol = (m_addComponentPin1Corner == 1 || m_addComponentPin1Corner == 2) ? bga.cols - 1 - c : c;
+							char number[16];
+							snprintf(number, sizeof(number), "%c%d", bgaRows[labelRow % rowLen], labelCol + 1);
+							BoardState::UserComponentPin ucp;
+							ucp.comp_name = bga.name;
+							ucp.number = number;
+							ucp.x = bga.x - gridHalfW + c * bga.pitch;
+							ucp.y = bga.y - gridHalfH + r * bga.pitch;
+							ucp.diameter = bga.ball_d;
+							m_boardState.AddUserComponentPin(ucp);
+						}
 						auto [comp, pins] = MakeBGAComponent(bga);
 						m_board->Components().push_back(comp);
 						for (auto &pin : pins) m_board->Pins().push_back(pin);
@@ -525,16 +602,7 @@ void BoardView::HandleInput() {
 						} else {
 							for (auto &part : m_board->Components()) {
 								if (!BoardElementIsVisible(part)) continue;
-
-								int hit = 0;
-								auto poly = part->outline;
-								for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
-									if (((poly[i].y > pos.y) != (poly[j].y > pos.y)) &&
-									    (pos.x <
-									     (poly[j].x - poly[i].x) * (pos.y - poly[i].y) / (poly[j].y - poly[i].y) + poly[i].x))
-										hit ^= 1;
-								}
-								if (hit) ApplyStickyType(part);
+								if (ComponentOutlineContains(*part, pos)) ApplyStickyType(part);
 							}
 						}
 					} else {
@@ -556,23 +624,8 @@ void BoardView::HandleInput() {
 							bool any_hits = false;
 
 							for (auto &part : m_board->Components()) {
-								int hit = 0;
-
 								if (!BoardElementIsVisible(part)) continue;
-
-								// Work out if the point is inside the hull
-								{
-									auto poly = part->outline;
-
-									for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
-										if (((poly[i].y > pos.y) != (poly[j].y > pos.y)) &&
-										    (pos.x <
-										     (poly[j].x - poly[i].x) * (pos.y - poly[i].y) / (poly[j].y - poly[i].y) + poly[i].x))
-											hit ^= 1;
-									}
-								}
-
-								if (hit) {
+								if (ComponentOutlineContains(*part, pos)) {
 									any_hits = true;
 
 									bool partInList = contains(part, m_partHighlighted);

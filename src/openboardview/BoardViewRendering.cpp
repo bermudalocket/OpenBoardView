@@ -14,6 +14,44 @@
 #include <cstdint>
 #include <memory>
 
+static void AddCenteredRotatedText(ImDrawList *draw, ImFont *font, float fontSize, ImVec2 center,
+	                              ImU32 color, const char *text, float angle) {
+	ImVec2 size = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+	ImVec2 pos(center.x - size.x * 0.5f, center.y - size.y * 0.5f);
+	int firstVertex = draw->VtxBuffer.Size;
+	draw->AddText(font, fontSize, pos, color, text);
+	float c = cosf(angle), s = sinf(angle);
+	for (int i = firstVertex; i < draw->VtxBuffer.Size; ++i) {
+		ImDrawVert &v = draw->VtxBuffer[i];
+		float x = v.pos.x - center.x;
+		float y = v.pos.y - center.y;
+		v.pos.x = center.x + x * c - y * s;
+		v.pos.y = center.y + x * s + y * c;
+	}
+}
+
+static const char *DiodeTypeLabel(EComponentType type) {
+	switch (type) {
+		case kComponentTypeSchottkyDiode: return "Schottky";
+		case kComponentTypeZenerDiode: return "Zener";
+		case kComponentTypeTVSDiode: return "TVS";
+		case kComponentTypePhotodiode: return "Photodiode";
+		case kComponentTypeVaractorDiode: return "Varactor";
+		case kComponentTypePINDiode: return "PIN";
+		case kComponentTypeLED: return "LED";
+		case kComponentTypeDiode: return "Silicon";
+		default: return nullptr;
+	}
+}
+
+static void SetDatasheetTooltipWidth(const std::string *description) {
+	if (!description || description->empty()) return;
+	const float maxWidth = std::max(DPIF(120.f), std::min(DPIF(700.f), ImGui::GetIO().DisplaySize.x - DPIF(32.f)));
+	const float textWidth = ImGui::CalcTextSize(description->c_str()).x + DPIF(32.f);
+	if (textWidth > DPIF(260.f))
+		ImGui::SetNextWindowSize(ImVec2(std::min(textWidth, maxWidth), 0.f), ImGuiCond_Always);
+}
+
 void BoardView::OutlineGenFillDraw(ImDrawList *draw, int ydelta, double thickness = 1.0f) {
 
 	auto io = ImGui::GetIO();
@@ -325,7 +363,7 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 			// DNP: marked at the whole-component level, or just this one pin.
 			bool is_dnp = p->component && ComponentIsEmpty(p->component->original_name);
 			if (!is_dnp && !m_boardState.pinEmpty.empty()) {
-				std::string pin_key = p->component->original_name + ":" + p->original_number;
+				std::string pin_key = (p->original_component_name.empty() ? p->component->original_name : p->original_component_name) + ":" + p->original_number;
 				is_dnp = m_boardState.pinEmpty.count(pin_key) > 0;
 			}
 
@@ -376,6 +414,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 	for (auto &pin : m_board->Pins()) {
 		float psz           = pin->diameter * m_scale;
+		bool pin_is_test_pad = pin->type == Pin::kPinTypeTestPad || pin->component->component_type == kComponentTypeTestPad;
 		uint32_t fill_color = 0xFFFF8888; // fallback fill colour
 		uint32_t text_color = m_colors.pinDefaultTextColor;
 		float text_size_mult = m_colors.pinDefaultTextSize;
@@ -460,7 +499,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			}
 
 			// Test pad overrides all passive coloring (ground/power/type) but yields to selection highlights
-			if (pin->type == Pin::kPinTypeTestPad) {
+			if (pin_is_test_pad) {
 				color      = (m_colors.pinTestPadColor & cmask) | omask;
 				fill_color = (m_colors.pinTestPadFillColor & cmask) | omask;
 				show_text  = false;
@@ -534,17 +573,14 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 			// don't show text if it doesn't make sense
 			if (pin->component->pins.size() <= 1) show_text = false;
-			if (pin->type == Pin::kPinTypeTestPad) show_text = false;
+			if (pin_is_test_pad) show_text = false;
 
 		}
-
-		// Track component type for DNP and test-pad symbol drawing
-		bool pin_is_test_pad = (pin->type == Pin::kPinTypeTestPad);
 
 		// DNP override: gray fill + no ring so the pin looks absent
 		bool pin_is_dnp = false;
 		if (!m_boardState.pinEmpty.empty()) {
-			std::string pin_key = pin->component->original_name + ":" + pin->original_number;
+			std::string pin_key = (pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name) + ":" + pin->original_number;
 			if (m_boardState.pinEmpty.count(pin_key)) {
 				pin_is_dnp = true;
 				if (pin != m_pinSelected) {
@@ -576,29 +612,25 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			 */
 			if ((show_text) && (psz < config.fontSize / 2 * text_size_mult)) psz = config.fontSize / 2 * text_size_mult;
 
-			switch (pin->type) {
-				case Pin::kPinTypeTestPad:
-					if ((psz > 3) && (!config.slowCPU)) {
-						draw->AddCircleFilled(ImVec2(pos.x, pos.y), psz, fill_color, segments);
-						draw->AddCircle(ImVec2(pos.x, pos.y), psz, color, segments);
-					} else if (psz > threshold) {
-						draw->AddRectFilled(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), fill_color);
-					}
-					break;
-				default:
-					if ((psz > 3) && (psz > threshold)) {
-						if (config.pinShapeSquare || config.slowCPU) {
-							if (fill_pin)
-								draw->AddRectFilled(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), fill_color);
-							if (draw_ring) draw->AddRect(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), color);
-						} else {
-							if (fill_pin) draw->AddCircleFilled(ImVec2(pos.x, pos.y), psz, fill_color, segments);
-							if (draw_ring) draw->AddCircle(ImVec2(pos.x, pos.y), psz, color, segments);
-						}
-					} else if (psz > threshold) {
-						if (fill_pin) draw->AddRectFilled(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), fill_color);
+			if (pin_is_test_pad) {
+				if (psz > threshold) {
+					draw->AddCircleFilled(ImVec2(pos.x, pos.y), psz, fill_color, segments);
+					draw->AddCircle(ImVec2(pos.x, pos.y), psz, color, segments);
+				}
+			} else {
+				if ((psz > 3) && (psz > threshold)) {
+					if (config.pinShapeSquare || config.slowCPU) {
+						if (fill_pin)
+							draw->AddRectFilled(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), fill_color);
 						if (draw_ring) draw->AddRect(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), color);
+					} else {
+						if (fill_pin) draw->AddCircleFilled(ImVec2(pos.x, pos.y), psz, fill_color, segments);
+						if (draw_ring) draw->AddCircle(ImVec2(pos.x, pos.y), psz, color, segments);
 					}
+				} else if (psz > threshold) {
+					if (fill_pin) draw->AddRectFilled(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), fill_color);
+					if (draw_ring) draw->AddRect(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), color);
+				}
 			}
 
 			// Draw X through DNP pins — slightly oversized and using the empty thickness
@@ -632,7 +664,10 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 			// Show all pin names when config.showPinName is enabled and pin diameter is above threshold or show pin name only for selected part
 			if ((config.showPinName && psz > 3) || show_text) {
-				const char *net_name_str = pin->net ? pin->net->name.c_str() : "";
+				std::string net_name = pin->net ? pin->net->name : "";
+				if (pin->net && pin->net->is_ground)
+					net_name = std::string(pin->net->is_analog_ground ? "[AGND] " : "[GND] ") + net_name;
+				const char *net_name_str = net_name.c_str();
 
 				// Ball/pin function label (e.g. "EN", "MODE") -- only surfaced while the owning
 				// IC (or one of its own pins) is actually selected, so boards aren't cluttered
@@ -640,9 +675,10 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 				std::string func_str;
 				if (pin->component && !pin->original_number.empty() &&
 				    (pin->component->visualmode == pin->component->CVMSelected || PartIsHighlighted(pin->component))) {
-					auto fit = m_boardState.pinFunctions.find(pin->component->original_name + ":" + pin->original_number);
+					const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+					auto fit = m_boardState.pinFunctions.find(owner + ":" + pin->original_number);
 					if (fit != m_boardState.pinFunctions.end()) func_str = fit->second;
-				}
+			}
 				bool show_function = !func_str.empty();
 
 				std::string text = (show_function ? func_str + "\n" : std::string()) + pin->name + "\n" + net_name_str;
@@ -688,324 +724,408 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 	}
 }
 
-inline void BoardView::DrawParts(ImDrawList *draw) {
-	// float psz = (float)m_pinDiameter * 0.5f * m_scale;
-	double angle;
-	double distance = 0;
-	uint32_t color = m_colors.partOutlineColor;
-	//	int rendered   = 0;
+void BoardView::BuildComponentOutline(Component &part) {
+	if (part.pins.empty()) {
+		const Point &a = part.p1;
+		const Point &b = part.p2;
+		if (std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(b.x) && std::isfinite(b.y) &&
+		    (a.x != 0.f || a.y != 0.f || b.x != 0.f || b.y != 0.f)) {
+			part.centerpoint = ImVec2(a.x * 0.5f + b.x * 0.5f, a.y * 0.5f + b.y * 0.5f);
+			part.omin = ImVec2(std::min(a.x, b.x), std::min(a.y, b.y));
+			part.omax = ImVec2(std::max(a.x, b.x), std::max(a.y, b.y));
+			part.outline = {{part.omin, {part.omax.x, part.omin.y}, part.omax, {part.omin.x, part.omax.y}}};
+			part.outline_done = true;
+		} else {
+			part.centerpoint = ImVec2(m_mx, m_my);
+		}
+		return;
+	}
 
-	draw->ChannelsSetCurrent(kChannelPolylines);
+	int pincount = 0;
+	double min_x = 0.0, min_y = 0.0, max_x = 0.0, max_y = 0.0;
+	std::vector<ImVec2> pva;
+	std::array<ImVec2, 4> dbox;
+	part.hull.clear();
+
+	for (auto &pin : part.pins) {
+		pincount++;
+
+		// scale box around pins as a fallback, else either use polygon or convex
+		// hull for better shape fidelity
+		if (pincount == 1) {
+			min_x = pin->position.x;
+			min_y = pin->position.y;
+			max_x = min_x;
+			max_y = min_y;
+		}
+
+		pva.push_back({pin->position.x, pin->position.y});
+
+		if (pin->position.x > max_x) {
+			max_x = pin->position.x;
+
+		} else if (pin->position.x < min_x) {
+			min_x = pin->position.x;
+		}
+		if (pin->position.y > max_y) {
+			max_y = pin->position.y;
+
+		} else if (pin->position.y < min_y) {
+			min_y = pin->position.y;
+		}
+	}
+
+	part.omin        = ImVec2(min_x, min_y);
+	part.omax        = ImVec2(max_x, max_y);
+	part.centerpoint = ImVec2((max_x - min_x) / 2 + min_x, (max_y - min_y) / 2 + min_y);
+
+	const double distance = sqrt((max_x - min_x) * (max_x - min_x) + (max_y - min_y) * (max_y - min_y));
+
+	float pin_radius = m_pinDiameter / 2.0f;
+
 	/*
-	 * If a pin has been selected, we mask out the colour to
-	 * enhance (relatively) the appearance of the pin(s)
+	 *
+	 * Determine the size of our part's pin radius based on the distance
+	 * between the extremes of the pin coordinates.
+	 *
+	 * All the figures below are determined empirically rather than any
+	 * specific formula.
+	 *
 	 */
-	if (config.pinSelectMasks && ((m_pinSelected) || m_pinHighlighted.size())) {
+	if ((pincount < 4) && part.component_type != kComponentTypeIC && part.component_type != kComponentTypeTransistor) {
+
+		if ((distance > 52) && (distance < 57)) {
+			// 0603
+			pin_radius = 15;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+
+		} else if ((distance > 247) && (distance < 253)) {
+			// SMC diode?
+			pin_radius = 50;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+
+		} else if ((distance > 195) && (distance < 199)) {
+			// Inductor?
+			pin_radius = 50;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+
+		} else if ((distance > 165) && (distance < 169)) {
+			// SMB diode?
+			pin_radius = 35;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+
+		} else if ((distance > 101) && (distance < 109)) {
+			// SMA diode / tant cap
+			pin_radius = 30;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+
+		} else if ((distance > 108) && (distance < 112)) {
+			// 1206
+			pin_radius = 30;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+
+		} else if ((distance > 64) && (distance < 68)) {
+			// 0805
+			pin_radius = 25;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+
+		} else if ((distance > 18) && (distance < 22)) {
+			// 0201 cap/resistor?
+			pin_radius = 5;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+		} else if ((distance > 28) && (distance < 32)) {
+			// 0402 cap/resistor
+			pin_radius = 10;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+		}
+	}
+
+	// TODO: pin radius is stored in Pin object
+	//
+	//
+	//
+	min_x -= pin_radius;
+	max_x += pin_radius;
+	min_y -= pin_radius;
+	max_y += pin_radius;
+
+	const double aspect = (max_y - min_y) < 0.01 ? 0 : (max_x - min_x) / (max_y - min_y);
+
+	dbox[0].x = dbox[3].x = min_x;
+	dbox[1].x = dbox[2].x = max_x;
+	dbox[0].y = dbox[1].y = min_y;
+	dbox[3].y = dbox[2].y = max_y;
+
+	/*
+	 * Draw all 2~3 pin devices as if they're not orthagonal.  It's a bit more
+	 * CPU
+	 * overhead but it keeps the code simpler and saves us replicating things.
+	 */
+
+	if ((pincount == 3) && (abs(aspect > 0.5)) &&
+	    (IsDiodeType(part.component_type) || part.component_type == kComponentTypeTransistor)) {
+
+		part.outline = dbox;
+		part.outline_done = true;
+
+		part.hull.clear();
+		for (auto &pin : part.pins) {
+			part.hull.push_back({pin->position.x, pin->position.y});
+		}
+
+		/*
+		 * handle all other devices not specifically handled above
+		 */
+	} else if ((pincount > 1) && (pincount < 4) &&
+	           (part.component_type == kComponentTypeCapacitor ||
+	            part.component_type == kComponentTypeResistor  ||
+	            IsInductorType(part.component_type) ||
+	            IsDiodeType(part.component_type))) {
+		double dx, dy;
+		double tx, ty;
+		double armx, army;
+
+		dx    = part.pins[1]->position.x - part.pins[0]->position.x;
+		dy    = part.pins[1]->position.y - part.pins[0]->position.y;
+		const double angle = atan2(dy, dx);
+
+		if (IsInductorType(part.component_type) && (distance > 50)) {
+			pin_radius = 15;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+			army = distance / 2;
+			armx = pin_radius;
+		} else if ((part.component_type == kComponentTypeCapacitor) && (distance > 90)) {
+			double mpx, mpy;
+
+			pin_radius = 15;
+			for (auto &pin : part.pins) {
+				pin->diameter = pin_radius; // * 0.05;
+			}
+			army = distance / 2 - distance / 4;
+			armx = pin_radius;
+
+			mpx = dx / 2 + part.pins[0]->position.x;
+			mpy = dy / 2 + part.pins[0]->position.y;
+			VHRotateV(&mpx, &mpy, dx / 2 + part.pins[0]->position.x, dy / 2 + part.pins[0]->position.y, angle);
+
+			part.expanse        = distance;
+			part.centerpoint.x  = mpx;
+			part.centerpoint.y  = mpy;
+
+		} else {
+			armx = army = pin_radius;
+		}
+
+		// TODO: Compact this bit of code, maybe. It works at least.
+		tx = part.pins[0]->position.x - armx;
+		ty = part.pins[0]->position.y - army;
+		VHRotateV(&tx, &ty, part.pins[0]->position.x, part.pins[0]->position.y, angle);
+		// a = CoordToScreen(tx, ty);
+		part.outline[0].x = tx;
+		part.outline[0].y = ty;
+
+		tx = part.pins[0]->position.x - armx;
+		ty = part.pins[0]->position.y + army;
+		VHRotateV(&tx, &ty, part.pins[0]->position.x, part.pins[0]->position.y, angle);
+		// b = CoordToScreen(tx, ty);
+		part.outline[1].x = tx;
+		part.outline[1].y = ty;
+
+		tx = part.pins[1]->position.x + armx;
+		ty = part.pins[1]->position.y + army;
+		VHRotateV(&tx, &ty, part.pins[1]->position.x, part.pins[1]->position.y, angle);
+		// c = CoordToScreen(tx, ty);
+		part.outline[2].x = tx;
+		part.outline[2].y = ty;
+
+		tx = part.pins[1]->position.x + armx;
+		ty = part.pins[1]->position.y - army;
+		VHRotateV(&tx, &ty, part.pins[1]->position.x, part.pins[1]->position.y, angle);
+		// d = CoordToScreen(tx, ty);
+		part.outline[3].x = tx;
+		part.outline[3].y = ty;
+
+		part.outline_done = true;
+
+		// rendered = 1;
+
+	} else {
+
+		/*
+		 * If we have (typically) a connector with a non uniform pin distribution
+		 * then we can try use the minimal bounding box algorithm
+		 * to give it a more sane outline
+		 */
+		if ((pincount >= 4) &&
+	    (part.component_type == kComponentTypeIC ||
+		     part.component_type == kComponentTypeConnector ||
+		     IsInductorType(part.component_type))) {
+			// Find our hull
+			std::vector<ImVec2> hull = VHConvexHull(pva);
+
+			// If we had a valid hull, then find the MBB for it
+			if (hull.size() > 0) {
+				part.hull = hull;
+
+				std::array<ImVec2, 4> bbox = VHMBBCalculate(hull, pin_radius);
+				part.outline = bbox;
+				part.outline_done = true;
+
+				/*
+				 * Tighten the hull, removes any small angle segments
+				 * such as a sequence of pins in a line, might be an overkill
+				 */
+				// hpc = TightenHull(hull, hpc, 0.1f);
+			}
+		} else {
+			// if it wasn't at an odd angle, or wasn't large, or wasn't a connector,
+			// just an ordinary
+			// type part, then this is where we'll likely end up
+			part.outline = dbox;
+			part.outline_done = true;
+		}
+	}
+}
+
+void BoardView::PrepareComponentGeometry(const std::shared_ptr<Component> &part) {
+	const bool needsOutline = !part->outline_done;
+	if (needsOutline && !part->pins.empty()) BuildComponentOutline(*part);
+
+	// Saved sizes are applied after locating the part and building its base outline.
+	auto size = m_boardState.componentSizes.find(part->original_name);
+	if (size != m_boardState.componentSizes.end() &&
+	    (!part->saved_size_applied || (needsOutline && size->second.outlineOnly)))
+		ResizeComponentTo(part, size->second.w, size->second.h);
+	if (m_firstFrame) RestoreAlignedPins(*part);
+}
+
+BoardState::TestPadOutline BoardView::TestPadPackageOutline(const Component &part) const {
+	auto shape = m_boardState.testPadOutlines.find(part.original_name);
+	if (shape != m_boardState.testPadOutlines.end()) return shape->second;
+	if (!m_boardState.legacyTestPadShapes.empty() && !part.is_dummy()) {
+		for (const auto &pin : part.pins) {
+			// A legacy setting follows the original package, including after a pin rename.
+			if (!pin->original_component_name.empty()) continue;
+			if (part.component_type != kComponentTypeTestPad && pin->type != Pin::kPinTypeTestPad) continue;
+			auto legacy = m_boardState.legacyTestPadShapes.find(part.original_name + ":" + pin->original_number);
+			if (legacy != m_boardState.legacyTestPadShapes.end()) return legacy->second;
+		}
+	}
+	return BoardState::kDefaultTestPadOutline;
+}
+
+float BoardView::DefaultTestPadOutlineSize(const Component &part) const {
+	const float size = boardSettings.singlePinTestPadOutlineSize();
+	if (size <= 0.f || part.pins.size() != 1 || part.is_dummy()) return 0.f;
+	if (part.component_type != kComponentTypeTestPad && part.pins.front()->type != Pin::kPinTypeTestPad)
+		return 0.f;
+	return m_boardState.componentSizes.count(part.original_name) ? 0.f : size;
+}
+
+std::array<ImVec2, 4> BoardView::ComponentDisplayOutline(const Component &part) const {
+	const auto &outline = part.outline;
+	const float halfSize = DefaultTestPadOutlineSize(part) * 0.5f;
+	if (!part.outline_done || halfSize <= 0.f) return outline;
+
+	const auto &a = outline[0], &b = outline[1], &c = outline[2], &d = outline[3];
+	const ImVec2 center((a.x + c.x) * 0.5f, (a.y + c.y) * 0.5f);
+	ImVec2 u(b.x - a.x, b.y - a.y), v(d.x - a.x, d.y - a.y);
+	const float width = std::hypot(u.x, u.y), height = std::hypot(v.x, v.y);
+	if (!(width > 0.f && height > 0.f)) return outline;
+	u = ImVec2(u.x / width * halfSize, u.y / width * halfSize);
+	v = ImVec2(v.x / height * halfSize, v.y / height * halfSize);
+	return {{{center.x - u.x - v.x, center.y - u.y - v.y},
+	         {center.x + u.x - v.x, center.y + u.y - v.y},
+	         {center.x + u.x + v.x, center.y + u.y + v.y},
+	         {center.x - u.x + v.x, center.y - u.y + v.y}}};
+}
+
+bool BoardView::ComponentOutlineContains(const Component &part, const ImVec2 &point) const {
+	const auto outline = ComponentDisplayOutline(part);
+	if (TestPadPackageOutline(part) == BoardState::kTestPadOutlineCircle) {
+		const auto &a = outline[0], &b = outline[1], &c = outline[2], &d = outline[3];
+		const ImVec2 u(b.x - a.x, b.y - a.y), v(d.x - a.x, d.y - a.y);
+		const float widthSquared = u.x * u.x + u.y * u.y;
+		const float heightSquared = v.x * v.x + v.y * v.y;
+		if (widthSquared <= 0.f || heightSquared <= 0.f) return false;
+		const float dx = point.x - (a.x + c.x) * 0.5f;
+		const float dy = point.y - (a.y + c.y) * 0.5f;
+		const float x = 2.f * (dx * u.x + dy * u.y) / widthSquared;
+		const float y = 2.f * (dx * v.x + dy * v.y) / heightSquared;
+		return x * x + y * y <= 1.f;
+	}
+	bool inside = false;
+	for (size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
+		const auto &a = outline[i], &b = outline[j];
+		if (((a.y > point.y) != (b.y > point.y)) &&
+		    point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x)
+			inside = !inside;
+	}
+	return inside;
+}
+
+static void DrawPackageOutline(ImDrawList *draw, const std::array<ImVec2, 4> &outline, bool round,
+                               ImU32 fill, ImU32 stroke, float thickness) {
+	const auto &a = outline[0], &b = outline[1], &c = outline[2], &d = outline[3];
+	if (round) {
+		const ImVec2 center((a.x + c.x) * 0.5f, (a.y + c.y) * 0.5f);
+		const ImVec2 radii(std::hypot(b.x - a.x, b.y - a.y) * 0.5f, std::hypot(d.x - a.x, d.y - a.y) * 0.5f);
+		const float angle = atan2f(b.y - a.y, b.x - a.x);
+		if (fill) draw->AddEllipseFilled(center, radii, fill, angle);
+		draw->AddEllipse(center, radii, stroke, angle, 0, thickness);
+	} else {
+		if (fill) draw->AddQuadFilled(a, b, c, d, fill);
+		draw->AddQuad(a, b, c, d, stroke, thickness);
+	}
+}
+
+inline void BoardView::DrawParts(ImDrawList *draw) {
+	uint32_t color = m_colors.partOutlineColor;
+	draw->ChannelsSetCurrent(kChannelPolylines);
+	if (config.pinSelectMasks && (m_pinSelected || !m_pinHighlighted.empty())) {
 		color = (m_colors.partOutlineColor & m_colors.selectedMaskParts) | m_colors.orMaskParts;
 	}
 
-	for (auto &part : m_board->Components()) {
-		int pincount = 0;
-		double min_x = 0.0, min_y = 0.0, max_x = 0.0, max_y = 0.0, aspect;
-		std::vector<ImVec2> pva;
-		std::array<ImVec2, 4> dbox; // default box, if there's nothing else claiming to render the part different.
-
+	m_componentsWithGeometryIssues.clear();
+	for (const auto &part : m_board->Components()) {
 		if (part->is_dummy()) continue;
-
-		/*
-		 *
-		 * When we first load the board, the outline of each part isn't (yet) rendered
-		 * or determined/calculated.  So, the first time we display the board we
-		 * compute the outline and store it for later.
-		 *
-		 * This also sets the pin diameters too.
-		 *
-		 */
-		if (!part->outline_done) { // should only need to do this once for most parts
-			if (part->pins.size() == 0) {
-				if (debug) fprintf(stderr, "WARNING: Drawing empty part %s\n", part->name.c_str());
-				draw->AddRect(CoordToScreen(part->p1.x + DPIF(10), part->p1.y + DPIF(10)),
-				              CoordToScreen(part->p2.x - DPIF(10), part->p2.y - DPIF(10)),
-				              0xff0000ff);
-				draw->AddText(
-				    CoordToScreen(part->p1.x + DPIF(10), part->p1.y - DPIF(50)), m_colors.partTextColor, part->name.c_str());
-				continue;
-			}
-
-			for (auto &pin : part->pins) {
-				pincount++;
-
-				// scale box around pins as a fallback, else either use polygon or convex
-				// hull for better shape fidelity
-				if (pincount == 1) {
-					min_x = pin->position.x;
-					min_y = pin->position.y;
-					max_x = min_x;
-					max_y = min_y;
-				}
-
-				pva.push_back({pin->position.x, pin->position.y});
-
-				if (pin->position.x > max_x) {
-					max_x = pin->position.x;
-
-				} else if (pin->position.x < min_x) {
-					min_x = pin->position.x;
-				}
-				if (pin->position.y > max_y) {
-					max_y = pin->position.y;
-
-				} else if (pin->position.y < min_y) {
-					min_y = pin->position.y;
-				}
-			}
-
-			part->omin        = ImVec2(min_x, min_y);
-			part->omax        = ImVec2(max_x, max_y);
-			part->centerpoint = ImVec2((max_x - min_x) / 2 + min_x, (max_y - min_y) / 2 + min_y);
-
-			distance = sqrt((max_x - min_x) * (max_x - min_x) + (max_y - min_y) * (max_y - min_y));
-
-			float pin_radius = m_pinDiameter / 2.0f;
-
-			/*
-			 *
-			 * Determine the size of our part's pin radius based on the distance
-			 * between the extremes of the pin coordinates.
-			 *
-			 * All the figures below are determined empirically rather than any
-			 * specific formula.
-			 *
-			 */
-			if ((pincount < 4) && part->component_type != kComponentTypeIC && part->component_type != kComponentTypeTransistor) {
-
-				if ((distance > 52) && (distance < 57)) {
-					// 0603
-					pin_radius = 15;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-
-				} else if ((distance > 247) && (distance < 253)) {
-					// SMC diode?
-					pin_radius = 50;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-
-				} else if ((distance > 195) && (distance < 199)) {
-					// Inductor?
-					pin_radius = 50;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-
-				} else if ((distance > 165) && (distance < 169)) {
-					// SMB diode?
-					pin_radius = 35;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-
-				} else if ((distance > 101) && (distance < 109)) {
-					// SMA diode / tant cap
-					pin_radius = 30;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-
-				} else if ((distance > 108) && (distance < 112)) {
-					// 1206
-					pin_radius = 30;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-
-				} else if ((distance > 64) && (distance < 68)) {
-					// 0805
-					pin_radius = 25;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-
-				} else if ((distance > 18) && (distance < 22)) {
-					// 0201 cap/resistor?
-					pin_radius = 5;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-				} else if ((distance > 28) && (distance < 32)) {
-					// 0402 cap/resistor
-					pin_radius = 10;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-				}
-			}
-
-			// TODO: pin radius is stored in Pin object
-			//
-			//
-			//
-			min_x -= pin_radius;
-			max_x += pin_radius;
-			min_y -= pin_radius;
-			max_y += pin_radius;
-
-			if ((max_y - min_y) < 0.01)
-				aspect = 0;
-			else
-				aspect = (max_x - min_x) / (max_y - min_y);
-
-			dbox[0].x = dbox[3].x = min_x;
-			dbox[1].x = dbox[2].x = max_x;
-			dbox[0].y = dbox[1].y = min_y;
-			dbox[3].y = dbox[2].y = max_y;
-
-			/*
-			 * Draw all 2~3 pin devices as if they're not orthagonal.  It's a bit more
-			 * CPU
-			 * overhead but it keeps the code simpler and saves us replicating things.
-			 */
-
-			if ((pincount == 3) && (abs(aspect > 0.5)) &&
-			    (part->component_type == kComponentTypeDiode || part->component_type == kComponentTypeTransistor)) {
-
-				part->outline = dbox;
-				part->outline_done = true;
-
-				part->hull.clear();
-				for (auto &pin : part->pins) {
-					part->hull.push_back({pin->position.x, pin->position.y});
-				}
-
-				/*
-				 * handle all other devices not specifically handled above
-				 */
-			} else if ((pincount > 1) && (pincount < 4) &&
-			           (part->component_type == kComponentTypeCapacitor ||
-			            part->component_type == kComponentTypeResistor  ||
-			            part->component_type == kComponentTypeInductor  ||
-			            part->component_type == kComponentTypeDiode)) {
-				double dx, dy;
-				double tx, ty;
-				double armx, army;
-
-				dx    = part->pins[1]->position.x - part->pins[0]->position.x;
-				dy    = part->pins[1]->position.y - part->pins[0]->position.y;
-				angle = atan2(dy, dx);
-
-				if ((part->component_type == kComponentTypeInductor) && (distance > 50)) {
-					pin_radius = 15;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-					army = distance / 2;
-					armx = pin_radius;
-				} else if ((part->component_type == kComponentTypeCapacitor) && (distance > 90)) {
-					double mpx, mpy;
-
-					pin_radius = 15;
-					for (auto &pin : part->pins) {
-						pin->diameter = pin_radius; // * 0.05;
-					}
-					army = distance / 2 - distance / 4;
-					armx = pin_radius;
-
-					mpx = dx / 2 + part->pins[0]->position.x;
-					mpy = dy / 2 + part->pins[0]->position.y;
-					VHRotateV(&mpx, &mpy, dx / 2 + part->pins[0]->position.x, dy / 2 + part->pins[0]->position.y, angle);
-
-					part->expanse        = distance;
-					part->centerpoint.x  = mpx;
-					part->centerpoint.y  = mpy;
-
-				} else {
-					armx = army = pin_radius;
-				}
-
-				// TODO: Compact this bit of code, maybe. It works at least.
-				tx = part->pins[0]->position.x - armx;
-				ty = part->pins[0]->position.y - army;
-				VHRotateV(&tx, &ty, part->pins[0]->position.x, part->pins[0]->position.y, angle);
-				// a = CoordToScreen(tx, ty);
-				part->outline[0].x = tx;
-				part->outline[0].y = ty;
-
-				tx = part->pins[0]->position.x - armx;
-				ty = part->pins[0]->position.y + army;
-				VHRotateV(&tx, &ty, part->pins[0]->position.x, part->pins[0]->position.y, angle);
-				// b = CoordToScreen(tx, ty);
-				part->outline[1].x = tx;
-				part->outline[1].y = ty;
-
-				tx = part->pins[1]->position.x + armx;
-				ty = part->pins[1]->position.y + army;
-				VHRotateV(&tx, &ty, part->pins[1]->position.x, part->pins[1]->position.y, angle);
-				// c = CoordToScreen(tx, ty);
-				part->outline[2].x = tx;
-				part->outline[2].y = ty;
-
-				tx = part->pins[1]->position.x + armx;
-				ty = part->pins[1]->position.y - army;
-				VHRotateV(&tx, &ty, part->pins[1]->position.x, part->pins[1]->position.y, angle);
-				// d = CoordToScreen(tx, ty);
-				part->outline[3].x = tx;
-				part->outline[3].y = ty;
-
-				part->outline_done = true;
-
-				// rendered = 1;
-
-			} else {
-
-				/*
-				 * If we have (typically) a connector with a non uniform pin distribution
-				 * then we can try use the minimal bounding box algorithm
-				 * to give it a more sane outline
-				 */
-				if ((pincount >= 4) &&
-			    (part->component_type == kComponentTypeIC ||
-			     part->component_type == kComponentTypeConnector ||
-			     part->component_type == kComponentTypeInductor)) {
-					// Find our hull
-					std::vector<ImVec2> hull = VHConvexHull(pva);
-
-					// If we had a valid hull, then find the MBB for it
-					if (hull.size() > 0) {
-						part->hull = hull;
-
-						std::array<ImVec2, 4> bbox = VHMBBCalculate(hull, pin_radius);
-						part->outline = bbox;
-						part->outline_done = true;
-
-						/*
-						 * Tighten the hull, removes any small angle segments
-						 * such as a sequence of pins in a line, might be an overkill
-						 */
-						// hpc = TightenHull(hull, hpc, 0.1f);
-					}
-				} else {
-					// if it wasn't at an odd angle, or wasn't large, or wasn't a connector,
-					// just an ordinary
-					// type part, then this is where we'll likely end up
-					part->outline = dbox;
-					part->outline_done = true;
-				}
-			}
-
-			//			if (rendered == 0) {
-			//				fprintf(stderr, "Part wasn't rendered (%s)\n", part->name.c_str());
-			//			}
-
-		} // if !outline_done
-
-		// Saved sizes must wait until the normal outline builder has produced valid geometry.
-		auto size_it = m_boardState.componentSizes.find(part->original_name);
-		if (size_it != m_boardState.componentSizes.end() && !part->saved_size_applied)
-			ResizeComponentTo(part, size_it->second.w, size_it->second.h);
+		PrepareComponentGeometry(part);
 
 		if (!ComponentIsPresentInActiveRevision(part.get())) continue;
+		if (ComponentGeometryIssue(*part)) {
+			m_componentsWithGeometryIssues.push_back(part);
+			if (part == m_componentRepairTarget && PartIsHighlighted(part) && BoardElementIsVisible(part)) {
+				const ImVec2 center = ComponentRepairPosition(*part);
+				ImVec2 pos = CoordToScreen(center.x, center.y);
+				if (std::isfinite(pos.x) && std::isfinite(pos.y)) {
+					const ImU32 warningColor = IM_COL32(255, 190, 75, 255);
+					draw->AddCircle(pos, DPIF(9), warningColor, 24, DPIF(2));
+					draw->AddText(ImVec2(pos.x + DPIF(13), pos.y - ImGui::GetFontSize() * 0.5f),
+					              warningColor, part->name.c_str());
+				}
+			}
+			if (!ComponentOutlineIsValid(*part)) continue;
+		}
 		if (!BoardElementIsVisible(part) && !PartIsHighlighted(part)) continue;
 
 		if (part->outline_done) {
@@ -1013,12 +1133,9 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 			/*
 			 * Draw the bounding box for the part
 			 */
-			ImVec2 a, b, c, d;
-
-			a = ImVec2(CoordToScreen(part->outline[0].x, part->outline[0].y));
-			b = ImVec2(CoordToScreen(part->outline[1].x, part->outline[1].y));
-			c = ImVec2(CoordToScreen(part->outline[2].x, part->outline[2].y));
-			d = ImVec2(CoordToScreen(part->outline[3].x, part->outline[3].y));
+			auto outline = ComponentDisplayOutline(*part);
+			for (auto &point : outline) point = CoordToScreen(point.x, point.y);
+			const auto &a = outline[0], &b = outline[1], &c = outline[2], &d = outline[3];
 
 			bool part_is_empty = ComponentIsEmpty(part->original_name);
 			bool masked        = config.pinSelectMasks && (m_pinSelected || m_pinHighlighted.size());
@@ -1027,15 +1144,11 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 			};
 
 			bool part_is_capacitor      = (part->component_type == kComponentTypeCapacitor);
-			bool part_is_diode          = (part->component_type == kComponentTypeDiode);
+			bool part_is_diode          = IsDiodeType(part->component_type);
 			bool part_is_diode_reversed = false;
+			const auto &componentValue = m_boardState.GetComponentMeasurement(part->original_name);
 			if (part_is_diode) {
-				auto mt_it = m_boardState.componentMeasurements.find(part->original_name);
-				if (mt_it != m_boardState.componentMeasurements.end()) {
-					std::string mval = mt_it->second;
-					for (auto &ch : mval) ch = (char)tolower((unsigned char)ch);
-					part_is_diode_reversed = (mval == "diode");
-				}
+				part_is_diode_reversed = SDL_strcasecmp(componentValue.c_str(), "diode") == 0;
 			}
 
 			uint32_t part_outline_color, part_fill_color;
@@ -1052,23 +1165,28 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 				part_outline_thickness = m_colors.partOutlineThickness;
 			}
 
-			// if (config.fillParts) draw->AddQuadFilled(a, b, c, d, color & 0xffeeeeee);
-			if (config.fillParts && !config.slowCPU) draw->AddQuadFilled(a, b, c, d, part_fill_color);
-			draw->AddQuad(a, b, c, d, part_outline_color, part_outline_thickness);
+			const bool round = TestPadPackageOutline(*part) == BoardState::kTestPadOutlineCircle;
+			const bool fill = config.fillParts && !config.slowCPU;
+			DrawPackageOutline(draw, outline, round, fill ? part_fill_color : 0, part_outline_color, part_outline_thickness);
 			if (part_is_empty) {
-				// Draw X through empty/unpopulated components
-				draw->AddLine(a, c, m_colors.partEmptyColor, m_colors.partEmptyThickness);
-				draw->AddLine(b, d, m_colors.partEmptyColor, m_colors.partEmptyThickness);
+				// End the DNP cross at the curved edge when the outline is rounded.
+				const ImVec2 outlineCenter((a.x + c.x) * 0.5f, (a.y + c.y) * 0.5f);
+				const float scale = round ? 0.70710678f : 1.f;
+				auto crossEnd = [&](ImVec2 corner) {
+					return ImVec2(outlineCenter.x + (corner.x - outlineCenter.x) * scale,
+					              outlineCenter.y + (corner.y - outlineCenter.y) * scale);
+				};
+				draw->AddLine(crossEnd(a), crossEnd(c), m_colors.partEmptyColor, m_colors.partEmptyThickness);
+				draw->AddLine(crossEnd(b), crossEnd(d), m_colors.partEmptyColor, m_colors.partEmptyThickness);
 			}
-			if (PartIsHighlighted(part)) {
-				if (config.fillParts && !config.slowCPU) draw->AddQuadFilled(a, b, c, d, m_colors.partHighlightedFillColor);
-				draw->AddQuad(a, b, c, d, m_colors.partHighlightedColor, part_outline_thickness);
-			}
+			if (PartIsHighlighted(part))
+				DrawPackageOutline(draw, outline, round, fill ? m_colors.partHighlightedFillColor : 0,
+				                   m_colors.partHighlightedColor, part_outline_thickness);
 
 			/*
 			 * Draw the convex hull of the part if it has one
 			 */
-			if (!part->hull.empty()) {
+			if (!part->hull.empty() && DefaultTestPadOutlineSize(*part) <= 0.f) {
 				draw->PathClear();
 				for (size_t i = 0; i < part->hull.size(); i++) {
 					ImVec2 p = CoordToScreen(part->hull[i].x, part->hull[i].y);
@@ -1124,78 +1242,127 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 			if (!part->is_dummy() && !part->name.empty()) {
 				std::string text  = part->name;
 
-				/*
-				 * Draw part name (and measurement if set) inside part bounding box
-				 */
-				if (config.showPartName) {
-					ImFont *font = ImGui::GetIO().Fonts->Fonts[0]; // Default font
+				const char *transistorLabel = "";
+				if (part->component_type == kComponentTypeTransistor) {
+					auto details = m_boardState.transistorDetails.find(part->original_name);
+					if (details != m_boardState.transistorDetails.end()) transistorLabel = details->second.SubtypeLabel();
+				}
 
-					// Look up measurement value for this component
+				// Fit the REFDES, saved subtype, and measurement into separate rows.
+				if (config.showPartName || *transistorLabel) {
+					ImFont *font = ImGui::GetIO().Fonts->Fonts[0];
 					std::string measurement;
-					auto meas_it = m_boardState.componentMeasurements.find(part->original_name);
-					if (meas_it != m_boardState.componentMeasurements.end() && !meas_it->second.empty()
-					    && !part_is_diode_reversed) {
-						measurement = FormatMeasurement(meas_it->second);
-					}
+					if (config.showPartName && !part_is_diode_reversed && !componentValue.empty())
+						measurement = FormatMeasurement(componentValue);
 
-					// Find max width and height of bounding box, not perfect for non-straight bounding box but good enough
 					float minx = std::min({a.x, b.x, c.x, d.x});
 					float miny = std::min({a.y, b.y, c.y, d.y});
 					float maxx = std::max({a.x, b.x, c.x, d.x});
 					float maxy = std::max({a.y, b.y, c.y, d.y});
-					float maxwidth  = abs(maxx - minx) * 0.7f; // Bounding box width with 30% padding
-					float maxheight = abs(maxy - miny) * 0.7f; // Bounding box height with 30% padding
-
+					float maxwidth = (maxx - minx) * 0.7f;
+					float maxheight = (maxy - miny) * 0.7f;
 					ImVec2 center = CoordToScreen(part->centerpoint.x, part->centerpoint.y);
 
-					if (!measurement.empty()) {
-						float half_height = maxheight * 0.5f;
-
-						ImVec2 name_norm = font->CalcTextSizeA(1.0f, FLT_MAX, 0.0f, text.c_str());
-						float name_fs    = std::min({maxwidth / name_norm.x, half_height / name_norm.y, (float)Fonts::MAX_FONT_SIZE});
-						name_fs          = std::min(name_fs * m_colors.partTextSize, (float)Fonts::MAX_FONT_SIZE);
-						ImVec2 name_size{name_norm.x * name_fs, name_norm.y * name_fs};
-
-						ImVec2 meas_norm = font->CalcTextSizeA(1.0f, FLT_MAX, 0.0f, measurement.c_str());
-						float meas_fs    = std::min({maxwidth / meas_norm.x, half_height / meas_norm.y, (float)Fonts::MAX_FONT_SIZE});
-						meas_fs          = std::min(meas_fs * m_colors.annotationPopupTextSize, (float)Fonts::MAX_FONT_SIZE);
-						ImVec2 meas_size{meas_norm.x * meas_fs, meas_norm.y * meas_fs};
-
-						float top_y  = center.y - (name_size.y + meas_size.y) * 0.5f;
-						float meas_y = top_y + name_size.y;
-						float meas_x = center.x - meas_size.x * 0.5f;
-
-						draw->ChannelsSetCurrent(kChannelPolylines);
-						draw->AddRectFilled(
-							ImVec2(meas_x - DPIF(2.0f), meas_y - DPIF(1.0f)),
-							ImVec2(meas_x + meas_size.x + DPIF(2.0f), meas_y + meas_size.y + DPIF(1.0f)),
-							m_colors.annotationPopupBackgroundColor,
-							DPIF(2.0f));
-
+					struct TextLine {
+						const char *label;
+						bool badge;
+						float fontSize;
+						ImVec2 size;
+					};
+					TextLine lines[] = {
+					    {config.showPartName ? text.c_str() : "", false, 0.f, {}},
+					    {transistorLabel, true, 0.f, {}},
+					    {measurement.c_str(), true, 0.f, {}},
+					};
+					int lineCount = 0;
+					for (const auto &line : lines) lineCount += *line.label != '\0';
+					const float lineHeight = maxheight / lineCount;
+					float totalHeight = 0.f;
+					for (auto &line : lines) {
+						if (!*line.label) continue;
+						ImVec2 unit = font->CalcTextSizeA(1.f, FLT_MAX, 0.f, line.label);
+						if (unit.x <= 0.f || unit.y <= 0.f) continue;
+						const float styleScale = line.badge ? m_colors.annotationPopupTextSize : m_colors.partTextSize;
+						const float fontLimit = static_cast<float>(Fonts::MAX_FONT_SIZE);
+						float fit = std::min({maxwidth / unit.x, lineHeight / unit.y, fontLimit});
+						line.fontSize = std::min(fit * styleScale, fontLimit);
+						line.size = {unit.x * line.fontSize, unit.y * line.fontSize};
+						totalHeight += line.size.y;
+					}
+					float y = center.y - totalHeight * 0.5f;
+					for (const auto &line : lines) {
+						if (line.fontSize <= 0.f) continue;
+						float x = center.x - line.size.x * 0.5f;
+						if (line.badge) {
+							draw->ChannelsSetCurrent(kChannelPolylines);
+							draw->AddRectFilled(ImVec2(x - DPIF(2.f), y - DPIF(1.f)),
+							                    ImVec2(x + line.size.x + DPIF(2.f), y + line.size.y + DPIF(1.f)),
+							                    m_colors.annotationPopupBackgroundColor, DPIF(2.f));
+						}
 						draw->ChannelsSetCurrent(kChannelText);
-						if (name_fs > 0.f)
-							draw->AddText(font, name_fs, {center.x - name_size.x * 0.5f, top_y}, m_colors.partTextColor, text.c_str());
-						if (meas_fs > 0.f)
-							draw->AddText(font, meas_fs, {meas_x, meas_y}, m_colors.annotationPopupTextColor, measurement.c_str());
-					} else {
-						// Find max font size to fit text inside bounding box
-						ImVec2 text_size_normalized = font->CalcTextSizeA(1.0f, FLT_MAX, 0.0f, text.c_str());
-						float maxfontwidth  = text_size_normalized.x > 0.f ? maxwidth  / text_size_normalized.x : 0.f;
-						float maxfontheight = text_size_normalized.y > 0.f ? maxheight / text_size_normalized.y : 0.f;
-						float maxfontsize   = std::min(maxfontwidth, maxfontheight);
-						maxfontsize = std::min(Fonts::MAX_FONT_SIZE, maxfontsize); // Clamp to try not to overflow texture size
-						maxfontsize = std::min(maxfontsize * m_colors.partTextSize, (float)Fonts::MAX_FONT_SIZE);
-
-						if (maxfontsize > 0.f) {
-							ImVec2 text_size{text_size_normalized.x * maxfontsize, text_size_normalized.y * maxfontsize};
-							ImVec2 pos = center;
-							pos.x -= text_size.x * 0.5f;
-							pos.y -= text_size.y * 0.5f;
+						draw->AddText(font, line.fontSize, {x, y},
+						              line.badge ? m_colors.annotationPopupTextColor : m_colors.partTextColor, line.label);
+						y += line.size.y;
+					}
+					if (config.showPartName && !part->top_mark.empty() && PartIsHighlighted(part)) {
+						ImVec2 markUnit = font->CalcTextSizeA(1.f, FLT_MAX, 0.f, part->top_mark.c_str());
+						float markSize = std::min({ImGui::GetFontSize() * 0.6f,
+						                          maxwidth / std::max(markUnit.x, 1.f),
+						                          maxheight * 0.24f / std::max(markUnit.y, 1.f)});
+						if (markSize >= DPIF(4.f)) {
+							ImVec2 markText = font->CalcTextSizeA(markSize, FLT_MAX, 0.f, part->top_mark.c_str());
+							ImVec2 markPos(center.x - markText.x * 0.5f,
+							               center.y + maxheight * 0.27f - markText.y * 0.5f);
 							draw->ChannelsSetCurrent(kChannelText);
-							draw->AddText(font, maxfontsize, pos, m_colors.partTextColor, part->name.c_str());
+							draw->AddRectFilled(ImVec2(markPos.x - DPIF(2.f), markPos.y - DPIF(1.f)),
+							                    ImVec2(markPos.x + markText.x + DPIF(2.f), markPos.y + markText.y + DPIF(1.f)),
+							                    m_colors.annotationPopupBackgroundColor, DPIF(2.f));
+							draw->AddText(font, markSize, markPos, m_colors.annotationPopupTextColor, part->top_mark.c_str());
 						}
 					}
 					draw->ChannelsSetCurrent(kChannelPolylines);
+				}
+
+				// Show the diode subtype in the body, aligned with its longer edge.
+				// Offset it toward one long edge to leave the center available for REFDES.
+				if (IsDiodeType(part->component_type)) {
+					const char *typeLabel = DiodeTypeLabel(part->component_type);
+					if (typeLabel) {
+						float abx = b.x - a.x, aby = b.y - a.y;
+						float bcx = c.x - b.x, bcy = c.y - b.y;
+						float abLen = sqrtf(abx * abx + aby * aby);
+						float bcLen = sqrtf(bcx * bcx + bcy * bcy);
+						float axisX = abLen >= bcLen ? abx / std::max(abLen, 1.f) : bcx / std::max(bcLen, 1.f);
+						float axisY = abLen >= bcLen ? aby / std::max(abLen, 1.f) : bcy / std::max(bcLen, 1.f);
+						float longSide = std::max(abLen, bcLen);
+						float shortSide = std::min(abLen, bcLen);
+						float angle = atan2f(axisY, axisX);
+						if (axisX < 0.f) angle += (angle > 0.f ? -3.14159265f : 3.14159265f);
+						ImFont *font = ImGui::GetIO().Fonts->Fonts[0];
+						ImVec2 labelUnit = font->CalcTextSizeA(1.f, FLT_MAX, 0.f, typeLabel);
+						float labelSize = std::min({ImGui::GetFontSize() * 0.65f,
+						                            longSide * 0.82f / std::max(labelUnit.x, 1.f),
+						                            shortSide * 0.32f / std::max(labelUnit.y, 1.f)});
+						if (labelSize >= DPIF(3.5f)) {
+							ImVec2 center = CoordToScreen(part->centerpoint.x, part->centerpoint.y);
+							float perpX = -axisY, perpY = axisX;
+							center.x += perpX * shortSide * 0.24f;
+							center.y += perpY * shortSide * 0.24f;
+							draw->ChannelsSetCurrent(kChannelText);
+						ImVec2 labelSizePx = font->CalcTextSizeA(labelSize, FLT_MAX, 0.f, typeLabel);
+						float c = cosf(angle), s = sinf(angle);
+						float halfW = labelSizePx.x * 0.5f + DPIF(2.f);
+						float halfH = labelSizePx.y * 0.5f + DPIF(1.f);
+						auto rotateOffset = [&](float x, float y) {
+							return ImVec2(center.x + x * c - y * s, center.y + x * s + y * c);
+						};
+						draw->AddQuadFilled(rotateOffset(-halfW, -halfH), rotateOffset(halfW, -halfH),
+						                    rotateOffset(halfW, halfH), rotateOffset(-halfW, halfH),
+						                    m_colors.annotationPopupBackgroundColor);
+						AddCenteredRotatedText(draw, font, labelSize, center, m_colors.annotationPopupTextColor,
+							                      typeLabel, angle);
+						}
+					}
 				}
 
 				/*
@@ -1243,6 +1410,7 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 			}
 		}
 	} // for each part
+	m_firstFrame = false;
 }
 
 void BoardView::DrawPartTooltips(ImDrawList *draw) {
@@ -1280,23 +1448,8 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 
 	currentlyHoveredPart = nullptr;
 	for (auto &part : m_board->Components()) {
-		int hit = 0;
-		//		auto p_part = part.get();
-
-
-		// Work out if the point is inside the hull
-		{
-			auto poly = part->outline;
-
-			for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
-				if (((poly[i].y > pos.y) != (poly[j].y > pos.y)) &&
-				    (pos.x < (poly[j].x - poly[i].x) * (pos.y - poly[i].y) / (poly[j].y - poly[i].y) + poly[i].x))
-					hit ^= 1;
-			}
-		}
-
-		// If we're inside a part
-		if (hit) {
+		if (!ComponentOutlineIsValid(*part)) continue;
+		if (ComponentOutlineContains(*part, pos)) {
 			currentlyHoveredPart = part;
 			//			fprintf(stderr,"InPart: %s\n", currentlyHoveredPart->name.c_str());
 
@@ -1326,17 +1479,10 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 			}
 
 			if (part->outline_done) {
-
-				/*
-				 * Draw the bounding box for the part
-				 */
-				ImVec2 a, b, c, d;
-
-				a = ImVec2(CoordToScreen(part->outline[0].x, part->outline[0].y));
-				b = ImVec2(CoordToScreen(part->outline[1].x, part->outline[1].y));
-				c = ImVec2(CoordToScreen(part->outline[2].x, part->outline[2].y));
-				d = ImVec2(CoordToScreen(part->outline[3].x, part->outline[3].y));
-				draw->AddQuad(a, b, c, d, m_colors.partHighlightedColor, 2);
+				auto outline = ComponentDisplayOutline(*part);
+				for (auto &point : outline) point = CoordToScreen(point.x, point.y);
+				const bool round = TestPadPackageOutline(*part) == BoardState::kTestPadOutlineCircle;
+				DrawPackageOutline(draw, outline, round, 0, m_colors.partHighlightedColor, 2);
 			}
 
 			draw->ChannelsSetCurrent(kChannelAnnotations);
@@ -1347,6 +1493,13 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 				                m_colors.pinHaloColor,
 				                32,
 				                config.pinHaloThickness);
+			const std::string &owner = currentlyHoveredPin && currentlyHoveredPin->original_component_name.empty()
+			                                ? currentlyHoveredPart->original_name
+			                                : (currentlyHoveredPin ? currentlyHoveredPin->original_component_name : currentlyHoveredPart->original_name);
+			auto description = currentlyHoveredPin
+			                       ? m_boardState.datasheetPinDescriptions.find(owner + ":" + currentlyHoveredPin->original_number)
+			                       : m_boardState.datasheetPinDescriptions.end();
+			SetDatasheetTooltipWidth(description == m_boardState.datasheetPinDescriptions.end() ? nullptr : &description->second);
 			ImGui::PushFont(nullptr, ImGui::GetFontSize() * m_colors.annotationPopupTextSize);
 			ImGui::PushStyleColor(ImGuiCol_Text, m_colors.annotationPopupTextColor);
 			ImGui::PushStyleColor(ImGuiCol_PopupBg, m_colors.annotationPopupBackgroundColor);
@@ -1356,15 +1509,17 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 				            currentlyHoveredPart->name.c_str(),
 				            (currentlyHoveredPin ? currentlyHoveredPin->name.c_str() : " "),
 				            (currentlyHoveredPin && currentlyHoveredPin->net ? currentlyHoveredPin->net->name.c_str() : " "));
+				const std::string &owner = currentlyHoveredPin->original_component_name.empty()
+				                                ? currentlyHoveredPart->original_name
+				                                : currentlyHoveredPin->original_component_name;
+				auto description = m_boardState.datasheetPinDescriptions.find(owner + ":" + currentlyHoveredPin->original_number);
+				if (description != m_boardState.datasheetPinDescriptions.end() && !description->second.empty())
+					ImGui::TextWrapped("%s", description->second.c_str());
 			} else {
 				ImGui::Text("%s", currentlyHoveredPart->name.c_str());
 			}
-			{
-				auto it = m_boardState.componentMeasurements.find(currentlyHoveredPart->original_name);
-				if (it != m_boardState.componentMeasurements.end() && !it->second.empty()) {
-					ImGui::Text("%s", FormatMeasurement(it->second).c_str());
-				}
-			}
+			const auto &value = m_boardState.GetComponentMeasurement(currentlyHoveredPart->original_name);
+			if (!value.empty()) ImGui::Text("%s", FormatMeasurement(value).c_str());
 			ImGui::EndTooltip();
 			ImGui::PopStyleColor(2);
 			ImGui::PopFont();
@@ -1377,6 +1532,11 @@ inline void BoardView::DrawPinTooltips(ImDrawList *draw) {
 	draw->ChannelsSetCurrent(kChannelAnnotations);
 
 	if (HighlightedPinIsHovered()) {
+		const std::string &owner = m_pinHighlightedHovered->original_component_name.empty()
+		                                ? m_pinHighlightedHovered->component->original_name
+		                                : m_pinHighlightedHovered->original_component_name;
+		auto description = m_boardState.datasheetPinDescriptions.find(owner + ":" + m_pinHighlightedHovered->original_number);
+		SetDatasheetTooltipWidth(description == m_boardState.datasheetPinDescriptions.end() ? nullptr : &description->second);
 		ImGui::PushFont(nullptr, ImGui::GetFontSize() * m_colors.annotationPopupTextSize);
 		ImGui::PushStyleColor(ImGuiCol_Text, m_colors.annotationPopupTextColor);
 		ImGui::PushStyleColor(ImGuiCol_PopupBg, m_colors.annotationPopupBackgroundColor);
@@ -1385,6 +1545,8 @@ inline void BoardView::DrawPinTooltips(ImDrawList *draw) {
 		            m_pinHighlightedHovered->component->name.c_str(),
 		            m_pinHighlightedHovered->name.c_str(),
 		            m_pinHighlightedHovered->net ? m_pinHighlightedHovered->net->name.c_str() : "");
+		if (description != m_boardState.datasheetPinDescriptions.end() && !description->second.empty())
+			ImGui::TextWrapped("%s", description->second.c_str());
 		ImGui::EndTooltip();
 		ImGui::PopStyleColor(2);
 		ImGui::PopFont();

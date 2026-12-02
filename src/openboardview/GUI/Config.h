@@ -4,8 +4,22 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "confparse.h"
+
+struct QuickValueButton {
+	std::string label;
+	std::string value;
+	int mode; // 0 = resistor, 1 = capacitor, 2 = smart unit for the component type
+};
+
+struct QuickResizeButton {
+	std::string label;
+	float width;
+	float height;
+	int pinCount; // 0 = any component
+};
 
 class Config {
 public:
@@ -57,6 +71,21 @@ public:
 	bool centerZoomSearchResults = true;
 
 	float voltageTolerance = 0.05f; // 5% relative tolerance for voltage mismatch
+	std::vector<QuickValueButton> quickValueButtons = {
+	    {"0\xCE\xA9", "0", 0}, {"1\xCE\xA9", "1", 0}, {"10\xCE\xA9", "10", 0},
+	    {"100\xCE\xA9", "100", 0}, {"1k", "1k", 0}, {"10k", "10k", 0},
+	    {"100k", "100k", 0}, {"1M", "1M", 0},
+	    {"1n", "1n", 1}, {"100n", "100n", 1}, {"1\xCE\xBC", "1u", 1},
+	    {"100nF", "100nF", 1}, {"120nF", "120nF", 1}, {"470nF", "470nF", 1},
+	    {"1uF", "1uF", 1}, {"2uF", "2uF", 1}, {"2.2uF", "2.2uF", 1}, {"4.7uF", "4.7uF", 1},
+	    {"1n", "1n", 2}, {"1\xCE\xBC", "1u", 2}, {"1p", "1p", 2}, {"1m", "1m", 2},
+	};
+	std::vector<QuickResizeButton> quickResizeButtons = {
+	    {"0201", 23.62f, 11.81f, 0}, {"0402", 39.37f, 19.69f, 0}, {"0603", 62.99f, 31.50f, 0},
+	    {"0805", 78.74f, 49.21f, 0}, {"1008", 98.43f, 78.74f, 0}, {"1206", 125.98f, 62.99f, 0},
+	    {"1210", 125.98f, 98.43f, 0}, {"2010", 196.85f, 98.43f, 0}, {"2512", 250.00f, 125.98f, 0},
+	    {"SOT-23-3", 114.17f, 51.18f, 3},
+	};
 
 #ifdef _WIN32
 	std::string pdfSoftwarePath = "";

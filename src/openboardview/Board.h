@@ -25,7 +25,6 @@ struct Component;
 
 typedef std::function<void(const char *)> TcharStringCallback;
 typedef std::function<void(BoardElement *)> TboardElementCallback;
-typedef std::function<std::string(const std::string &)> TMeasurementLookup;
 
 template <class T>
 using SharedVector = std::vector<std::shared_ptr<T>>;
@@ -101,7 +100,9 @@ struct Net : BoardElement {
 	int number;
 	std::string name;
 	std::string original_name; // name as-loaded from the board file, before any user renames
+	std::vector<std::string> merged_original_names;
 	bool is_ground = false;
+	bool is_analog_ground = false;
 	bool is_power  = false;
 
 	SharedVector<Pin> pins;
@@ -135,8 +136,11 @@ struct Pin : BoardElement {
 	// Pin number / Nail count.
 	std::string number;
 	std::string original_number; // pin number as-loaded from board file, before user renames
+	std::string original_component_name; // stable owner after a component merge
+	std::string original_net_name;
 
 	std::string name; // for BGA pads will be AZ82 etc
+	std::string original_name; // board-file pad name, when present
 
 	// Position according to board file. (probably in inches)
 	Point position;
@@ -172,6 +176,9 @@ struct Component : BoardElement {
 
 	// Part manufacturing code (aka. part number).
 	std::string mfgcode;
+	// User-entered IC identification, separate from the board-file REFDES and MFG code.
+	std::string ic_name;
+	std::string top_mark;
 
 	// Pins belonging to this component.
 	SharedVector<Pin> pins;
@@ -203,7 +210,7 @@ struct Component : BoardElement {
 	}
 
 	// true if component is not representing a real/physical component.
-	bool is_dummy() {
+	bool is_dummy() const {
 		return component_type == kComponentTypeDummy;
 	}
 

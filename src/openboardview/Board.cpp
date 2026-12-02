@@ -11,6 +11,10 @@ void ClassifyNetPowerGround(Net &net) {
 	net.is_ground = (up.find("GND") != std::string::npos ||
 	                 up.find("GROUND") != std::string::npos ||
 	                 up.find("VSS") != std::string::npos);
+	// Distinguish analog ground in labels while keeping the existing ground color.
+	net.is_analog_ground = (up.find("AGND") != std::string::npos ||
+	                        up.find("ANALOG_GND") != std::string::npos ||
+	                        up.find("ANALOGGROUND") != std::string::npos);
 
 	net.is_power = false;
 	if (!net.is_ground && !up.empty()) {

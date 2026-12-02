@@ -1,11 +1,13 @@
 #include "BoardView.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
 #include "Program.h"
 
 #include "imgui/imgui.h"
+#include "imgui/misc/cpp/imgui_stdlib.h"
 
 #include "GUI/DPI.h"
 #include "GUI/Fonts.h"
@@ -161,6 +163,105 @@ void Program::render() {
 		ImGui::Separator();
 
 		boardAppearance.render();
+
+		ImGui::Separator();
+		if (ImGui::CollapsingHeader("Quick value buttons", ImGuiTreeNodeFlags_DefaultOpen)) {
+			ImGui::TextDisabled("Smart unit appends Ω, F, or H for resistor, capacitor, or inductor components.");
+			if (ImGui::BeginChild("##quickValueButtons", ImVec2(DPI(700), DPI(190)), true)) {
+				ImGui::TextDisabled(""); ImGui::SameLine(DPI(58)); ImGui::TextDisabled("Label"); ImGui::SameLine(DPI(170)); ImGui::TextDisabled("Value"); ImGui::SameLine(DPI(282)); ImGui::TextDisabled("Action");
+				for (size_t i = 0; i < config.quickValueButtons.size(); ++i) {
+					QuickValueButton &button = config.quickValueButtons[i];
+					ImGui::PushID(static_cast<int>(i));
+					if (ImGui::SmallButton("^##up") && i > 0) {
+						std::swap(config.quickValueButtons[i], config.quickValueButtons[i - 1]);
+						ImGui::PopID();
+						break;
+					}
+					ImGui::SameLine();
+					if (ImGui::SmallButton("v##down") && i + 1 < config.quickValueButtons.size()) {
+						std::swap(config.quickValueButtons[i], config.quickValueButtons[i + 1]);
+						ImGui::PopID();
+						break;
+					}
+					ImGui::SameLine();
+					ImGui::SetNextItemWidth(DPI(105));
+					ImGui::InputText("##label", &button.label);
+					ImGui::SameLine();
+					ImGui::SetNextItemWidth(DPI(105));
+					ImGui::InputText("##value", &button.value);
+					ImGui::SameLine();
+					const char *modeNames[] = {"Resistor", "Capacitor", "Smart unit"};
+					ImGui::SetNextItemWidth(DPI(115));
+					if (ImGui::BeginCombo("##mode", modeNames[button.mode >= 0 && button.mode <= 2 ? button.mode : 2])) {
+						for (int mode = 0; mode < 3; ++mode) {
+							bool selected = button.mode == mode;
+							if (ImGui::Selectable(modeNames[mode], selected)) button.mode = mode;
+							if (selected) ImGui::SetItemDefaultFocus();
+						}
+						ImGui::EndCombo();
+					}
+					ImGui::SameLine();
+					if (ImGui::SmallButton("X##remove")) {
+						config.quickValueButtons.erase(config.quickValueButtons.begin() + i);
+						ImGui::PopID();
+						break;
+					}
+					ImGui::PopID();
+				}
+			}
+			ImGui::EndChild();
+			if (config.quickValueButtons.size() < 128) {
+				if (ImGui::Button("Add value button")) config.quickValueButtons.push_back(QuickValueButton{"New", "1", 2});
+			} else ImGui::TextDisabled("Maximum of 128 value buttons.");
+		}
+
+		if (ImGui::CollapsingHeader("Quick resize buttons", ImGuiTreeNodeFlags_DefaultOpen)) {
+			ImGui::TextDisabled("Dimensions use the board's coordinate units. Pin count 0 applies to any component.");
+			if (ImGui::BeginChild("##quickResizeButtons", ImVec2(DPI(700), DPI(190)), true)) {
+				ImGui::TextDisabled(""); ImGui::SameLine(DPI(58)); ImGui::TextDisabled("Label"); ImGui::SameLine(DPI(170)); ImGui::TextDisabled("Width"); ImGui::SameLine(DPI(254)); ImGui::TextDisabled("Height"); ImGui::SameLine(DPI(338)); ImGui::TextDisabled("Pins");
+				for (size_t i = 0; i < config.quickResizeButtons.size(); ++i) {
+					QuickResizeButton &button = config.quickResizeButtons[i];
+					ImGui::PushID(static_cast<int>(i));
+					if (ImGui::SmallButton("^##up") && i > 0) {
+						std::swap(config.quickResizeButtons[i], config.quickResizeButtons[i - 1]);
+						ImGui::PopID();
+						break;
+					}
+					ImGui::SameLine();
+					if (ImGui::SmallButton("v##down") && i + 1 < config.quickResizeButtons.size()) {
+						std::swap(config.quickResizeButtons[i], config.quickResizeButtons[i + 1]);
+						ImGui::PopID();
+						break;
+					}
+					ImGui::SameLine();
+					ImGui::SetNextItemWidth(DPI(105));
+					ImGui::InputText("##label", &button.label);
+					ImGui::SameLine();
+					ImGui::SetNextItemWidth(DPI(90));
+					ImGui::InputFloat("##width", &button.width, 0.01f, 0.1f, "%.2f");
+					if (!(button.width > 0.f)) button.width = 1.f;
+					ImGui::SameLine();
+					ImGui::SetNextItemWidth(DPI(90));
+					ImGui::InputFloat("##height", &button.height, 0.01f, 0.1f, "%.2f");
+					if (!(button.height > 0.f)) button.height = 1.f;
+					ImGui::SameLine();
+					ImGui::SetNextItemWidth(DPI(70));
+					ImGui::InputInt("##pins", &button.pinCount);
+					if (button.pinCount < 0) button.pinCount = 0;
+					ImGui::SameLine();
+					if (ImGui::SmallButton("X##remove")) {
+						config.quickResizeButtons.erase(config.quickResizeButtons.begin() + i);
+						ImGui::PopID();
+						break;
+					}
+					ImGui::PopID();
+				}
+			}
+			ImGui::EndChild();
+			if (config.quickResizeButtons.size() < 128) {
+				if (ImGui::Button("Add resize button")) config.quickResizeButtons.push_back(QuickResizeButton{"New", 50.f, 50.f, 0});
+			} else ImGui::TextDisabled("Maximum of 128 resize buttons.");
+		}
 
 		ImGui::Separator();
 		{

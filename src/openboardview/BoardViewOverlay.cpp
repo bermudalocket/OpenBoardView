@@ -56,22 +56,43 @@ void BoardView::ShowPartList(bool *p_open) {
 	static PartList partList(
 	    keybindings,
 	    std::bind(&BoardView::FindComponent, this, std::placeholders::_1),
-	    std::bind(&BoardView::DoRenameComponent, this, std::placeholders::_1, std::placeholders::_2),
-	    [this](const std::string &original) -> std::string {
-		    auto it = m_boardState.componentMeasurements.find(original);
-		    return it != m_boardState.componentMeasurements.end() ? it->second : "";
+	    [this](std::shared_ptr<Component> part) {
+		    if (!BoardElementIsVisible(part)) FlipBoard();
+		    if (part->centerpoint.x && part->centerpoint.y) {
+			    ImVec2 psz;
+
+			    /*
+			     * Check to see if we need to zoom BACK a bit to fit the part in to view
+			     */
+			    const auto outline = ComponentDisplayOutline(*part);
+			    psz = ImVec2(abs(outline[2].x - outline[0].x) * m_scale / m_board_surface.x,
+			                 abs(outline[2].y - outline[0].y) * m_scale / m_board_surface.y);
+			    if ((psz.x > 1) || (psz.y > 1)) {
+				    if (psz.x > psz.y) {
+					    m_scale /= (config.partZoomScaleOutFactor * psz.x);
+				    } else {
+					    m_scale /= (config.partZoomScaleOutFactor * psz.y);
+				    }
+			    }
+
+			    SetTarget(part->centerpoint.x, part->centerpoint.y);
+		    } else if (!part->pins.empty()) {
+			    SetTarget(part->pins[0]->position.x, part->pins[0]->position.y);
+		    }
+		    m_needsRedraw = 1;
 	    },
-	    [this](const std::string &original, const std::string &value) {
-		    m_boardState.SetComponentMeasurement(original, value);
+	    std::bind(&BoardView::DoRenameComponent, this, std::placeholders::_1, std::placeholders::_2),
+	    [this](const Component &component) { OpenComponentValueDialog(component); },
+	    [this](const Component &component) {
+		    ChangeComponentValue(component, m_boardState.activeRevision, "");
 	    });
-	partList.Draw("Part List", p_open, m_board, m_menu_height);
+	partList.Draw("Part List", p_open, m_board, m_boardState, m_menu_height);
 }
 
 void BoardView::RenderOverlay() {
 
 	ShowInfoPane();
 
-	// Listing of Net elements
 	if (m_showNetList) {
 		ShowNetList(&m_showNetList);
 	}

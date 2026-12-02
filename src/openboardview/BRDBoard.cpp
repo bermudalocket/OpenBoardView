@@ -162,6 +162,7 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 			} else {
 				pin->name = pin->number;
 			}
+			pin->original_name = pin->name;
 
 			// copy position
 			pin->position = Point(brd_pin.pos.x, brd_pin.pos.y);
@@ -193,6 +194,7 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 						// indeed a new net
 						auto net        = std::make_shared<Net>();
 						net->name       = net_name;
+						net->original_name = net_name;
 						net->board_side = pin->board_side;
 						// NOTE: net->number not set
 						net_map[net_name] = net;
@@ -215,6 +217,7 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 			//    else pin->diameter = 0.5f;
 			pin->diameter = brd_pin.radius; // some format (.fz) contains a radius field
 
+			pin->original_net_name = pin->net->original_name;
 			pin->net->pins.push_back(pin);
 			pins_.push_back(pin);
 		}

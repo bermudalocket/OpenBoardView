@@ -26,6 +26,9 @@
 int BoardView::LoadFile(const filesystem::path &filepath) {
 	m_lastFileOpenWasInvalid = true;
 	m_validBoard             = false;
+	m_componentsWithGeometryIssues.clear();
+	m_componentRepairTarget.reset();
+	m_openComponentRepair = false;
 	if (!filepath.empty()) {
 		// clean up the previous file.
 		if (m_file && m_board) {
@@ -42,13 +45,16 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 			//	delete m_file;
 			// delete m_board;
 		}
+		m_annotations.annotations.clear();
+		m_boardState = BoardState{};
+		boardSettings.loadFromConfig({});
 		delete m_file;
 		m_file = nullptr;
 		m_validBoard = false;
 		m_error_msg.clear();
 		pdfBridge.CloseDocument();
 
-		SetLastFileOpenName(filepath.string());
+		SetLastFileOpenName(filepath.u8string());
 		std::vector<char> buffer = file_as_buffer(filepath, m_error_msg);
 		if (!buffer.empty()) {
 			if (check_fileext(filepath, ".fz")) { // Since it is encrypted we cannot use the below logic. Trust the ext.
@@ -102,25 +108,23 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 				m_boardState.Load();
 				for (auto &net : m_board->Nets())
 					if (net->original_name.empty()) net->original_name = net->name;
-				for (auto &comp : m_board->Components())
+				for (auto &comp : m_board->Components()) {
 					if (comp->original_name.empty()) comp->original_name = comp->name;
+					auto size = m_boardState.componentSizes.find(comp->original_name);
+					if (comp->pins.size() == 3 && size != m_boardState.componentSizes.end() &&
+					    !size->second.outlineOnly && size->second.w == 70.f && size->second.h == 60.f &&
+					    m_boardState.componentPackages.find(comp->original_name) == m_boardState.componentPackages.end())
+						m_boardState.SetComponentPackage(comp->original_name, "SOT-23-3");
+				}
 				ApplyRenames();
 
 				auto conffilepath = filepath;
 				conffilepath.replace_extension("conf");
+				boardSettings.loadFromConfig(conffilepath);
 				backgroundImage.loadFromConfig(conffilepath);
 				pdfFile.loadFromConfig(conffilepath);
 
 				pdfBridge.OpenDocument(pdfFile);
-
-				/*
-				 * Set pins to a known lower size, they get resized
-				 * in DrawParts() when the component is analysed
-				 */
-				for (auto &p : m_board->Pins()) {
-					//					auto p      = pin.get();
-					p->diameter = 7;
-				}
 
 				CenterView();
 				RestoreViewState();

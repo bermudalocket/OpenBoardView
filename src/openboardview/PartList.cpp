@@ -1,4 +1,5 @@
 #include "PartList.h"
+#include "BoardState.h"
 
 #include "imgui/imgui.h"
 #include "utils.h"
@@ -7,19 +8,21 @@
 
 PartList::PartList(KeyBindings &keyBindings,
                    TcharStringCallback cbPartSelected,
+                   std::function<void(std::shared_ptr<Component>)> cbPartFocused,
                    TrenameCallback cbRename,
-                   TMeasurementLookup cbGetMeasurement,
-                   TrenameCallback cbSetMeasurement)
+                   std::function<void(const Component &)> cbEditMeasurement,
+                   std::function<void(const Component &)> cbClearMeasurement)
     : keyBindings(keyBindings) {
 	cbPartSelected_    = cbPartSelected;
+	cbPartFocused_     = cbPartFocused;
 	cbRename_          = cbRename;
-	cbGetMeasurement_  = cbGetMeasurement;
-	cbSetMeasurement_  = cbSetMeasurement;
+	cbEditMeasurement_ = cbEditMeasurement;
+	cbClearMeasurement_ = cbClearMeasurement;
 }
 
 PartList::~PartList() {}
 
-void PartList::Draw(const char *title, bool *p_open, Board *board, float top) {
+void PartList::Draw(const char *title, bool *p_open, Board *board, const BoardState &state, float top) {
 	ImGuiIO &io = ImGui::GetIO();
 	ImGui::SetNextWindowPos(ImVec2(0, top), ImGuiCond_Always);
 	ImGui::SetNextWindowSize(ImVec2(300, io.DisplaySize.y - top - 28), ImGuiCond_Always);
@@ -27,15 +30,11 @@ void PartList::Draw(const char *title, bool *p_open, Board *board, float top) {
 
 	static int selected          = -1;
 	static int renameIdx         = -1;
-	static int measureIdx        = -1;
 	static char renameBuf[256]   = {};
-	static char measureBuf[256]  = {};
 	static bool openRenameModal  = false;
-	static bool openMeasureModal = false;
 	static int typeFilter = -1;
 	static int sortMode = 0;
 	static std::shared_ptr<Component> renameComponent;
-	static std::shared_ptr<Component> measureComponent;
 
 	if (board) {
 		auto &parts = board->Components();
@@ -61,8 +60,8 @@ void PartList::Draw(const char *title, bool *p_open, Board *board, float top) {
 		}
 		std::sort(visible.begin(), visible.end(), [&](const std::shared_ptr<Component> &a, const std::shared_ptr<Component> &b) {
 			if (sortMode == 1) {
-				std::string av = cbGetMeasurement_ ? cbGetMeasurement_(a->original_name) : "";
-				std::string bv = cbGetMeasurement_ ? cbGetMeasurement_(b->original_name) : "";
+				const auto &av = state.GetComponentMeasurement(a->original_name);
+				const auto &bv = state.GetComponentMeasurement(b->original_name);
 				if (av != bv) return av < bv;
 			}
 			return a->name < b->name;
@@ -98,32 +97,21 @@ void PartList::Draw(const char *title, bool *p_open, Board *board, float top) {
 						}
 					}
 					ImGui::Separator();
-					if (ImGui::MenuItem("Set measurement...")) {
-						measureIdx = i;
-						measureComponent = comp;
-						std::string cur = cbGetMeasurement_ ? cbGetMeasurement_(comp->original_name) : "";
-						strncpy(measureBuf, cur.c_str(), sizeof(measureBuf) - 1);
-						measureBuf[sizeof(measureBuf) - 1] = '\0';
-						openMeasureModal                   = true;
-					}
-					{
-						std::string cur = cbGetMeasurement_ ? cbGetMeasurement_(comp->original_name) : "";
-						if (!cur.empty()) {
-							if (ImGui::MenuItem("Clear measurement")) {
-								if (cbSetMeasurement_) cbSetMeasurement_(comp->original_name, "");
-							}
-						}
-					}
+					if (ImGui::MenuItem("Set measurement...") && cbEditMeasurement_) cbEditMeasurement_(*comp);
+					const auto &assigned = state.GetAssignedComponentMeasurement(comp->original_name, state.activeRevision);
+					const char *clearLabel = state.activeRevision.empty() ? "Clear measurement" : "Use board default";
+					if (!assigned.empty() && ImGui::MenuItem(clearLabel) && cbClearMeasurement_) cbClearMeasurement_(*comp);
 					ImGui::EndPopup();
 				}
 
 				if (sel) {
 					selected = i;
+					if (cbPartFocused_) cbPartFocused_(comp);
 					if (ImGui::IsMouseDoubleClicked(0)) {
 						cbPartSelected_(part_name.c_str());
 					}
 				}
-				std::string meas = cbGetMeasurement_ ? cbGetMeasurement_(comp->original_name) : "";
+				const auto &meas = state.GetComponentMeasurement(comp->original_name);
 				if (!meas.empty()) {
 					ImGui::SameLine();
 					ImGui::TextDisabled("%s", FormatMeasurement(meas).c_str());
@@ -137,11 +125,6 @@ void PartList::Draw(const char *title, bool *p_open, Board *board, float top) {
 		if (openRenameModal) {
 			ImGui::OpenPopup("Rename Component");
 			openRenameModal = false;
-		}
-
-		if (openMeasureModal) {
-			ImGui::OpenPopup("Set Measurement");
-			openMeasureModal = false;
 		}
 
 		if (ImGui::BeginPopupModal("Rename Component", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -177,30 +160,6 @@ void PartList::Draw(const char *title, bool *p_open, Board *board, float top) {
 			ImGui::EndPopup();
 		}
 
-		if (ImGui::BeginPopupModal("Set Measurement", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-			if (measureComponent) {
-				auto &comp = measureComponent;
-				ImGui::Text("Component: %s", comp->name.c_str());
-				ImGui::TextDisabled("e.g. 10k, 100nF, 1N4148, 3.3V");
-				ImGui::SetNextItemWidth(300);
-				bool commit = ImGui::InputText("Value##measinput", measureBuf, sizeof(measureBuf), ImGuiInputTextFlags_EnterReturnsTrue);
-				ImGui::Spacing();
-				if (ImGui::Button("Apply") || commit) {
-					if (cbSetMeasurement_) cbSetMeasurement_(comp->original_name, measureBuf);
-					ImGui::CloseCurrentPopup();
-				}
-				ImGui::SameLine();
-				if (ImGui::Button("Clear")) {
-					if (cbSetMeasurement_) cbSetMeasurement_(comp->original_name, "");
-					ImGui::CloseCurrentPopup();
-				}
-				ImGui::SameLine();
-				if (ImGui::Button("Cancel")) {
-					ImGui::CloseCurrentPopup();
-				}
-			}
-			ImGui::EndPopup();
-		}
 	}
 
 	ImGui::Separator();
