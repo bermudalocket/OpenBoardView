@@ -48,6 +48,9 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 		m_annotations.annotations.clear();
 		m_boardState = BoardState{};
 		boardSettings.loadFromConfig({});
+		m_boardExportPath.clear();
+		m_boardExportStatus.clear();
+		m_boardExportConfirmOverwrite = false;
 		delete m_file;
 		m_file = nullptr;
 		m_validBoard = false;

@@ -92,10 +92,12 @@ void BoardView::Update() {
 		AddComponentDialog();
 		RevisionDialog();
 
+		bool exportBoard = false;
 		if (ImGui::BeginMenu("File v")) {
 			if (ImGui::MenuItem("Open", keybindings.getKeyNames("Open").c_str())) {
 				open_file = true;
 			}
+			exportBoard = ImGui::MenuItem("Export Board as JSON...", nullptr, false, m_validBoard);
 
 			/// Generate file history - PLD20160618-2028
 			ImGui::Separator();
@@ -138,6 +140,13 @@ void BoardView::Update() {
 			}
 			ImGui::EndMenu();
 		}
+		if (exportBoard) {
+			m_boardExportPath = m_lastFileOpenName + ".json";
+			m_boardExportStatus.clear();
+			m_boardExportConfirmOverwrite = false;
+			ImGui::OpenPopup("Export Board as JSON");
+		}
+		BoardExportDialog();
 		if (m_validBoard) {
 			if (ImGui::Button("Add Component")) {
 				m_addComponentRevision = m_boardState.activeRevision;

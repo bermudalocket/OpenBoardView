@@ -108,3 +108,35 @@ $ open ./openboardview.app
 
 - L: Show net list
 - K: Show part list
+
+### Set component values by revision
+
+Right-click a component and open **Quick Edit** or click its value. Choose a
+revision under **Value for**. **Board default** supplies the value shown in the
+combined view and in revisions without a saved override. **Use board default**
+clears the override for the selected revision. The board export includes saved
+overrides in `revision_values`.
+
+### Export a board as JSON
+
+Open a board and choose **File → Export Board as JSON**. The default path appends
+`.json` to the board filename. The export includes both sides and all revisions.
+
+- `components` is indexed by original reference designator. Each component includes
+  its current reference designator, type, saved values, package, and ordered `pins`
+  array. For ICs, the array is the pinout or ballout.
+- Each pin's `net` is a key in `nets`, which records original and current names,
+  merged net names, and any saved voltages. Disconnected pins have a null `net`.
+- The file uses millimeters in the board's coordinate system. Package sizes come
+  from saved dimensions or the viewer's computed footprint outline.
+- A test pad's saved `package.outline_shape` uses `package.outline` as its
+  bounds.
+- Right-click a transistor and choose NPN, PNP, NMOS, PMOS, or Pre-biased BJT
+  in the **Annotations** popover. The saved subtype appears on the footprint.
+  For a pre-biased BJT, enter R1 (input to base) or R2 (base to emitter) in
+  resistor notation such as `4.7k` and click **Apply resistor values**. The
+  JSON export includes `transistor_subtype` and any entered `transistor_r1`
+  or `transistor_r2`.
+- Use **Set Function** in the pin context menu to label terminals such as
+  gate, source, and drain. The export preserves these labels alongside the
+  original and current pin numbers.

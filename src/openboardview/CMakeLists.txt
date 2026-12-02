@@ -79,6 +79,7 @@ set(SOURCES
 	BoardViewConfig.cpp
 	BoardViewDialogs.cpp
 	BoardViewEdits.cpp
+	BoardViewExport.cpp
 	BoardViewFile.cpp
 	BoardViewInput.cpp
 	BoardViewOverlay.cpp

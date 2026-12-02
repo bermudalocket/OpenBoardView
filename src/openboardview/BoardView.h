@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <iosfwd>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -368,6 +369,12 @@ struct BoardView {
 	int m_cxnExportDepth = 1;
 	void CxnExportDialog(void);
 	std::string BuildCxnJSON(std::shared_ptr<Component> root, Net *focusNet = nullptr, int depth = 1);
+	std::string m_boardExportPath;
+	std::string m_boardExportStatus;
+	bool m_boardExportConfirmOverwrite = false;
+	void BoardExportDialog();
+	void SaveBoardJSON();
+	void WriteBoardJSON(std::ostream &out);
 
 	// Fine-tune editor for user-added components (pin drag/align/respace/snap)
 	bool m_showFineTuneDialog = false;
