@@ -512,8 +512,10 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 	if (m_pinSelected) DrawNetWeb(draw);
 
 	for (auto &pin : m_board->Pins()) {
-		float psz           = pin->diameter * m_scale;
 		bool pin_is_test_pad = pin->type == Pin::kPinTypeTestPad || pin->component->component_type == kComponentTypeTestPad;
+		const float testPadSize = pin_is_test_pad ? DefaultTestPadOutlineSize(*pin->component) : 0.f;
+		const float testPadRadius = testPadSize * 0.5f * m_scale;
+		float psz           = testPadRadius > 0.f ? testPadRadius : pin->diameter * m_scale;
 		uint32_t fill_color = 0xFFFF8888; // fallback fill colour
 		uint32_t text_color = m_colors.pinDefaultTextColor;
 		float text_size_mult = m_colors.pinDefaultTextSize;
@@ -579,29 +581,24 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 			if (!pin->net || pin->type == Pin::kPinTypeNotConnected) {
 				color = (m_colors.pinNotConnectedColor & cmask) | omask;
-			} else {
-				if (pin->net->is_ground) {
-					color      = (m_colors.pinGroundColor & cmask) | omask;
-					fill_color = m_colors.pinGroundFillColor;
-					fill_pin   = true;
-				} else if (pin->net->is_power) {
-					color      = (m_colors.pinPowerColor & cmask) | omask;
-					fill_color = m_colors.pinPowerFillColor;
-					fill_pin   = true;
-				}
+			} else if (pin->net->is_ground) {
+				color      = (m_colors.pinGroundColor & cmask) | omask;
+				fill_color = m_colors.pinGroundFillColor;
+				fill_pin   = true;
+			} else if (pin->net->is_power) {
+				color      = (m_colors.pinPowerColor & cmask) | omask;
+				fill_color = m_colors.pinPowerFillColor;
+				fill_pin   = true;
+			} else if (pin_is_test_pad) {
+				color      = (m_colors.pinTestPadColor & cmask) | omask;
+				fill_color = (m_colors.pinTestPadFillColor & cmask) | omask;
+				fill_pin   = true;
 			}
 
 			// Color by component type (lower priority than net-based coloring)
-			if (!pin->net || (!pin->net->is_ground && !pin->net->is_power)) {
+			if (!pin_is_test_pad && (!pin->net || (!pin->net->is_ground && !pin->net->is_power))) {
 				if (m_colors.GetPinColors(pin->component->component_type, cmask, omask, color, fill_color))
 					fill_pin = true;
-			}
-
-			// Test pad overrides all passive coloring (ground/power/type) but yields to selection highlights
-			if (pin_is_test_pad) {
-				color      = (m_colors.pinTestPadColor & cmask) | omask;
-				fill_color = (m_colors.pinTestPadFillColor & cmask) | omask;
-				show_text  = false;
 			}
 
 			// pin is on the same net as selected pin: highlight > rest
@@ -673,6 +670,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			// don't show text if it doesn't make sense
 			if (pin->component->pins.size() <= 1) show_text = false;
 			if (pin_is_test_pad) show_text = false;
+			if (testPadRadius > 0.f) psz = testPadRadius;
 
 		}
 
@@ -713,7 +711,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 			if (pin_is_test_pad) {
 				if (psz > threshold) {
-					draw->AddCircleFilled(ImVec2(pos.x, pos.y), psz, fill_color, segments);
+					if (fill_pin) draw->AddCircleFilled(ImVec2(pos.x, pos.y), psz, fill_color, segments);
 					draw->AddCircle(ImVec2(pos.x, pos.y), psz, color, segments);
 				}
 			} else {
@@ -740,16 +738,6 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 				draw->AddLine(ImVec2(pos.x + xh, pos.y - xh), ImVec2(pos.x - xh, pos.y + xh),
 				              m_colors.partEmptyColor, m_colors.partEmptyThickness);
 			}
-
-			// Test pad crosshair symbol below the pin
-			if (pin_is_test_pad && !pin_is_dnp && psz > 5.0f) {
-				uint32_t tp_c = (m_colors.pinTestPadColor & cmask) | omask;
-				float arm     = psz * 0.5f;
-				float sym_y   = pos.y + psz + 1.5f + arm;
-				draw->AddLine(ImVec2(pos.x - arm, sym_y),        ImVec2(pos.x + arm, sym_y),        tp_c, 1.5f);
-				draw->AddLine(ImVec2(pos.x,        sym_y - arm), ImVec2(pos.x,        sym_y + arm), tp_c, 1.5f);
-			}
-
 
 			// if (p_pin == m_pinSelected) {
 			//		if (pin.get() == m_pinSelected) {

@@ -157,6 +157,10 @@ void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVe
 					PushUndo("Set test pad package outline: " + s_ctxComp->name,
 					    [apply, oldShape]() { apply(oldShape); }, [apply, newShape]() { apply(newShape); });
 				}
+				contextbufnew[0] = 0;
+				m_annotationnew_retain = false;
+				m_annotationedit_retain = false;
+				ImGui::CloseCurrentPopup();
 			}
 		}
 		ImGui::Separator();
