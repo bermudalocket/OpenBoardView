@@ -6,16 +6,22 @@
 
 bool ColorScheme::GetPartColors(EComponentType type, uint32_t &outline, uint32_t &fill, float &thickness) const {
 	thickness = partOutlineThickness;
+	if (IsDiodeType(type)) {
+		outline = partDiodeColor;
+		fill = partDiodeFillColor;
+		return true;
+	}
 	switch (type) {
 		case kComponentTypeResistor:   outline = partResistorColor;   fill = partResistorFillColor;   thickness = partResistorThickness;  return true;
 		case kComponentTypeCapacitor:  outline = partCapacitorColor;  fill = partCapacitorFillColor;  thickness = partCapacitorThickness; return true;
 		case kComponentTypeInductor:   outline = partInductorColor;   fill = partInductorFillColor;   return true;
+		case kComponentTypeRFInductor: outline = partRFInductorColor; fill = partRFInductorFillColor; return true;
+		case kComponentTypeFerriteBead: outline = partFerriteBeadColor; fill = partFerriteBeadFillColor; return true;
 		case kComponentTypeIC:         outline = partICColor;         fill = partICFillColor;         return true;
 		case kComponentTypeConnector:  outline = partConnectorColor;  fill = partConnectorFillColor;  return true;
 		case kComponentTypeEMIFilter:  outline = partEMIFilterColor;  fill = partEMIFilterFillColor;  return true;
 		case kComponentTypeFuse:       outline = partFuseColor;       fill = partFuseFillColor;       return true;
 		case kComponentTypeCrystal:    outline = partCrystalColor;    fill = partCrystalFillColor;    return true;
-		case kComponentTypeDiode:      outline = partDiodeColor;      fill = partDiodeFillColor;      return true;
 		case kComponentTypeTransistor: outline = partTransistorColor; fill = partTransistorFillColor; return true;
 		default: return false;
 	}
@@ -23,17 +29,23 @@ bool ColorScheme::GetPartColors(EComponentType type, uint32_t &outline, uint32_t
 
 bool ColorScheme::GetPinColors(EComponentType type, uint32_t cmask, uint32_t omask, uint32_t &color, uint32_t &fill) const {
 	uint32_t c, f;
-	switch (type) {
-		case kComponentTypeResistor:   c = pinResistorColor;   f = pinResistorFillColor;   break;
-		case kComponentTypeCapacitor:  c = pinCapacitorColor;  f = pinCapacitorFillColor;  break;
-		case kComponentTypeInductor:   c = pinInductorColor;   f = pinInductorFillColor;   break;
-		case kComponentTypeIC:         c = pinICColor;         f = pinICFillColor;         break;
-		case kComponentTypeConnector:  c = pinConnectorColor;  f = pinConnectorFillColor;  break;
-		case kComponentTypeFuse:       c = pinFuseColor;       f = pinFuseFillColor;       break;
-		case kComponentTypeCrystal:    c = pinCrystalColor;    f = pinCrystalFillColor;    break;
-		case kComponentTypeDiode:      c = pinDiodeColor;      f = pinDiodeFillColor;      break;
-		case kComponentTypeTransistor: c = pinTransistorColor; f = pinTransistorFillColor; break;
-		default: return false;
+	if (IsDiodeType(type)) {
+		c = pinDiodeColor;
+		f = pinDiodeFillColor;
+	} else {
+		switch (type) {
+			case kComponentTypeResistor:   c = pinResistorColor;   f = pinResistorFillColor;   break;
+			case kComponentTypeCapacitor:  c = pinCapacitorColor;  f = pinCapacitorFillColor;  break;
+			case kComponentTypeInductor:   c = pinInductorColor;   f = pinInductorFillColor;   break;
+			case kComponentTypeRFInductor: c = pinRFInductorColor; f = pinRFInductorFillColor; break;
+			case kComponentTypeFerriteBead: c = pinFerriteBeadColor; f = pinFerriteBeadFillColor; break;
+			case kComponentTypeIC:         c = pinICColor;         f = pinICFillColor;         break;
+			case kComponentTypeConnector:  c = pinConnectorColor;  f = pinConnectorFillColor;  break;
+			case kComponentTypeFuse:       c = pinFuseColor;       f = pinFuseFillColor;       break;
+			case kComponentTypeCrystal:    c = pinCrystalColor;    f = pinCrystalFillColor;    break;
+			case kComponentTypeTransistor: c = pinTransistorColor; f = pinTransistorFillColor; break;
+			default: return false;
+		}
 	}
 	color = (c & cmask) | omask;
 	fill  = f;
@@ -122,6 +134,10 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		this->pinCapacitorFillColor    = byte4swap(0x4488ff44);
 		this->pinInductorColor         = byte4swap(0x44ccbbff);
 		this->pinInductorFillColor     = byte4swap(0x44ccbb44);
+		this->pinRFInductorColor       = byte4swap(0x4169E1ff);
+		this->pinRFInductorFillColor   = byte4swap(0x4169E144);
+		this->pinFerriteBeadColor      = byte4swap(0xD2691Eff);
+		this->pinFerriteBeadFillColor  = byte4swap(0xD2691E44);
 		this->pinICColor               = byte4swap(0xbb66ffff);
 		this->pinICFillColor           = byte4swap(0xbb66ff44);
 		this->pinConnectorColor        = byte4swap(0x44ee44ff);
@@ -174,6 +190,10 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		this->partCapacitorFillColor  = byte4swap(0x111111ff);
 		this->partInductorColor       = byte4swap(0x44ccbbff);
 		this->partInductorFillColor   = byte4swap(0x111111ff);
+		this->partRFInductorColor     = byte4swap(0x4169E1ff);
+		this->partRFInductorFillColor = byte4swap(0x111111ff);
+		this->partFerriteBeadColor     = byte4swap(0xD2691Eff);
+		this->partFerriteBeadFillColor = byte4swap(0x111111ff);
 		this->partICColor             = byte4swap(0xbb66ffff);
 		this->partICFillColor         = byte4swap(0x111111ff);
 		this->partConnectorColor      = byte4swap(0x44ee44ff);
@@ -254,6 +274,10 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		this->partCapacitorFillColor  = byte4swap(0xffffff77);
 		this->partInductorColor       = byte4swap(0x009988ff);
 		this->partInductorFillColor   = byte4swap(0xffffff77);
+		this->partRFInductorColor     = byte4swap(0x4169E1ff);
+		this->partRFInductorFillColor = byte4swap(0xffffff77);
+		this->partFerriteBeadColor     = byte4swap(0xD2691Eff);
+		this->partFerriteBeadFillColor = byte4swap(0xffffff77);
 		this->partICColor             = byte4swap(0x7700ccff);
 		this->partICFillColor         = byte4swap(0xffffff77);
 		this->partConnectorColor      = byte4swap(0x007700ff);
@@ -284,6 +308,10 @@ void ColorScheme::ThemeSetStyle(const char *name) {
 		this->pinCapacitorFillColor    = byte4swap(0x0055cc44);
 		this->pinInductorColor         = byte4swap(0x009988ff);
 		this->pinInductorFillColor     = byte4swap(0x00998844);
+		this->pinRFInductorColor       = byte4swap(0x4169E1ff);
+		this->pinRFInductorFillColor   = byte4swap(0x4169E144);
+		this->pinFerriteBeadColor      = byte4swap(0xD2691Eff);
+		this->pinFerriteBeadFillColor  = byte4swap(0xD2691E44);
 		this->pinICColor               = byte4swap(0x7700ccff);
 		this->pinICFillColor           = byte4swap(0x7700cc44);
 		this->pinConnectorColor        = byte4swap(0x007700ff);
@@ -368,6 +396,10 @@ void ColorScheme::readFromConfig(Confparse &obvconfig) {
 	this->partCapacitorFillColor  = byte4swap(obvconfig.ParseHex("partCapacitorFillColor",  byte4swap(this->partCapacitorFillColor)));
 	this->partInductorColor       = byte4swap(obvconfig.ParseHex("partInductorColor",       byte4swap(this->partInductorColor)));
 	this->partInductorFillColor   = byte4swap(obvconfig.ParseHex("partInductorFillColor",   byte4swap(this->partInductorFillColor)));
+	this->partRFInductorColor     = byte4swap(obvconfig.ParseHex("partRFInductorColor",     byte4swap(this->partRFInductorColor)));
+	this->partRFInductorFillColor = byte4swap(obvconfig.ParseHex("partRFInductorFillColor", byte4swap(this->partRFInductorFillColor)));
+	this->partFerriteBeadColor     = byte4swap(obvconfig.ParseHex("partFerriteBeadColor", byte4swap(this->partFerriteBeadColor)));
+	this->partFerriteBeadFillColor = byte4swap(obvconfig.ParseHex("partFerriteBeadFillColor", byte4swap(this->partFerriteBeadFillColor)));
 	this->partICColor             = byte4swap(obvconfig.ParseHex("partICColor",             byte4swap(this->partICColor)));
 	this->partICFillColor         = byte4swap(obvconfig.ParseHex("partICFillColor",         byte4swap(this->partICFillColor)));
 	this->partConnectorColor      = byte4swap(obvconfig.ParseHex("partConnectorColor",      byte4swap(this->partConnectorColor)));
@@ -397,6 +429,10 @@ void ColorScheme::readFromConfig(Confparse &obvconfig) {
 	this->pinCapacitorFillColor   = byte4swap(obvconfig.ParseHex("pinCapacitorFillColor",   byte4swap(this->pinCapacitorFillColor)));
 	this->pinInductorColor        = byte4swap(obvconfig.ParseHex("pinInductorColor",        byte4swap(this->pinInductorColor)));
 	this->pinInductorFillColor    = byte4swap(obvconfig.ParseHex("pinInductorFillColor",    byte4swap(this->pinInductorFillColor)));
+	this->pinRFInductorColor      = byte4swap(obvconfig.ParseHex("pinRFInductorColor",      byte4swap(this->pinRFInductorColor)));
+	this->pinRFInductorFillColor  = byte4swap(obvconfig.ParseHex("pinRFInductorFillColor",  byte4swap(this->pinRFInductorFillColor)));
+	this->pinFerriteBeadColor     = byte4swap(obvconfig.ParseHex("pinFerriteBeadColor", byte4swap(this->pinFerriteBeadColor)));
+	this->pinFerriteBeadFillColor = byte4swap(obvconfig.ParseHex("pinFerriteBeadFillColor", byte4swap(this->pinFerriteBeadFillColor)));
 	this->pinICColor              = byte4swap(obvconfig.ParseHex("pinICColor",              byte4swap(this->pinICColor)));
 	this->pinICFillColor          = byte4swap(obvconfig.ParseHex("pinICFillColor",          byte4swap(this->pinICFillColor)));
 	this->pinConnectorColor       = byte4swap(obvconfig.ParseHex("pinConnectorColor",       byte4swap(this->pinConnectorColor)));
@@ -483,6 +519,10 @@ void ColorScheme::writeToConfig(Confparse &obvconfig) {
 	obvconfig.WriteHex("pinCapacitorFillColor",   byte4swap(this->pinCapacitorFillColor));
 	obvconfig.WriteHex("pinInductorColor",        byte4swap(this->pinInductorColor));
 	obvconfig.WriteHex("pinInductorFillColor",    byte4swap(this->pinInductorFillColor));
+	obvconfig.WriteHex("pinRFInductorColor",      byte4swap(this->pinRFInductorColor));
+	obvconfig.WriteHex("pinRFInductorFillColor",  byte4swap(this->pinRFInductorFillColor));
+	obvconfig.WriteHex("pinFerriteBeadColor", byte4swap(this->pinFerriteBeadColor));
+	obvconfig.WriteHex("pinFerriteBeadFillColor", byte4swap(this->pinFerriteBeadFillColor));
 	obvconfig.WriteHex("pinICColor",              byte4swap(this->pinICColor));
 	obvconfig.WriteHex("pinICFillColor",          byte4swap(this->pinICFillColor));
 	obvconfig.WriteHex("pinConnectorColor",       byte4swap(this->pinConnectorColor));
@@ -527,6 +567,10 @@ void ColorScheme::writeToConfig(Confparse &obvconfig) {
 	obvconfig.WriteHex("partCapacitorFillColor",  byte4swap(this->partCapacitorFillColor));
 	obvconfig.WriteHex("partInductorColor",       byte4swap(this->partInductorColor));
 	obvconfig.WriteHex("partInductorFillColor",   byte4swap(this->partInductorFillColor));
+	obvconfig.WriteHex("partRFInductorColor",     byte4swap(this->partRFInductorColor));
+	obvconfig.WriteHex("partRFInductorFillColor", byte4swap(this->partRFInductorFillColor));
+	obvconfig.WriteHex("partFerriteBeadColor", byte4swap(this->partFerriteBeadColor));
+	obvconfig.WriteHex("partFerriteBeadFillColor", byte4swap(this->partFerriteBeadFillColor));
 	obvconfig.WriteHex("partICColor",             byte4swap(this->partICColor));
 	obvconfig.WriteHex("partICFillColor",         byte4swap(this->partICFillColor));
 	obvconfig.WriteHex("partConnectorColor",      byte4swap(this->partConnectorColor));

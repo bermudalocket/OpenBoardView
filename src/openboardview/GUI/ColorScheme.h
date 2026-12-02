@@ -30,6 +30,10 @@ public:
 	uint32_t partCapacitorFillColor  = 0x77ffffff;
 	uint32_t partInductorColor       = 0xFF44BBAA;
 	uint32_t partInductorFillColor   = 0x4444BBAA;
+	uint32_t partRFInductorColor     = 0xFFE16941;
+	uint32_t partRFInductorFillColor = 0x44E16941;
+	uint32_t partFerriteBeadColor     = 0xFF1E69D2;
+	uint32_t partFerriteBeadFillColor = 0x441E69D2;
 	uint32_t partICColor             = 0xFFAA44FF;
 	uint32_t partICFillColor         = 0x44AA44FF;
 	uint32_t partConnectorColor      = 0xFF44CC44;
@@ -62,6 +66,10 @@ public:
 	uint32_t pinCapacitorFillColor  = 0x44CC8844;
 	uint32_t pinInductorColor       = 0xFF44BBAA;
 	uint32_t pinInductorFillColor   = 0x4444BBAA;
+	uint32_t pinRFInductorColor     = 0xFFE16941;
+	uint32_t pinRFInductorFillColor = 0x44E16941;
+	uint32_t pinFerriteBeadColor     = 0xFF1E69D2;
+	uint32_t pinFerriteBeadFillColor = 0x441E69D2;
 	uint32_t pinICColor             = 0xFFAA44FF;
 	uint32_t pinICFillColor         = 0x44AA44FF;
 	uint32_t pinConnectorColor      = 0xFF44CC44;

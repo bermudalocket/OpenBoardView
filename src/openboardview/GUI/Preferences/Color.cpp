@@ -145,6 +145,10 @@ bool Color::render() {
 		ColorPreferencesItem("Capacitor fill",      DPI(200), "##CapacitorFill",    "partCapacitorFillColor",  DPI(150), &colorScheme.partCapacitorFillColor);
 		ColorPreferencesItem("Inductor outline",    DPI(200), "##InductorOutline",  "partInductorColor",       DPI(150), &colorScheme.partInductorColor);
 		ColorPreferencesItem("Inductor fill",       DPI(200), "##InductorFill",     "partInductorFillColor",   DPI(150), &colorScheme.partInductorFillColor);
+		ColorPreferencesItem("RF inductor outline", DPI(200), "##RFInductorOutline", "partRFInductorColor", DPI(150), &colorScheme.partRFInductorColor);
+		ColorPreferencesItem("RF inductor fill",    DPI(200), "##RFInductorFill",    "partRFInductorFillColor", DPI(150), &colorScheme.partRFInductorFillColor);
+		ColorPreferencesItem("Ferrite bead outline", DPI(200), "##FerriteBeadOutline", "partFerriteBeadColor", DPI(150), &colorScheme.partFerriteBeadColor);
+		ColorPreferencesItem("Ferrite bead fill",    DPI(200), "##FerriteBeadFill", "partFerriteBeadFillColor", DPI(150), &colorScheme.partFerriteBeadFillColor);
 		ColorPreferencesItem("IC outline",          DPI(200), "##ICOutline",        "partICColor",             DPI(150), &colorScheme.partICColor);
 		ColorPreferencesItem("IC fill",             DPI(200), "##ICFill",           "partICFillColor",         DPI(150), &colorScheme.partICFillColor);
 		ColorPreferencesItem("Connector outline",   DPI(200), "##ConnectorOutline", "partConnectorColor",      DPI(150), &colorScheme.partConnectorColor);
@@ -181,6 +185,10 @@ bool Color::render() {
 		ColorPreferencesItem("Capacitor fill", DPI(200), "##PinCapacitorFill",  "pinCapacitorFillColor",  DPI(150), &colorScheme.pinCapacitorFillColor);
 		ColorPreferencesItem("Inductor",       DPI(200), "##PinInductor",       "pinInductorColor",       DPI(150), &colorScheme.pinInductorColor);
 		ColorPreferencesItem("Inductor fill",  DPI(200), "##PinInductorFill",   "pinInductorFillColor",   DPI(150), &colorScheme.pinInductorFillColor);
+		ColorPreferencesItem("RF inductor",    DPI(200), "##PinRFInductor",    "pinRFInductorColor",    DPI(150), &colorScheme.pinRFInductorColor);
+		ColorPreferencesItem("RF inductor fill", DPI(200), "##PinRFInductorFill", "pinRFInductorFillColor", DPI(150), &colorScheme.pinRFInductorFillColor);
+		ColorPreferencesItem("Ferrite bead", DPI(200), "##PinFerriteBead", "pinFerriteBeadColor", DPI(150), &colorScheme.pinFerriteBeadColor);
+		ColorPreferencesItem("Ferrite bead fill", DPI(200), "##PinFerriteBeadFill", "pinFerriteBeadFillColor", DPI(150), &colorScheme.pinFerriteBeadFillColor);
 		ColorPreferencesItem("IC",             DPI(200), "##PinIC",             "pinICColor",             DPI(150), &colorScheme.pinICColor);
 		ColorPreferencesItem("IC fill",        DPI(200), "##PinICFill",         "pinICFillColor",         DPI(150), &colorScheme.pinICFillColor);
 		ColorPreferencesItem("Connector",      DPI(200), "##PinConnector",      "pinConnectorColor",      DPI(150), &colorScheme.pinConnectorColor);

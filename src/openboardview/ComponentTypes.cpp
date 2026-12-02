@@ -5,21 +5,28 @@
 // (e.g. "FL" before "F", "TP" before a bare "T", "CN" before "C", "LED" before "L").
 const ComponentTypeEntry kComponentTypeTable[] = {
 	{ kComponentTypeDummy,      "Dummy",      "..."  },
-	{ kComponentTypeDiode,      "Diode",      "LED"  },
+	{ kComponentTypeLED,        "LED",        "LED"  },
 	{ kComponentTypeEMIFilter,  "EMI Filter", "FL"   },
+	{ kComponentTypeFerriteBead, "Ferrite bead", "FB" },
 	{ kComponentTypeTestPad,    "Test Pad",   "TP"   },
 	{ kComponentTypeConnector,  "Connector",  "CN"   },
 	{ kComponentTypeResistor,   "Resistor",   "R"    },
 	{ kComponentTypeCapacitor,  "Capacitor",  "C"    },
 	{ kComponentTypeInductor,   "Inductor",   "L"    },
+	{ kComponentTypeRFInductor, "RF inductor", ""    },
 	{ kComponentTypeIC,         "IC",         "U"    },
 	{ kComponentTypeConnector,  "Connector",  "J"    },
 	{ kComponentTypeFuse,       "Fuse",       "F"    },
 	{ kComponentTypeCrystal,    "Crystal",    "Y"    },
 	{ kComponentTypeDiode,      "Diode",      "D"    },
-	{ kComponentTypeDiode,      "Diode",      "Z"    }, // zener / varistor
+	{ kComponentTypeZenerDiode, "Zener diode", "Z"   },
 	{ kComponentTypeTransistor, "Transistor", "Q"    },
 	{ kComponentTypeJellyBean,  "Jellybean",  ""     },
+	{ kComponentTypeSchottkyDiode, "Schottky diode", "" },
+	{ kComponentTypeTVSDiode, "TVS diode", "" },
+	{ kComponentTypePhotodiode, "Photodiode", "" },
+	{ kComponentTypeVaractorDiode, "Varactor diode", "" },
+	{ kComponentTypePINDiode, "PIN diode", "" },
 	{ kComponentTypeUnknown,    "Unknown",    ""     },
 };
 

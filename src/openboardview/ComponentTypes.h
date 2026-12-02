@@ -19,8 +19,31 @@ enum EComponentType : int {
 	kComponentTypeDiode,
 	kComponentTypeTransistor,
 	kComponentTypeJellyBean,
+	// Keep new values after the original types: their integer values are stored in SQLite.
+	kComponentTypeSchottkyDiode,
+	kComponentTypeZenerDiode,
+	kComponentTypeTVSDiode,
+	kComponentTypePhotodiode,
+	kComponentTypeVaractorDiode,
+	kComponentTypePINDiode,
+	kComponentTypeLED,
+	kComponentTypeRFInductor,
+	kComponentTypeFerriteBead,
 	kComponentTypeCount
 };
+
+inline bool IsInductorType(EComponentType type) {
+	return type == kComponentTypeInductor || type == kComponentTypeRFInductor ||
+	       type == kComponentTypeFerriteBead;
+}
+
+inline bool IsDiodeType(EComponentType type) {
+	return type == kComponentTypeDiode || type == kComponentTypeSchottkyDiode ||
+	       type == kComponentTypeZenerDiode || type == kComponentTypeTVSDiode ||
+	       type == kComponentTypePhotodiode ||
+	       type == kComponentTypeVaractorDiode || type == kComponentTypePINDiode ||
+	       type == kComponentTypeLED;
+}
 
 struct ComponentTypeEntry {
 	EComponentType type;
