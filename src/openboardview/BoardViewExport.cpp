@@ -5,6 +5,7 @@
 #include "utils.h"
 
 #include <SDL.h>
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -12,8 +13,6 @@
 #include <unordered_set>
 
 namespace {
-	constexpr double kMillimetersPerMil = 0.0254;
-
 	struct JsonString {
 		const std::string &value;
 	};
@@ -64,18 +63,6 @@ namespace {
 		else out << "null";
 	}
 
-	void WritePosition(std::ostream &out, double x, double y) {
-		out << "{\"x\": ";
-		WriteNumber(out, x * kMillimetersPerMil);
-		out << ", \"y\": ";
-		WriteNumber(out, y * kMillimetersPerMil);
-		out << '}';
-	}
-
-	void WritePosition(std::ostream &out, const Point &point) {
-		WritePosition(out, point.x, point.y);
-	}
-
 	void OptionalString(std::ostream &out, const char *field, const std::string &value) {
 		if (!value.empty()) out << ", \"" << field << "\": " << JsonString{value};
 	}
@@ -85,12 +72,6 @@ namespace {
 	void SavedString(std::ostream &out, const char *field, const StringMap &values, const std::string &key) {
 		auto value = values.find(key);
 		if (value != values.end()) OptionalString(out, field, value->second);
-	}
-
-	const char *SideName(EBoardSide side) {
-		if (side == kBoardSideTop) return "top";
-		if (side == kBoardSideBottom) return "bottom";
-		return "both";
 	}
 
 	std::string TypeName(EComponentType type) {
@@ -138,6 +119,7 @@ namespace {
 			case BoardState::kRevisionPopulated: return "populated";
 			case BoardState::kRevisionEmpty: return "empty";
 			case BoardState::kRevisionAbsent: return "absent";
+			case BoardState::COPPER_BYPASSED: return "copper_bypassed";
 			default: return nullptr;
 		}
 	}
@@ -148,24 +130,24 @@ namespace {
 		return net.original_name == "UNCONNECTED" && net.name == "UNCONNECTED";
 	}
 
-	void WritePin(std::ostream &out, const Pin &pin, const std::string &owner, EBoardSide side,
+	void WritePin(std::ostream &out, const Pin &pin, const std::string &owner,
 	              const BoardState &state, const NetIndex &nets) {
 		const std::string key = owner + ":" + pin.original_number;
 		out << "{\"original_number\": " << JsonString{pin.original_number}
 		    << ", \"number\": " << JsonString{pin.number}
 		    << ", \"original_name\": " << JsonString{pin.original_name.empty() ? pin.original_number : pin.original_name}
-		    << ", \"name\": " << JsonString{pin.name}
-		    << ", \"side\": \"" << SideName(side) << "\"";
+		    << ", \"name\": " << JsonString{pin.name};
 		OptionalString(out, "original_refdes", owner);
 		OptionalString(out, "original_net_name", pin.original_net_name);
+		const double maxVoltage = state.GetPinMaxVoltage(owner, pin.original_number);
+		if (maxVoltage > 0.0) {
+			out << ", \"max_voltage_v\": ";
+			WriteNumber(out, maxVoltage);
+		}
 		out << ", \"net\": ";
 		auto net = nets.find(pin.net);
 		if (net == nets.end() || IsUnconnectedNet(*pin.net)) out << "null";
 		else out << JsonString{net->second};
-		out << ", \"position\": ";
-		WritePosition(out, pin.position);
-		out << ", \"pad_radius\": ";
-		WriteNumber(out, pin.diameter * kMillimetersPerMil);
 		if (state.pinEmpty.count(key)) out << ", \"dnp\": true";
 		SavedString(out, "function", state.pinFunctions, key);
 		SavedString(out, "datasheet_description", state.datasheetPinDescriptions, key);
@@ -178,30 +160,13 @@ void BoardView::WriteBoardJSON(std::ostream &out) {
 	out << std::boolalpha << std::setprecision(12);
 	const auto &state = m_boardState;
 
-	out << "{\n  \"schema_version\": 1,\n  \"units\": \"mm\",\n  \"revisions\": [";
+	out << "{\n  \"schema_version\": 2,\n  \"revisions\": [";
 	const char *separator = "";
 	for (const auto &rev : state.revisions) {
 		out << separator << JsonString{rev};
 		separator = ", ";
 	}
-	out << "],\n  \"outline\": {\n    \"points\": [";
-	separator = "";
-	for (const auto &point : m_board->OutlinePoints()) {
-		out << separator;
-		WritePosition(out, *point);
-		separator = ", ";
-	}
-	out << "],\n    \"segments\": [";
-	separator = "";
-	for (const auto &segment : m_board->OutlineSegments()) {
-		out << separator << '[';
-		WritePosition(out, segment.first);
-		out << ", ";
-		WritePosition(out, segment.second);
-		out << ']';
-		separator = ", ";
-	}
-	out << "]\n  },\n  \"nets\": {";
+	out << "],\n  \"nets\": {";
 
 	NetIndex nets;
 	std::unordered_set<std::string> keys;
@@ -241,31 +206,29 @@ void BoardView::WriteBoardJSON(std::ostream &out) {
 	}
 	out << (nets.empty() ? "}," : "\n  },") << "\n  \"components\": {";
 
-	std::unordered_set<std::string> userComponents;
-	for (const auto &part : state.userComponents) userComponents.insert(part.name);
-	std::unordered_map<std::string, const BoardState::UserBGA *> userBGAs;
-	for (const auto &part : state.userBGAs) userBGAs.emplace(part.name, &part);
-
 	keys.clear();
 	separator = "\n";
 	for (const auto &part : m_board->Components()) {
 		if (part->is_dummy()) continue;
-		PrepareComponentGeometry(part);
 		const std::string &original = part->original_name;
-		auto bga = userBGAs.find(original);
-		bool userPlaced = userComponents.count(original) || bga != userBGAs.end();
-		const char *source = bga != userBGAs.end() ? "user_bga" : (userPlaced ? "user_component" : "board_file");
+		const int boardStatus = state.GetComponentState(original, "");
 		out << separator << "    " << JsonString{IndexKey(original, keys)} << ": {\n"
 		    << "      \"original_refdes\": " << JsonString{original} << ", \"refdes\": " << JsonString{part->name}
-		    << ", \"type\": " << JsonString{TypeName(part->component_type)} << ", \"source\": \"" << source << "\",\n"
-		    << "      \"side\": \"" << SideName(part->board_side) << "\", \"mount_type\": " << JsonString{part->mount_type_str()}
-		    << ", \"dnp\": " << (state.GetComponentState(original, "") == BoardState::kRevisionEmpty);
-		OptionalString(out, "manufacturer_code", part->mfgcode);
+		    << ", \"type\": " << JsonString{TypeName(part->component_type)}
+		    << ", \"dnp\": " << (boardStatus == BoardState::kRevisionEmpty);
+		if (boardStatus == BoardState::COPPER_BYPASSED) out << ", \"copper_bypassed\": true";
+		OptionalString(out, "manufacturer", part->manufacturer);
+		OptionalString(out, "manufacturer_code", part->PartNumber());
 		OptionalString(out, "ic_name", part->ic_name);
 		OptionalString(out, "top_mark", part->top_mark);
 		OptionalString(out, "revision", part->revision);
-		SavedString(out, "datasheet", state.componentDatasheets, original);
 		OptionalString(out, MeasurementField(part->component_type), state.GetAssignedComponentMeasurement(original, ""));
+		OptionalString(out, "tolerance", state.GetComponentTolerance(original));
+		const double maxVoltage = state.GetComponentMaxVoltage(original);
+		if (maxVoltage > 0.0) {
+			out << ", \"max_voltage_v\": ";
+			WriteNumber(out, maxVoltage);
+		}
 		auto transistor = state.transistorDetails.find(original);
 		if (transistor != state.transistorDetails.end()) {
 			const auto &details = transistor->second;
@@ -296,59 +259,15 @@ void BoardView::WriteBoardJSON(std::ostream &out) {
 		}
 		if (*next) out << '}';
 
-		out << ",\n      \"position\": ";
-		if (part->outline_done || !part->pins.empty()) WritePosition(out, part->centerpoint.x, part->centerpoint.y);
-		else out << "null";
-		out << ", \"package\": {";
-		const bool validOutline = ComponentOutlineIsValid(*part);
-		const auto outline = ComponentDisplayOutline(*part);
-		auto size = state.componentSizes.find(original);
-		const bool savedSize = size != state.componentSizes.end() && part->saved_size_applied &&
-		    size->second.w > 0.f && size->second.h > 0.f &&
-		    std::isfinite(size->second.w) && std::isfinite(size->second.h);
-		double width = 0.0, height = 0.0;
-		if (savedSize) {
-			width = size->second.w;
-			height = size->second.h;
-		} else if (validOutline) {
-			width = std::hypot(double(outline[1].x) - outline[0].x, double(outline[1].y) - outline[0].y);
-			height = std::hypot(double(outline[2].x) - outline[1].x, double(outline[2].y) - outline[1].y);
-			if (width < height) std::swap(width, height);
-		}
-		out << "\"width\": ";
-		if (width > 0.0) WriteNumber(out, width * kMillimetersPerMil);
-		else out << "null";
-		out << ", \"height\": ";
-		if (height > 0.0) WriteNumber(out, height * kMillimetersPerMil);
-		else out << "null";
-		if (savedSize) out << ", \"size_source\": \"saved\"";
-		else if (validOutline) out << ", \"size_source\": \"outline\"";
-		SavedString(out, "name", state.componentPackages, original);
-		auto shape = TestPadPackageOutline(*part);
-		if (shape != BoardState::kDefaultTestPadOutline)
-			out << ", \"outline_shape\": \"" << (shape == BoardState::kTestPadOutlineCircle ? "circle" : "square") << '"';
-		if (validOutline) {
-			out << ", \"outline\": [";
-			next = "";
-			for (const auto &point : outline) {
-				out << next;
-				WritePosition(out, point.x, point.y);
-				next = ", ";
-			}
-			out << ']';
-		}
-		if (bga != userBGAs.end()) {
-			const auto &grid = *bga->second;
-			out << ", \"ball_grid\": {\"rows\": " << grid.rows << ", \"columns\": " << grid.cols << ", \"pitch\": ";
-			WriteNumber(out, grid.pitch * kMillimetersPerMil);
-			out << '}';
-		}
-		out << "},\n      \"pins\": [";
+		const auto package = state.componentPackages.find(original);
+		if (package != state.componentPackages.end() && !package->second.empty())
+			out << ",\n      \"package\": {\"name\": " << JsonString{package->second} << '}';
+		out << ",\n      \"pins\": [";
 		next = "\n";
 		for (const auto &pin : part->pins) {
 			const std::string &owner = pin->original_component_name.empty() ? original : pin->original_component_name;
 			out << next << "        ";
-			WritePin(out, *pin, owner, userPlaced ? part->board_side : pin->board_side, state, nets);
+			WritePin(out, *pin, owner, state, nets);
 			next = ",\n";
 		}
 		out << (part->pins.empty() ? "]" : "\n      ]") << "\n    }";
@@ -359,23 +278,7 @@ void BoardView::WriteBoardJSON(std::ostream &out) {
 	for (const auto &pin : m_board->Pins()) {
 		if (pin->component && !pin->component->is_dummy()) continue;
 		out << separator << "    ";
-		WritePin(out, *pin, pin->original_component_name, pin->board_side, state, nets);
-		separator = ",\n";
-	}
-	if (*separator == ',') out << "\n  ";
-	out << "],\n  \"annotations\": [";
-	separator = "\n";
-	for (const auto &annotation : m_annotations.annotations) {
-		out << separator << "    {\"note\": " << JsonString{annotation.note}
-		    << ", \"side\": \"" << SideName(static_cast<EBoardSide>(annotation.side)) << "\"";
-		OptionalString(out, "refdes", annotation.part);
-		OptionalString(out, "pin", annotation.pin);
-		OptionalString(out, "net_name", annotation.net);
-		out << ", \"position\": ";
-		WritePosition(out, annotation.x, annotation.y);
-		out << ", \"label_position\": ";
-		WritePosition(out, annotation.lx, annotation.ly);
-		out << ", \"label_alignment\": " << annotation.align << '}';
+		WritePin(out, *pin, pin->original_component_name, state, nets);
 		separator = ",\n";
 	}
 	if (*separator == ',') out << "\n  ";

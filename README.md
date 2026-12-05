@@ -122,17 +122,15 @@ overrides in `revision_values`.
 ### Export a board as JSON
 
 Open a board and choose **File → Export Board as JSON**. The default path appends
-`.json` to the board filename. The export includes both sides and all revisions.
+`.json` to the board filename. Schema version 2 describes the circuit across
+both sides and all revisions.
 
 - `components` is indexed by original reference designator. Each component includes
-  its current reference designator, type, saved values, package, and ordered `pins`
-  array. For ICs, the array is the pinout or ballout.
+  its current reference designator, type, saved values, any named package, and
+  an ordered `pins` array. For ICs, the array is the pinout or ballout.
 - Each pin's `net` is a key in `nets`, which records original and current names,
   merged net names, and any saved voltages. Disconnected pins have a null `net`.
-- The file uses millimeters in the board's coordinate system. Package sizes come
-  from saved dimensions or the viewer's computed footprint outline.
-- A test pad's saved `package.outline_shape` uses `package.outline` as its
-  bounds.
+- Standalone test contacts appear in `test_pads` and use the same net keys.
 - Open **Quick Edit** on a transistor and choose NPN, PNP, NMOS, PMOS, or Pre-biased BJT.
   The saved subtype appears on the footprint.
   For a pre-biased BJT, enter R1 (input to base) or R2 (base to emitter) in
