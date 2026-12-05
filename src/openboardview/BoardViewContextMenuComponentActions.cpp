@@ -123,14 +123,13 @@ void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, con
 					bool hasOverrides = std::any_of(m_boardState.userComponentPins.begin(), m_boardState.userComponentPins.end(),
 					    [&](const BoardState::UserComponentPin &p) { return p.comp_name == oname; });
 					if (!hasOverrides) {
-						for (auto &p : s_ctxComp->pins) {
-							BoardState::UserComponentPin ucp;
-							ucp.comp_name = oname;
-							ucp.number    = p->original_number;
-							ucp.x         = p->position.x;
-							ucp.y         = p->position.y;
-							ucp.diameter  = p->diameter;
-							m_boardState.AddUserComponentPin(ucp);
+						std::vector<BoardState::UserComponentPin> pads;
+						pads.reserve(s_ctxComp->pins.size());
+						for (const auto &pin : s_ctxComp->pins)
+							pads.push_back({oname, pin->original_number, pin->position.x, pin->position.y, pin->diameter});
+						if (!m_boardState.SaveUserPadSnapshot(oname, pads)) {
+							m_undoRedoError = "Could not save the BGA pad snapshot. You can retry.";
+							return;
 						}
 					}
 				}

@@ -24,6 +24,7 @@ class BoardState {
 private:
 	std::string filename;
 	sqlite3 *sqldb = nullptr;
+	bool initialized = false;
 	std::unordered_map<std::string, std::unordered_map<std::string, std::string>> revisionComponentMeasurements;
 	std::unordered_map<std::string, std::string> capacitorDielectrics; // keyed by original component name
 	std::unordered_map<std::string, double> componentMaxVoltages; // volts, keyed by original component name
@@ -242,6 +243,7 @@ public:
 	                         EComponentType type = kComponentTypeCount);
 	bool CreateUserBGA(const UserBGA &bga, const std::vector<UserComponentPin> &pads);
 	bool RemoveUserComponentWithPins(const std::string &name, bool bga = false);
+	bool SaveUserPadSnapshot(const std::string &name, const std::vector<UserComponentPin> &pads);
 	bool AddUserComponentPin(const UserComponentPin &p);
 	bool RemoveUserComponentPin(const std::string &comp_name, const std::string &number);
 	bool RemoveAllUserComponentPins(const std::string &comp_name);

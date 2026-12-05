@@ -9,8 +9,43 @@ void BoardState::SetFilename(const std::string &f) {
 	filename = f;
 }
 
+namespace {
+bool EnsureColumn(sqlite3 *db, const char *table, const char *column, const char *definition) {
+	const std::string pragma = std::string("PRAGMA table_info(") + table + ");";
+	sqlite3_stmt *stmt = nullptr;
+	if (sqlite3_prepare_v2(db, pragma.c_str(), -1, &stmt, nullptr) != SQLITE_OK) return false;
+	bool found = false;
+	int result;
+	while ((result = sqlite3_step(stmt)) == SQLITE_ROW) {
+		const auto name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
+		if (name && std::string(name) == column) found = true;
+	}
+	sqlite3_finalize(stmt);
+	if (result != SQLITE_DONE) return false;
+	if (found) return true;
+	const std::string sql = std::string("ALTER TABLE ") + table + " ADD COLUMN " + column + " " + definition + ";";
+	return sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
+}
+}
+
 bool BoardState::Init() {
 	if (!sqldb) return false;
+	if (initialized) return true;
+	sqlite3_stmt *version = nullptr;
+	if (sqlite3_prepare_v2(sqldb, "PRAGMA user_version;", -1, &version, nullptr) != SQLITE_OK) return false;
+	const int schema = sqlite3_step(version) == SQLITE_ROW ? sqlite3_column_int(version, 0) : -1;
+	sqlite3_finalize(version);
+	if (schema < 0) return false;
+	if (schema >= 1) {
+		initialized = true;
+		return true;
+	}
+	if (sqlite3_exec(sqldb, "SAVEPOINT board_schema;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+	auto rollback = [this]() {
+		SDL_LogError(SDL_LOG_CATEGORY_ERROR, "Could not migrate board state: %s", sqlite3_errmsg(sqldb));
+		sqlite3_exec(sqldb, "ROLLBACK TO board_schema; RELEASE board_schema;", nullptr, nullptr, nullptr);
+		return false;
+	};
 
 	static const char sql[] =
 	    "CREATE TABLE IF NOT EXISTS renames("
@@ -158,25 +193,25 @@ bool BoardState::Init() {
 	    "id INTEGER PRIMARY KEY CHECK(id = 1),"
 	    "pin TEXT NOT NULL);";
 
-	char *zErrMsg = nullptr;
-	int r         = sqlite3_exec(sqldb, sql, nullptr, 0, &zErrMsg);
-	if (r != SQLITE_OK) {
-		SDL_LogError(SDL_LOG_CATEGORY_ERROR, "BoardState SQL error: %s", zErrMsg);
-		sqlite3_free(zErrMsg);
-		return false;
-	}
-	// Migration: add columns to existing databases (silently ignored if already present)
-	sqlite3_exec(sqldb, "ALTER TABLE component_offsets ADD COLUMN angle REAL NOT NULL DEFAULT 0;", nullptr, 0, nullptr);
-	sqlite3_exec(sqldb, "ALTER TABLE component_sizes ADD COLUMN outline_only INTEGER NOT NULL DEFAULT 0;", nullptr, 0, nullptr);
-	sqlite3_exec(sqldb, "ALTER TABLE component_sizes ADD COLUMN pin_scale REAL NOT NULL DEFAULT 1;", nullptr, 0, nullptr);
-	sqlite3_exec(sqldb, "ALTER TABLE user_bga ADD COLUMN padding REAL NOT NULL DEFAULT 20;", nullptr, 0, nullptr);
-	sqlite3_exec(sqldb, "ALTER TABLE view_state ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0;", nullptr, 0, nullptr);
-	sqlite3_exec(sqldb, "ALTER TABLE user_components ADD COLUMN revision TEXT NOT NULL DEFAULT '';", nullptr, 0, nullptr);
-	sqlite3_exec(sqldb, "ALTER TABLE user_bga ADD COLUMN revision TEXT NOT NULL DEFAULT '';", nullptr, 0, nullptr);
-	sqlite3_exec(sqldb, "ALTER TABLE transistor_subtypes ADD COLUMN r1 TEXT NOT NULL DEFAULT '';", nullptr, 0, nullptr);
-	sqlite3_exec(sqldb, "ALTER TABLE transistor_subtypes ADD COLUMN r2 TEXT NOT NULL DEFAULT '';", nullptr, 0, nullptr);
-	// Legacy rows in component_empty represent DNP (kRevisionEmpty).
-	sqlite3_exec(sqldb, "ALTER TABLE component_empty ADD COLUMN state INTEGER NOT NULL DEFAULT 2;", nullptr, 0, nullptr);
+	if (sqlite3_exec(sqldb, sql, nullptr, nullptr, nullptr) != SQLITE_OK) return rollback();
+
+	static const struct { const char *table, *column, *definition; } columns[] = {
+	    {"component_offsets", "angle", "REAL NOT NULL DEFAULT 0"},
+	    {"component_sizes", "outline_only", "INTEGER NOT NULL DEFAULT 0"},
+	    {"component_sizes", "pin_scale", "REAL NOT NULL DEFAULT 1"},
+	    {"user_bga", "padding", "REAL NOT NULL DEFAULT 20"},
+	    {"view_state", "rotation", "INTEGER NOT NULL DEFAULT 0"},
+	    {"user_components", "revision", "TEXT NOT NULL DEFAULT ''"},
+	    {"user_bga", "revision", "TEXT NOT NULL DEFAULT ''"},
+	    {"transistor_subtypes", "r1", "TEXT NOT NULL DEFAULT ''"},
+	    {"transistor_subtypes", "r2", "TEXT NOT NULL DEFAULT ''"},
+	    {"component_empty", "state", "INTEGER NOT NULL DEFAULT 2"},
+	};
+	for (const auto &column : columns)
+		if (!EnsureColumn(sqldb, column.table, column.column, column.definition)) return rollback();
+	if (sqlite3_exec(sqldb, "PRAGMA user_version=1; RELEASE board_schema;", nullptr, nullptr, nullptr) != SQLITE_OK)
+		return rollback();
+	initialized = true;
 	return true;
 }
 
@@ -186,13 +221,15 @@ bool BoardState::Open(bool create) {
 	if (pos != std::string::npos) sqlfn[pos] = '_';
 	sqlfn += ".sqlite3";
 
-	sqldb     = nullptr;
+	initialized = false;
+	sqldb = nullptr;
 	int flags = SQLITE_OPEN_READWRITE;
 	if (create) flags |= SQLITE_OPEN_CREATE;
 
 	int r = sqlite3_open_v2(sqlfn.c_str(), &sqldb, flags, nullptr);
 	if (r != SQLITE_OK) {
 		SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "BoardState database %s could not be opened: %s", sqlfn.c_str(), sqlite3_errmsg(sqldb));
+		sqlite3_close(sqldb);
 		sqldb = nullptr;
 		return false;
 	}
@@ -782,7 +819,9 @@ bool BoardState::Load() {
 bool BoardState::Close() {
 	if (!sqldb) return true;
 	int r = sqlite3_close(sqldb);
+	if (r != SQLITE_OK) return false;
 	sqldb = nullptr;
+	initialized = false;
 	return r == SQLITE_OK;
 }
 
@@ -2052,6 +2091,23 @@ bool BoardState::CreateUserComponent(const UserComponent &uc, const std::vector<
 		auto alignment = alignedPinEdges.find(uc.name);
 		if (alignment == alignedPinEdges.end()) break;
 		alignment->second.erase(uc.name + ":" + pad.number);
+		if (alignment->second.empty()) alignedPinEdges.erase(alignment);
+	}
+	return true;
+}
+
+bool BoardState::SaveUserPadSnapshot(const std::string &name, const std::vector<UserComponentPin> &pads) {
+	if ((!sqldb && !Open(true)) || !Init()) return false;
+	if (sqlite3_exec(sqldb, "SAVEPOINT pad_snapshot;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+	if (!InsertUserPads(sqldb, name, pads) ||
+	    sqlite3_exec(sqldb, "RELEASE pad_snapshot;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+		sqlite3_exec(sqldb, "ROLLBACK TO pad_snapshot; RELEASE pad_snapshot;", nullptr, nullptr, nullptr);
+		return false;
+	}
+	userComponentPins.insert(userComponentPins.end(), pads.begin(), pads.end());
+	auto alignment = alignedPinEdges.find(name);
+	if (alignment != alignedPinEdges.end()) {
+		for (const auto &pad : pads) alignment->second.erase(name + ":" + pad.number);
 		if (alignment->second.empty()) alignedPinEdges.erase(alignment);
 	}
 	return true;
