@@ -251,15 +251,17 @@ struct BoardView {
 	// no Ctrl+Z) -- see the Undo/Redo toolbar buttons in the main menu bar.
 	struct UndoAction {
 		std::string label;
-		std::function<void()> undo;
-		std::function<void()> redo;
+		std::function<bool()> undo;
+		std::function<bool()> redo;
 	};
 	std::deque<UndoAction> m_undoStack;
 	std::deque<UndoAction> m_redoStack;
 	std::unordered_map<std::string, std::shared_ptr<Component>> m_absorbedComponents;
 	bool m_undoRedoInProgress = false;
+	std::string m_undoRedoError;
 	static constexpr size_t kUndoStackCap = 100;
 	void PushUndo(const std::string &label, std::function<void()> undo, std::function<void()> redo);
+	void PushCheckedUndo(const std::string &label, std::function<bool()> undo, std::function<bool()> redo);
 	void Undo();
 	void Redo();
 
@@ -328,36 +330,46 @@ struct BoardView {
 	ImVec2 m_stickyBoxStart{};
 	ImVec2 m_stickyBoxCurrent{};
 
-	// Add-component / BGA mode
-	bool  m_addComponentMode         = false;
-	bool  m_addBGAMode               = false;
-	bool  m_showAddComponentDialog   = false;
-	char  m_addComponentNameBuf[64]  = {};
-	float m_addComponentW            = 80.f;
-	float m_addComponentH            = 40.f;
-	int   m_addComponentSide         = 0; // 0 = Top, 1 = Bottom
-	int   m_addComponentPinCount     = 2;
-	int   m_addComponentPinAxis      = 0;   // 0=Horizontal, 1=Vertical, 2=two rows, 3=perimeter
-	float m_addComponentPinPitch     = 50.f; // mils
-	int   m_addComponentPackage      = 0;
-	int   m_addComponentPin1Corner   = 0;
-	int   m_addComponentStyle        = 0; // 0=generic, 1=QFN, 2=BGA
-	char  m_addComponentPin1Buf[16]  = "1";
-	std::string m_addComponentRevision;
+	enum class ComponentPadLayout { Horizontal, Vertical, TwoRows, FourSides, BallGrid };
+	struct ComponentDraft {
+		BoardState::UserComponent body;
+		ComponentPadLayout layout = ComponentPadLayout::Horizontal;
+		int pinCount = 2;
+		int rows = 4, cols = 4;
+		float pitch = 50.f;
+		float ballPitch = 20.f, ballDiameter = 10.f, margin = 20.f;
+		int firstPosition = 0;
+		std::string firstLabel = "1";
+	};
+	struct ComponentFootprint {
+		BoardState::UserComponent body;
+		std::vector<BoardState::UserComponentPin> pads;
+	};
+	ComponentDraft m_componentDraft;
+	ComponentFootprint m_pendingFootprint;
+	bool m_openAddComponentDialog = false;
+	bool m_closeAddComponentDialog = false;
+	bool m_placingComponent = false;
+	bool m_componentPlacementPressed = false;
+	const char *m_componentPlacementError = nullptr;
+	void StartAddComponent();
+	void AddComponentDialog();
+	void ComponentPlacementControls();
+	void CancelComponentPlacement();
+	bool HandleComponentPlacementInput();
+	void DrawComponentPlacement();
+	const char *BuildComponentFootprint(ComponentFootprint &footprint) const;
+	void PlaceComponent(const ImVec2 &center);
+	bool ComponentNameInUse(const std::string &name) const;
 	bool m_showRevisionDialog = false;
 	char m_revisionNameBuf[128] = {};
 	std::string m_revisionSelected;
 	std::string m_contextRevision;
-	int   m_addBGARows               = 4;
-	int   m_addBGACols               = 4;
-	float m_addBGAPitch              = 20.f;
-	float m_addBGABallD              = 10.f;
-	float m_addBGAPadding            = 20.f; // mils, package edge to outermost ball center
-	void AddComponentDialog();
 	void RevisionDialog();
 	bool ComponentIsEmpty(const std::string &original) const;
 	bool ComponentIsPresentInActiveRevision(const Component *component) const;
 	std::shared_ptr<Component> MakeUserComponent(const BoardState::UserComponent &uc);
+	std::shared_ptr<Pin> MakeUserComponentPin(const std::shared_ptr<Component> &comp, const BoardState::UserComponentPin &pad);
 	std::pair<std::shared_ptr<Component>, std::vector<std::shared_ptr<Pin>>>
 	    MakeBGAComponent(const BoardState::UserBGA &bga);
 	// Duplicates any component (board-file or user-added) into a new rectangular

@@ -68,6 +68,7 @@ set(SOURCES
 	utils.cpp
 	BoardState.cpp
 	BoardView.cpp
+	BoardViewAddComponent.cpp
 	BoardViewBoard.cpp
 	BoardViewContextMenu.cpp
 	BoardViewContextMenuAnnotation.cpp

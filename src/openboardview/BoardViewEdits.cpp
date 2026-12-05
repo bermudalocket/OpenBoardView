@@ -483,10 +483,15 @@ void BoardView::DoRotateComponent(std::shared_ptr<Component> comp, float angle_d
 }
 
 void BoardView::PushUndo(const std::string &label, std::function<void()> undo, std::function<void()> redo) {
+	PushCheckedUndo(label, [undo]() { undo(); return true; }, [redo]() { redo(); return true; });
+}
+
+void BoardView::PushCheckedUndo(const std::string &label, std::function<bool()> undo, std::function<bool()> redo) {
 	if (m_undoRedoInProgress) return;
 	m_undoStack.push_back({label, std::move(undo), std::move(redo)});
 	if (m_undoStack.size() > kUndoStackCap) m_undoStack.pop_front();
 	m_redoStack.clear();
+	m_undoRedoError.clear();
 }
 
 void BoardView::Undo() {
@@ -494,9 +499,10 @@ void BoardView::Undo() {
 	UndoAction action = std::move(m_undoStack.back());
 	m_undoStack.pop_back();
 	m_undoRedoInProgress = true;
-	action.undo();
+	const bool success = action.undo();
 	m_undoRedoInProgress = false;
-	m_redoStack.push_back(std::move(action));
+	m_undoRedoError = success ? std::string() : "Could not undo " + action.label + ". You can retry.";
+	(success ? m_redoStack : m_undoStack).push_back(std::move(action));
 	m_needsRedraw = true;
 }
 
@@ -505,9 +511,10 @@ void BoardView::Redo() {
 	UndoAction action = std::move(m_redoStack.back());
 	m_redoStack.pop_back();
 	m_undoRedoInProgress = true;
-	action.redo();
+	const bool success = action.redo();
 	m_undoRedoInProgress = false;
-	m_undoStack.push_back(std::move(action));
+	m_undoRedoError = success ? std::string() : "Could not redo " + action.label + ". You can retry.";
+	(success ? m_undoStack : m_redoStack).push_back(std::move(action));
 	m_needsRedraw = true;
 }
 
@@ -553,18 +560,7 @@ void BoardView::ApplyRenames() {
 			auto comp = MakeUserComponent(uc);
 			for (auto &ucp : m_boardState.userComponentPins) {
 				if (ucp.comp_name != uc.name) continue;
-				auto pin             = std::make_shared<Pin>();
-				pin->type            = Pin::kPinTypeComponent;
-				pin->number          = ucp.number;
-				pin->original_number = ucp.number;
-				pin->name            = ucp.number;
-				pin->position.x      = ucp.x;
-				pin->position.y      = ucp.y;
-				pin->diameter        = ucp.diameter;
-				pin->net             = nullptr;
-				pin->component       = comp;
-				comp->pins.push_back(pin);
-				m_board->Pins().push_back(pin);
+				m_board->Pins().push_back(MakeUserComponentPin(comp, ucp));
 			}
 			m_board->Components().push_back(comp);
 			// Apply saved offset — user components are added after the main offset

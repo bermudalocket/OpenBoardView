@@ -89,7 +89,6 @@ void BoardView::Update() {
 		VoltageDialog();
 		CxnExportDialog();
 		FineTuneDialog();
-		AddComponentDialog();
 		RevisionDialog();
 
 		bool exportBoard = false;
@@ -118,12 +117,9 @@ void BoardView::Update() {
 				if (m_validBoard) m_showSearch = true;
 			}
 
-			if (ImGui::MenuItem("Add Component...")) {
-				if (m_validBoard) {
-					m_addComponentRevision = m_boardState.activeRevision;
-					m_showAddComponentDialog = true;
-				}
-			}
+			if (ImGui::MenuItem("Add Component...", nullptr, false,
+			                    m_validBoard && !m_placingComponent && !m_componentMoveActive && !m_padMoveActive))
+				StartAddComponent();
 			if (m_validBoard && ImGui::MenuItem("Board Revisions...")) m_showRevisionDialog = true;
 
 			ImGui::Separator();
@@ -148,12 +144,11 @@ void BoardView::Update() {
 		}
 		BoardExportDialog();
 		if (m_validBoard) {
-			if (ImGui::Button("Add Component")) {
-				m_addComponentRevision = m_boardState.activeRevision;
-				m_showAddComponentDialog = true;
-			}
-			AddComponentDialog();
+			ImGui::BeginDisabled(m_placingComponent || m_componentMoveActive || m_padMoveActive);
+			if (ImGui::Button("Add Component")) StartAddComponent();
+			ImGui::EndDisabled();
 		}
+		AddComponentDialog();
 		if (m_validBoard && ImGui::BeginMenu(m_boardState.activeRevision.empty() ? "Revision: All" :
 		                                      ("Revision: " + m_boardState.activeRevision).c_str())) {
 			if (ImGui::MenuItem("All revisions", nullptr, m_boardState.activeRevision.empty())) {
@@ -363,28 +358,6 @@ void BoardView::Update() {
 			ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "[click to set: %s]", kStickyTypes[m_stickyTypeIdx].label);
 		}
 
-		if (m_addComponentMode) {
-			ImGui::SameLine();
-			ImGui::Dummy(ImVec2(DPI(4), 1));
-			ImGui::SameLine();
-			ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "[click to place: %s]", m_addComponentNameBuf);
-			ImGui::SameLine();
-			centerFrameItem();
-			if (ImGui::SmallButton("cancel##addcomp")) m_addComponentMode = false;
-		}
-
-		if (m_addBGAMode) {
-			ImGui::SameLine();
-			ImGui::Dummy(ImVec2(DPI(4), 1));
-			ImGui::SameLine();
-			ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f),
-			    "[click to place BGA: %s  %dx%d @ %.0fmil]",
-			    m_addComponentNameBuf, m_addBGARows, m_addBGACols, m_addBGAPitch);
-			ImGui::SameLine();
-			centerFrameItem();
-			if (ImGui::SmallButton("cancel##addbga")) m_addBGAMode = false;
-		}
-
 		if (m_validBoard && (!m_partHighlighted.empty() || m_pinSelected)) {
 			ImGui::SameLine();
 			ImGui::Dummy(ImVec2(DPI(4), 1));
@@ -512,7 +485,11 @@ void BoardView::Update() {
 	ImGui::SetNextWindowPos(ImVec2(0, io.DisplaySize.y - m_status_height));
 	ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, m_status_height));
 	ImGui::Begin("status", nullptr, flags | ImGuiWindowFlags_NoFocusOnAppearing);
-	if (m_file && m_board && m_pinSelected) {
+	if (m_placingComponent) {
+		ComponentPlacementControls();
+	} else if (!m_undoRedoError.empty()) {
+		ImGui::TextUnformatted(m_undoRedoError.c_str());
+	} else if (m_file && m_board && m_pinSelected) {
 		auto pin = m_pinSelected;
 		if (pin->net) {
 			ImGui::Text("Part: %s   Pin: %s   Net: %s   Probe: %d   (%s.)",
@@ -592,6 +569,7 @@ void BoardView::Update() {
 			CoordToScreen(backgroundImage.x1(), backgroundImage.y1()),
 			m_rotation);
 		DrawBoard();
+		DrawComponentPlacement();
 		if (m_componentMoveActive && m_componentMoving && m_componentMoveSpacingSnap &&
 		    m_componentMoveSpacingFirst && m_componentMoveSpacingSecond) {
 			ImDrawList *guide = ImGui::GetWindowDrawList();

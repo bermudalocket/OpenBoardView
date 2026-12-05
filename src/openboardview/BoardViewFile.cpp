@@ -24,6 +24,11 @@
 #include <vector>
 
 int BoardView::LoadFile(const filesystem::path &filepath) {
+	if (!filepath.empty() && m_file) SaveViewState();
+	CancelComponentPlacement();
+	m_openAddComponentDialog = false;
+	m_closeAddComponentDialog = true;
+	m_undoRedoError.clear();
 	m_lastFileOpenWasInvalid = true;
 	m_validBoard             = false;
 	m_componentsWithGeometryIssues.clear();
@@ -32,7 +37,6 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 	if (!filepath.empty()) {
 		// clean up the previous file.
 		if (m_file && m_board) {
-			SaveViewState();
 			m_pinHighlighted.clear();
 			m_partHighlighted.clear();
 			m_annotations.Close();

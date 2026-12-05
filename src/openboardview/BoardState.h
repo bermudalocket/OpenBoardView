@@ -211,6 +211,8 @@ public:
 		float diameter = 10.f;
 	};
 	std::vector<UserComponentPin> userComponentPins;
+	bool CreateUserComponent(const UserComponent &uc, const std::vector<UserComponentPin> &pads);
+	bool RemoveUserComponentWithPins(const std::string &name);
 	bool AddUserComponentPin(const UserComponentPin &p);
 	bool RemoveUserComponentPin(const std::string &comp_name, const std::string &number);
 	bool RemoveAllUserComponentPins(const std::string &comp_name);
