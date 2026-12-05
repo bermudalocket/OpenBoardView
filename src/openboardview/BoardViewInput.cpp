@@ -155,14 +155,16 @@ std::shared_ptr<Pin> BoardView::FindPinAt(const ImVec2 &pos) {
 	std::shared_ptr<Pin> selection;
 	float nearest = FLT_MAX;
 	for (const auto &pin : m_board->Pins()) {
-		if (!BoardElementIsVisible(pin)) continue;
+		if (pin->board_side != m_current_side && pin->board_side != kBoardSideBoth) continue;
+		const auto component = pin->GetComponent();
+		if (!component || !ComponentIsPresentInActiveRevision(component.get())) continue;
 		const float dx = pin->position.x - pos.x, dy = pin->position.y - pos.y;
 		const float distance = dx * dx + dy * dy;
 		if (distance >= nearest) continue;
 
 		const float radius = std::min(pin->diameter, m_pinDiameter / 2.f);
-		const bool hitOutline = pin->GetComponent() && DefaultTestPadOutlineSize(*pin->GetComponent()) > 0.f &&
-		    ComponentOutlineContains(*pin->GetComponent(), pos);
+		const bool hitOutline = DefaultTestPadOutlineSize(*component) > 0.f &&
+		    ComponentOutlineContains(*component, pos);
 		if (distance >= radius * radius && !hitOutline) continue;
 		selection = pin;
 		nearest = distance;

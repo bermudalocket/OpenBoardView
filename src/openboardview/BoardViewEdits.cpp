@@ -820,13 +820,15 @@ void BoardView::InsertFootprint(const std::shared_ptr<Component> &component) {
 	RefreshComponentSearch();
 }
 
+void BoardView::RemovePinFromNet(const std::shared_ptr<Pin> &pin) {
+	if (!pin->net) return;
+	auto &pins = pin->net->pins;
+	pins.erase(std::remove(pins.begin(), pins.end(), pin), pins.end());
+}
+
 void BoardView::RemoveFootprint(const std::shared_ptr<Component> &component) {
 	ClearAllHighlights();
-	for (const auto &pin : component->pins) {
-		if (!pin->net) continue;
-		auto &pins = pin->net->pins;
-		pins.erase(std::remove(pins.begin(), pins.end(), pin), pins.end());
-	}
+	for (const auto &pin : component->pins) RemovePinFromNet(pin);
 	auto &pins = m_board->Pins();
 	pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const std::shared_ptr<Pin> &pin) {
 		return pin->GetComponent() == component;

@@ -410,6 +410,7 @@ struct BoardView {
 	// user-component placed beside it, with unconnected pins.
 	std::shared_ptr<Component> DuplicateComponent(Component *src);
 	void InsertFootprint(const std::shared_ptr<Component> &component);
+	void RemovePinFromNet(const std::shared_ptr<Pin> &pin);
 	void RemoveFootprint(const std::shared_ptr<Component> &component);
 
 	bool m_showCxnExportDialog = false;

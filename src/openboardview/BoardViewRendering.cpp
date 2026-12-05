@@ -343,54 +343,54 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 	float left = clipMin.x + inset, right = clipMax.x - inset;
 	float top = clipMin.y + inset, bottom = clipMax.y - inset;
 
-	for (auto &p : m_board->Pins()) {
-		if (p->GetComponent() && !ComponentIsPresentInActiveRevision(p->GetComponent().get())) continue;
+	const auto *net = m_pinSelected->net;
+	for (const auto &p : net->pins) {
+		if (p->net != net) continue;
+		const auto component = p->GetComponent();
+		if (!component || !ComponentIsPresentInActiveRevision(component.get())) continue;
+		uint32_t col = m_colors.pinNetWebColor;
+		if (!BoardElementIsVisible(component)) {
+			col = m_colors.pinNetWebOSColor;
+			draw->AddCircle(CoordToScreen(p->position.x, p->position.y), p->diameter * m_scale, col, 16);
+		}
 
-		if (p->net == m_pinSelected->net) {
-			uint32_t col = m_colors.pinNetWebColor;
-			if (!BoardElementIsVisible(p->GetComponent())) {
-				col = m_colors.pinNetWebOSColor;
-				draw->AddCircle(CoordToScreen(p->position.x, p->position.y), p->diameter * m_scale, col, 16);
+		ImVec2 dst = CoordToScreen(p->position.x, p->position.y);
+		if (p != m_pinSelected && (dst.x < left || dst.x > right || dst.y < top || dst.y > bottom)) {
+			float dx = dst.x - src.x, dy = dst.y - src.y;
+			float t = 1.f;
+			int edge = -1;
+			if (dx < 0.f && src.x > left) { float candidate = (left - src.x) / dx; if (candidate < t) { t = candidate; edge = 0; } }
+			if (dx > 0.f && src.x < right) { float candidate = (right - src.x) / dx; if (candidate < t) { t = candidate; edge = 1; } }
+			if (dy < 0.f && src.y > top) { float candidate = (top - src.y) / dy; if (candidate < t) { t = candidate; edge = 2; } }
+			if (dy > 0.f && src.y < bottom) { float candidate = (bottom - src.y) / dy; if (candidate < t) { t = candidate; edge = 3; } }
+			if (edge >= 0) {
+				ImVec2 point(src.x + dx * t, src.y + dy * t);
+				point.x = std::max(left, std::min(right, point.x));
+				point.y = std::max(top, std::min(bottom, point.y));
+				std::string label = component ? component->name : std::string("?");
+				label += "." + (p->name.empty() ? p->number : p->name);
+				offscreenPins.push_back({point, ImVec2(dx, dy), label, m_colors.pinNetWebColor, edge});
 			}
+		}
 
-			ImVec2 dst = CoordToScreen(p->position.x, p->position.y);
-			if (p != m_pinSelected && (dst.x < left || dst.x > right || dst.y < top || dst.y > bottom)) {
-				float dx = dst.x - src.x, dy = dst.y - src.y;
-				float t = 1.f;
-				int edge = -1;
-				if (dx < 0.f && src.x > left) { float candidate = (left - src.x) / dx; if (candidate < t) { t = candidate; edge = 0; } }
-				if (dx > 0.f && src.x < right) { float candidate = (right - src.x) / dx; if (candidate < t) { t = candidate; edge = 1; } }
-				if (dy < 0.f && src.y > top) { float candidate = (top - src.y) / dy; if (candidate < t) { t = candidate; edge = 2; } }
-				if (dy > 0.f && src.y < bottom) { float candidate = (bottom - src.y) / dy; if (candidate < t) { t = candidate; edge = 3; } }
-				if (edge >= 0) {
-					ImVec2 point(src.x + dx * t, src.y + dy * t);
-					point.x = std::max(left, std::min(right, point.x));
-					point.y = std::max(top, std::min(bottom, point.y));
-					std::string label = p->GetComponent() ? p->GetComponent()->name : std::string("?");
-					label += "." + (p->name.empty() ? p->number : p->name);
-					offscreenPins.push_back({point, ImVec2(dx, dy), label, m_colors.pinNetWebColor, edge});
-				}
-			}
+		// Test pad: either the pin itself is a probe/test-pad contact, or the whole
+		// part is a TP-prefixed test-pad component (ClassifyByRefdes -> kComponentTypeTestPad).
+		bool is_test_pad = (p->type == Pin::kPinTypeTestPad) ||
+		                   (component && component->component_type == kComponentTypeTestPad);
+		// DNP: marked at the whole-component level, or just this one pin.
+		bool is_dnp = component && ComponentIsEmpty(component->original_name);
+		if (!is_dnp && !m_boardState.pinEmpty.empty()) {
+			std::string pin_key = (p->original_component_name.empty() ? component->original_name : p->original_component_name) + ":" + p->original_number;
+			is_dnp = m_boardState.pinEmpty.count(pin_key) > 0;
+		}
 
-			// Test pad: either the pin itself is a probe/test-pad contact, or the whole
-			// part is a TP-prefixed test-pad component (ClassifyByRefdes -> kComponentTypeTestPad).
-			bool is_test_pad = (p->type == Pin::kPinTypeTestPad) ||
-			                   (p->GetComponent() && p->GetComponent()->component_type == kComponentTypeTestPad);
-			// DNP: marked at the whole-component level, or just this one pin.
-			bool is_dnp = p->GetComponent() && ComponentIsEmpty(p->GetComponent()->original_name);
-			if (!is_dnp && !m_boardState.pinEmpty.empty()) {
-				std::string pin_key = (p->original_component_name.empty() ? p->GetComponent()->original_name : p->original_component_name) + ":" + p->original_number;
-				is_dnp = m_boardState.pinEmpty.count(pin_key) > 0;
-			}
-
-			if (is_test_pad || is_dnp) {
-				// Dashed line at user-configurable reduced opacity for test pads and DNP parts/pins
-				uint8_t dim_alpha = (uint8_t)(config.netWebDimOpacity * 255.0f + 0.5f);
-				uint32_t dash_col = (col & 0x00FFFFFF) | ((uint32_t)dim_alpha << 24);
-				DrawDashedLine(draw, src, dst, ImColor(dash_col), config.netWebThickness);
-			} else {
-				draw->AddLine(src, dst, ImColor(col), config.netWebThickness);
-			}
+		if (is_test_pad || is_dnp) {
+			// Dashed line at user-configurable reduced opacity for test pads and DNP parts/pins
+			uint8_t dim_alpha = (uint8_t)(config.netWebDimOpacity * 255.0f + 0.5f);
+			uint32_t dash_col = (col & 0x00FFFFFF) | ((uint32_t)dim_alpha << 24);
+			DrawDashedLine(draw, src, dst, ImColor(dash_col), config.netWebThickness);
+		} else {
+			draw->AddLine(src, dst, ImColor(col), config.netWebThickness);
 		}
 	}
 
@@ -497,9 +497,16 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 	if (m_pinSelected) DrawNetWeb(draw);
 
-	for (auto &pin : m_board->Pins()) {
-		bool pin_is_test_pad = pin->type == Pin::kPinTypeTestPad || pin->GetComponent()->component_type == kComponentTypeTestPad;
-		const float testPadSize = pin_is_test_pad ? DefaultTestPadOutlineSize(*pin->GetComponent()) : 0.f;
+	std::unordered_set<const Pin *> highlighted;
+	highlighted.reserve(m_pinHighlighted.size());
+	for (const auto &pin : m_pinHighlighted) highlighted.insert(pin.get());
+
+	for (const auto &pin : m_board->Pins()) {
+		if (pin->board_side != m_current_side && pin->board_side != kBoardSideBoth) continue;
+		const auto component = pin->GetComponent();
+		if (!component || !ComponentIsPresentInActiveRevision(component.get())) continue;
+		bool pin_is_test_pad = pin->type == Pin::kPinTypeTestPad || component->component_type == kComponentTypeTestPad;
+		const float testPadSize = pin_is_test_pad ? DefaultTestPadOutlineSize(*component) : 0.f;
 		const float psz = (testPadSize > 0.f ? testPadSize * 0.5f : pin->diameter) * m_scale;
 		uint32_t fill_color = 0xFFFF8888; // fallback fill colour
 		uint32_t text_color = m_colors.pinDefaultTextColor;
@@ -509,15 +516,13 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 		bool show_text      = false;
 		bool draw_ring      = true;
 
-		// continue if pin is not visible anyway
-		if (!BoardElementIsVisible(pin)) continue;
-
 		ImVec2 pos = CoordToScreen(pin->position.x, pin->position.y);
 		{
 			if (!IsVisibleScreen(pos.x, pos.y, psz)) continue;
 		}
 
-		if ((!m_pinSelected) && (psz < threshold)) continue;
+		const bool pinHighlighted = !highlighted.empty() && highlighted.count(pin.get());
+		if (!m_pinSelected && !pinHighlighted && psz < threshold) continue;
 
 		// color & text depending on app state & pin type
 
@@ -525,7 +530,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			/*
 			 * Pins resulting from a net search
 			 */
-			if (contains(pin, m_pinHighlighted)) {
+			if (pinHighlighted) {
 				text_size_mult = m_colors.pinSelectedTextSize;
 				text_color = m_colors.pinSelectedTextColor;
 				fill_color = m_colors.pinSelectedFillColor;
@@ -534,14 +539,13 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 				fill_pin  = true;
 				show_text = true;
 				draw_ring = true;
-				threshold = 0;
 				//				draw->AddCircle(ImVec2(pos.x, pos.y), psz * pinHaloDiameter, ImColor(0xff0000ff), 32);
 			}
 
 			/*
 			 * If the part is selected, as part of search or otherwise
 			 */
-			if (PartIsHighlighted(pin->GetComponent())) {
+			if (PartIsHighlighted(component)) {
 				color          = m_colors.pinDefaultColor;
 				text_color     = m_colors.pinDefaultTextColor;
 				text_size_mult = m_colors.pinDefaultTextSize;
@@ -553,7 +557,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 			// If the part itself is highlighted ( CVMShowPins )
 			// if (p_pin->component->visualmode == p_pin->component->CVMSelected) {
-			if (pin->GetComponent()->visualmode == pin->GetComponent()->CVMSelected) {
+			if (component->visualmode == component->CVMSelected) {
 				color          = m_colors.pinDefaultColor;
 				text_color     = m_colors.pinDefaultTextColor;
 				text_size_mult = m_colors.pinDefaultTextSize;
@@ -581,7 +585,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 			// Color by component type (lower priority than net-based coloring)
 			if (!pin_is_test_pad && (!pin->net || (!pin->net->is_ground && !pin->net->is_power))) {
-				if (m_colors.GetPinColors(pin->GetComponent()->component_type, cmask, omask, color, fill_color))
+				if (m_colors.GetPinColors(component->component_type, cmask, omask, color, fill_color))
 					fill_pin = true;
 			}
 
@@ -642,7 +646,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			}
 
 			if ((pin->number == "1")) {
-				if (pin->GetComponent()->pins.size() >= static_cast<unsigned int>(config.pinA1threshold)) { // config.pinA1threshold is never negative
+				if (component->pins.size() >= static_cast<unsigned int>(config.pinA1threshold)) { // config.pinA1threshold is never negative
 					color = fill_color = m_colors.pinA1PadColor;
 					fill_pin           = m_colors.pinA1PadColor;
 					draw_ring          = false;
@@ -650,14 +654,14 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			}
 
 			// don't show text if it doesn't make sense
-			if (pin->GetComponent()->pins.size() <= 1) show_text = false;
+			if (component->pins.size() <= 1) show_text = false;
 			if (pin_is_test_pad) show_text = false;
 		}
 
 		// DNP override: gray fill + no ring so the pin looks absent
 		bool pin_is_dnp = false;
 		if (!m_boardState.pinEmpty.empty()) {
-			std::string pin_key = (pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name) + ":" + pin->original_number;
+			std::string pin_key = (pin->original_component_name.empty() ? component->original_name : pin->original_component_name) + ":" + pin->original_number;
 			if (m_boardState.pinEmpty.count(pin_key)) {
 				pin_is_dnp = true;
 				if (pin != m_pinSelected) {
@@ -735,9 +739,9 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 				// IC (or one of its own pins) is actually selected, so boards aren't cluttered
 				// with annotations except when a rail like 3V3 fans out to several named balls.
 				std::string func_str;
-				if (pin->GetComponent() && !pin->original_number.empty() &&
-				    (pin->GetComponent()->visualmode == pin->GetComponent()->CVMSelected || PartIsHighlighted(pin->GetComponent()))) {
-					const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
+				if (component && !pin->original_number.empty() &&
+				    (component->visualmode == component->CVMSelected || PartIsHighlighted(component))) {
+					const std::string &owner = pin->original_component_name.empty() ? component->original_name : pin->original_component_name;
 					auto fit = m_boardState.pinFunctions.find(owner + ":" + pin->original_number);
 					if (fit != m_boardState.pinFunctions.end()) func_str = fit->second;
 			}

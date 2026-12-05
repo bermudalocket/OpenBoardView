@@ -700,13 +700,20 @@ void BoardView::FineTuneDialog(void) {
 	ImGui::SameLine();
 	ImGui::BeginDisabled(m_fineTuneSelectedPins.empty());
 	if (ImGui::Button("Delete Selected##ftdeletesel")) {
-		for (auto &num : m_fineTuneSelectedPins) m_boardState.RemoveUserComponentPin(comp->original_name, num);
+		std::unordered_set<std::string> removed;
+		for (const auto &num : m_fineTuneSelectedPins)
+			if (m_boardState.RemoveUserComponentPin(comp->original_name, num)) removed.insert(num);
+		ClearAllHighlights();
 		auto &pins = comp->pins;
 		pins.erase(std::remove_if(pins.begin(), pins.end(),
-		    [&](const std::shared_ptr<Pin> &p) { return isSelected(p->original_number); }), pins.end());
+		    [&](const std::shared_ptr<Pin> &p) {
+			    if (!removed.count(p->original_number)) return false;
+			    RemovePinFromNet(p);
+			    return true;
+		    }), pins.end());
 		auto &boardPins = m_board->Pins();
 		boardPins.erase(std::remove_if(boardPins.begin(), boardPins.end(),
-		    [&](const std::shared_ptr<Pin> &p) { return p->GetComponent() == comp && isSelected(p->original_number); }), boardPins.end());
+		    [&](const std::shared_ptr<Pin> &p) { return p->GetComponent() == comp && removed.count(p->original_number); }), boardPins.end());
 		m_fineTuneSelectedPins.clear();
 		m_fineTuneDraggingPin.clear();
 		m_needsRedraw = true;

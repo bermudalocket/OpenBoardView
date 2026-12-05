@@ -289,6 +289,10 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 					for (auto &p : m_boardState.userComponentPins)
 						if (p.comp_name == s_ctxComp->original_name && p.number == pin_original_num) { ucpSnapshot = p; break; }
 
+					if (removedPin) {
+						ClearAllHighlights();
+						RemovePinFromNet(removedPin);
+					}
 					auto &boardPins = m_board->Pins();
 					boardPins.erase(std::remove_if(boardPins.begin(), boardPins.end(),
 					    [&](const std::shared_ptr<Pin> &p) { return p.get() == s_ctxPin; }), boardPins.end());
@@ -305,9 +309,12 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 							    m_boardState.AddUserComponentPin(ucpSnapshot);
 							    ownerComp->pins.push_back(removedPin);
 							    m_board->Pins().push_back(removedPin);
+							    if (removedPin->net) removedPin->net->pins.push_back(removedPin);
 							    m_needsRedraw = true;
 						    },
 						    [this, removedPin, ownerComp]() {
+							    ClearAllHighlights();
+							    RemovePinFromNet(removedPin);
 							    auto &pins = m_board->Pins();
 							    pins.erase(std::remove(pins.begin(), pins.end(), removedPin), pins.end());
 							    auto &cp = ownerComp->pins;
