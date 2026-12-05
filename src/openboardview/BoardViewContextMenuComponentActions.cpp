@@ -39,27 +39,7 @@ void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, con
 				newComp->visualmode = Component::CVMSelected;
 				m_partHighlighted.push_back(newComp);
 
-				std::vector<std::shared_ptr<Pin>> newPins(newComp->pins.begin(), newComp->pins.end());
-				PushUndo("Duplicate " + newComp->name,
-				    [this, newComp, newPins]() {
-					    m_boardState.RemoveUserComponent(newComp->original_name);
-					    m_boardState.RemoveAllUserComponentPins(newComp->original_name);
-					    auto &pins = m_board->Pins();
-					    pins.erase(std::remove_if(pins.begin(), pins.end(),
-					        [&](auto &p){ return p->component.get() == newComp.get(); }), pins.end());
-					    auto &comps = m_board->Components();
-					    comps.erase(std::remove(comps.begin(), comps.end(), newComp), comps.end());
-					    m_partHighlighted.erase(std::remove(m_partHighlighted.begin(), m_partHighlighted.end(), newComp), m_partHighlighted.end());
-					    searcher.setParts(m_board->Components());
-					    std::vector<std::string> pn; for (auto &p : m_board->Components()) pn.push_back(p->name);
-					    scparts.setDictionary(pn);
-					    m_needsRedraw = true;
-				    },
-				    [this, newComp, newPins]() {
-					    m_board->Components().push_back(newComp);
-					    for (auto &p : newPins) m_board->Pins().push_back(p);
-					    m_needsRedraw = true;
-				    });
+
 			}
 			m_needsRedraw = true; contextbufnew[0] = 0;
 			m_annotationnew_retain = false; m_annotationedit_retain = false;

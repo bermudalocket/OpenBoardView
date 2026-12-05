@@ -1189,6 +1189,39 @@ bool BoardState::SetPinMaxVoltage(const std::string &component, const std::strin
 	return true;
 }
 
+bool BoardState::SetComponentIdentity(const std::string &original, const std::string &alias, bool rename,
+                                      EComponentType type, bool reclassify, const std::string &revision,
+                                      const std::string *value) {
+	if ((!sqldb && !Open(true)) || !Init()) return false;
+	if (sqlite3_exec(sqldb, "SAVEPOINT component_identity;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+
+	const auto previousAlias = componentRenames.find(original);
+	const std::string oldAlias = previousAlias == componentRenames.end() ? "" : previousAlias->second;
+	const auto previousType = componentTypes.find(original);
+	const auto oldType = previousType == componentTypes.end() ? kComponentTypeCount : previousType->second;
+	const std::string oldValue = GetAssignedComponentMeasurement(original, revision);
+	const bool saved = (!rename || (alias.empty() ? RemoveComponentRename(original) : SetComponentRename(original, alias))) &&
+	                   (!reclassify || (type == kComponentTypeCount ? RemoveComponentType(original) : SetComponentType(original, type))) &&
+	                   (!value || SetComponentMeasurement(original, *value, revision));
+	if (saved && sqlite3_exec(sqldb, "RELEASE component_identity;", nullptr, nullptr, nullptr) == SQLITE_OK) return true;
+
+	sqlite3_exec(sqldb, "ROLLBACK TO component_identity; RELEASE component_identity;", nullptr, nullptr, nullptr);
+	if (rename) {
+		if (oldAlias.empty()) componentRenames.erase(original);
+		else componentRenames[original] = oldAlias;
+	}
+	if (reclassify) {
+		if (oldType == kComponentTypeCount) componentTypes.erase(original);
+		else componentTypes[original] = oldType;
+	}
+	if (value) {
+		auto &measurements = revision.empty() ? componentMeasurements : revisionComponentMeasurements[revision];
+		if (oldValue.empty()) measurements.erase(original);
+		else measurements[original] = oldValue;
+	}
+	return false;
+}
+
 bool BoardState::SetComponentType(const std::string &original, EComponentType type) {
 	if (!sqldb && !Open(true)) return false;
 	if (!Init()) return false;
@@ -1968,7 +2001,7 @@ static bool WriteUserPad(sqlite3_stmt *stmt, const BoardState::UserComponentPin 
 	return sqlite3_step(stmt) == SQLITE_DONE;
 }
 
-bool BoardState::CreateUserComponent(const UserComponent &uc, const std::vector<UserComponentPin> &pads) {
+bool BoardState::CreateUserComponent(const UserComponent &uc, const std::vector<UserComponentPin> &pads, EComponentType type) {
 	if ((!sqldb && !Open(true)) || !Init()) return false;
 	if (sqlite3_exec(sqldb, "SAVEPOINT user_footprint;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
 	bool success = WriteUserComponent(sqldb, uc, false);
@@ -1982,8 +2015,15 @@ bool BoardState::CreateUserComponent(const UserComponent &uc, const std::vector<
 		}
 	}
 	sqlite3_finalize(stmt);
+	auto previous = componentTypes.find(uc.name);
+	const auto oldType = previous == componentTypes.end() ? kComponentTypeCount : previous->second;
+	if (success && type != kComponentTypeCount) success = SetComponentType(uc.name, type);
 	if (!success || sqlite3_exec(sqldb, "RELEASE user_footprint;", nullptr, nullptr, nullptr) != SQLITE_OK) {
 		sqlite3_exec(sqldb, "ROLLBACK TO user_footprint; RELEASE user_footprint;", nullptr, nullptr, nullptr);
+		if (type != kComponentTypeCount) {
+			if (oldType == kComponentTypeCount) componentTypes.erase(uc.name);
+			else componentTypes[uc.name] = oldType;
+		}
 		return false;
 	}
 	userComponents.push_back(uc);

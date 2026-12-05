@@ -1027,34 +1027,51 @@ std::shared_ptr<Component> BoardView::DuplicateComponent(Component *src) {
 	uc.w = w; uc.h = h;
 	uc.side = (src->board_side == kBoardSideBottom) ? 1 : 0;
 	uc.revision = src->revision;
-	m_boardState.AddUserComponent(uc);
-	auto newComp = MakeUserComponent(uc);
-	newComp->component_type = src->component_type; // in-session cosmetic match; not persisted
-
-	for (auto &srcPin : src->pins) {
-		BoardState::UserComponentPin ucp;
-		ucp.comp_name = newName;
-		ucp.number    = srcPin->original_number.empty() ? srcPin->number : srcPin->original_number;
-		ucp.x         = newComp->omin.x + (srcPin->position.x - src->omin.x);
-		ucp.y         = newComp->omin.y + (srcPin->position.y - src->omin.y);
-		ucp.diameter  = srcPin->diameter;
-		m_boardState.AddUserComponentPin(ucp);
-
-		auto newPin             = std::make_shared<Pin>();
-		newPin->type            = Pin::kPinTypeComponent;
-		newPin->number          = ucp.number;
-		newPin->original_number = ucp.number;
-		newPin->name            = ucp.number;
-		newPin->position.x      = ucp.x;
-		newPin->position.y      = ucp.y;
-		newPin->diameter        = ucp.diameter;
-		newPin->net             = nullptr; // duplicated pins start unconnected
-		newPin->component       = newComp;
-		newComp->pins.push_back(newPin);
-		m_board->Pins().push_back(newPin);
+	std::vector<BoardState::UserComponentPin> pads;
+	for (const auto &srcPin : src->pins) {
+		const auto &number = srcPin->original_number.empty() ? srcPin->number : srcPin->original_number;
+		pads.push_back({newName, number, newCx + srcPin->position.x - src->centerpoint.x,
+		                newCy + srcPin->position.y - src->centerpoint.y, srcPin->diameter});
+	}
+	if (!m_boardState.CreateUserComponent(uc, pads, src->component_type)) {
+		m_undoRedoError = "Could not duplicate " + src->name + ". You can retry.";
+		return nullptr;
 	}
 
-	m_board->Components().push_back(newComp);
+	auto newComp = MakeUserComponent(uc);
+	newComp->component_type = src->component_type;
+	for (const auto &pad : pads) MakeUserComponentPin(newComp, pad);
+	auto insert = [this, newComp]() {
+		m_board->Components().push_back(newComp);
+		auto &pins = m_board->Pins();
+		pins.insert(pins.end(), newComp->pins.begin(), newComp->pins.end());
+		RefreshComponentSearch();
+		m_needsRedraw = true;
+	};
+	insert();
+	PushCheckedUndo("Duplicate " + newName,
+	    [this, newComp]() {
+		    if (!m_boardState.RemoveUserComponentWithPins(newComp->original_name)) return false;
+		    ClearAllHighlights();
+		    auto &pins = m_board->Pins();
+		    pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const std::shared_ptr<Pin> &pin) {
+			    return pin->component == newComp;
+		    }), pins.end());
+		    auto &parts = m_board->Components();
+		    parts.erase(std::remove(parts.begin(), parts.end(), newComp), parts.end());
+		    RefreshComponentSearch();
+		    return true;
+	    },
+	    [this, uc, pads, newComp, insert]() {
+		    if (ComponentNameInUse(uc.name)) return false;
+		    auto body = uc;
+		    const auto &revisions = m_boardState.revisions;
+		    if (std::find(revisions.begin(), revisions.end(), body.revision) == revisions.end()) body.revision.clear();
+		    if (!m_boardState.CreateUserComponent(body, pads, newComp->component_type)) return false;
+		    newComp->revision = body.revision;
+		    insert();
+		    return true;
+	    });
 	return newComp;
 }
 

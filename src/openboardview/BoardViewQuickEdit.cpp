@@ -97,6 +97,7 @@ void BoardView::QuickEditDialog() {
 		ImGui::TextDisabled("Component is no longer available.");
 	}
 
+	if (!m_undoRedoError.empty()) ImGui::TextWrapped("%s", m_undoRedoError.c_str());
 	ImGui::Separator();
 	if (ImGui::Button("Done") || keybindings.isPressed("CloseDialog")) ImGui::CloseCurrentPopup();
 	ImGui::EndPopup();
@@ -116,20 +117,38 @@ bool BoardView::ChangeQuickEditIdentity(const Component &component, const std::s
 	if (!rename && !reclassify && !setValue) return true;
 	if (!rename && !reclassify) return ChangeComponentValue(component, revision, nextValue);
 
+	const auto savedType = m_boardState.componentTypes.find(original);
+	const auto previousOverride = savedType == m_boardState.componentTypes.end() ? kComponentTypeCount : savedType->second;
 	auto apply = [this, original, revision, rename, reclassify, setValue](
-	                 const std::string &nextName, EComponentType nextType, const std::string &measurement) {
-		if (setValue && !m_boardState.SetComponentMeasurement(original, measurement, revision)) return false;
-		if (rename) DoRenameComponent(original, nextName);
-		if (reclassify) DoSetComponentType(original, nextType);
+	                 const std::string &nextName, EComponentType nextType, EComponentType typeOverride,
+	                 const std::string &measurement) {
+		auto &parts = m_board->Components();
+		auto target = std::find_if(parts.begin(), parts.end(), [&](const std::shared_ptr<Component> &part) {
+			return part->original_name == original;
+		});
+		if (target == parts.end()) return false;
+		const std::string alias = nextName == original ? "" : nextName;
+		if (!m_boardState.SetComponentIdentity(original, alias, rename, typeOverride, reclassify,
+		                                     revision, setValue ? &measurement : nullptr)) {
+			m_undoRedoError = "Could not save component identity. You can retry.";
+			return false;
+		}
+		if (rename) {
+			(*target)->name = nextName;
+			RefreshComponentSearch();
+		}
+		if (reclassify) (*target)->component_type = nextType;
 		m_needsRedraw = true;
 		return true;
 	};
-	if (!apply(name, type, nextValue)) return false;
+	if (!apply(name, type, type, nextValue)) return false;
 	std::string label = rename ? "Rename " + previousName + " to " + name : "Classify " + name;
 	if (setValue) label += " · " + nextValue;
 	PushCheckedUndo(label,
-	    [apply, previousName, previousType, previousValue]() { return apply(previousName, previousType, previousValue); },
-	    [apply, name, type, nextValue]() { return apply(name, type, nextValue); });
+	    [apply, previousName, previousType, previousOverride, previousValue]() {
+		    return apply(previousName, previousType, previousOverride, previousValue);
+	    },
+	    [apply, name, type, nextValue]() { return apply(name, type, type, nextValue); });
 	return true;
 }
 
@@ -145,8 +164,7 @@ void BoardView::RenderQuickEditDetails(Component &component, QuickEditFocus focu
 		const auto prefix = RefdesPrefix(name);
 		auto type = component.component_type;
 		if (!prefix.empty() && prefix != RefdesPrefix(component.name)) type = ClassifyByRefdes(prefix);
-		ChangeQuickEditIdentity(component, name, type);
-		m_quickEditName = component.name;
+		if (ChangeQuickEditIdentity(component, name, type)) m_quickEditName = component.name;
 	}
 	if (component.name != original) {
 		SameLineIfFits("Revert to original");

@@ -171,6 +171,9 @@ public:
 	double GetPinMaxVoltage(const std::string &component, const std::string &number) const;
 	bool SetPinMaxVoltage(const std::string &component, const std::string &number, double volts);
 
+	bool SetComponentIdentity(const std::string &original, const std::string &alias, bool rename,
+	                          EComponentType type, bool reclassify, const std::string &revision,
+	                          const std::string *value);
 	bool SetComponentType(const std::string &original, EComponentType type);
 	bool RemoveComponentType(const std::string &original);
 	bool SetComponentMerge(const std::string &survivor, const std::string &absorbed);
@@ -235,7 +238,8 @@ public:
 		float diameter = 10.f;
 	};
 	std::vector<UserComponentPin> userComponentPins;
-	bool CreateUserComponent(const UserComponent &uc, const std::vector<UserComponentPin> &pads);
+	bool CreateUserComponent(const UserComponent &uc, const std::vector<UserComponentPin> &pads,
+	                         EComponentType type = kComponentTypeCount);
 	bool RemoveUserComponentWithPins(const std::string &name);
 	bool AddUserComponentPin(const UserComponentPin &p);
 	bool RemoveUserComponentPin(const std::string &comp_name, const std::string &number);
