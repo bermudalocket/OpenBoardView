@@ -33,7 +33,7 @@ void ClassifyNetPowerGround(Net &net) {
 }
 
 std::vector<const std::string *> Component::searchableStringDetails() const {
-	return {&mfgcode};
+	return {&PartNumber(), &manufacturer, &ic_name, &top_mark};
 }
 
 std::vector<const std::string *> Net::searchableStringDetails() const {

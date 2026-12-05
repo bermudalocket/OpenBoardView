@@ -163,6 +163,122 @@ static bool IsMetricPackagePreset(const std::string &label) {
 	return false;
 }
 
+void BoardView::ShowComponentsBySize() {
+	std::vector<ComponentSizeBucket> buckets;
+	for (const auto &component : m_board->Components()) {
+		if (!component) continue;
+		auto size = InfoPaneComponentSize(component, ComponentDisplayOutline(*component));
+		if (size.first <= 0.f || size.second <= 0.f) {
+			auto bucket = std::find_if(buckets.begin(), buckets.end(), [](const ComponentSizeBucket &entry) {
+				return entry.label == "Unmeasured";
+			});
+			if (bucket == buckets.end()) {
+				buckets.push_back({"Unmeasured", 0.f, 0.f, false, {}});
+				bucket = buckets.end() - 1;
+			}
+			bucket->components.push_back(component);
+			continue;
+		}
+
+		const QuickResizeButton *nearest = nullptr;
+		float nearestDifference = std::numeric_limits<float>::max();
+		for (const auto &preset : config.quickResizeButtons) {
+			if (!component->outline_done) continue;
+			if (!IsMetricPackagePreset(preset.label) || preset.width <= 0.f || preset.height <= 0.f ||
+			    (preset.pinCount && component->pins.size() != static_cast<size_t>(preset.pinCount))) continue;
+			float difference = std::min(
+			    ComponentSizeDifference(size.first, preset.width) + ComponentSizeDifference(size.second, preset.height),
+			    ComponentSizeDifference(size.first, preset.height) + ComponentSizeDifference(size.second, preset.width));
+			if (difference < nearestDifference) { nearestDifference = difference; nearest = &preset; }
+		}
+		if (nearest && ComponentSizeMatches(size.first, size.second, nearest->width, nearest->height, 0.06f)) {
+			auto bucket = std::find_if(buckets.begin(), buckets.end(), [&](const ComponentSizeBucket &entry) {
+				return entry.standard && entry.label == nearest->label;
+			});
+			if (bucket == buckets.end()) {
+				buckets.push_back({nearest->label, nearest->width, nearest->height, true, {}});
+				bucket = buckets.end() - 1;
+			}
+			bucket->components.push_back(component);
+			continue;
+		}
+
+		// Keep nonstandard geometries grouped when they differ only by small parser rounding.
+		auto bucket = std::find_if(buckets.begin(), buckets.end(), [&](const ComponentSizeBucket &entry) {
+			return !entry.standard && ComponentSizeMatches(size.first, size.second, entry.width, entry.height, 0.01f);
+		});
+		if (bucket == buckets.end()) {
+			char label[80];
+			snprintf(label, sizeof(label), "Other (%.1f x %.1f mil)", size.first, size.second);
+			buckets.push_back({label, size.first, size.second, false, {}});
+			bucket = buckets.end() - 1;
+		}
+		bucket->components.push_back(component);
+	}
+	std::sort(buckets.begin(), buckets.end(), [](const ComponentSizeBucket &a, const ComponentSizeBucket &b) {
+		if (a.standard != b.standard) return a.standard;
+		if (a.standard) return a.label < b.label;
+		if (a.components.size() != b.components.size()) return a.components.size() > b.components.size();
+		if (a.width != b.width) return a.width > b.width;
+		return a.label < b.label;
+	});
+	for (const auto &bucket : buckets) {
+		if (!bucket.standard) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.55f, 0.55f, 1.f));
+		char header[128];
+		snprintf(header, sizeof(header), "%s (%zu)", bucket.label.c_str(), bucket.components.size());
+		bool open = ImGui::CollapsingHeader(header);
+		if (!bucket.standard) ImGui::PopStyleColor();
+		if (!open) continue;
+		if (!bucket.standard && bucket.label != "Unmeasured") {
+			bool canResizeAll = !bucket.components.empty();
+			for (const auto &component : bucket.components)
+				canResizeAll = canResizeAll && component->outline_done;
+			if (canResizeAll) {
+				ImGui::PushID(bucket.label.c_str());
+				if (ImGui::BeginCombo("Resize all", "Quick size")) {
+					for (const auto &preset : config.quickResizeButtons) {
+						if (preset.width <= 0.f || preset.height <= 0.f) continue;
+						bool compatible = true;
+						for (const auto &component : bucket.components)
+							if (preset.pinCount && component->pins.size() != static_cast<size_t>(preset.pinCount)) compatible = false;
+						if (!compatible) continue;
+						if (ImGui::Selectable(preset.label.c_str())) {
+							const std::string package = preset.pinCount == 3 ? "SOT-23-3" : "";
+							DoResizeComponents(bucket.components, preset.width, preset.height, package, bucket.label);
+						}
+					}
+					ImGui::EndCombo();
+				}
+				ImGui::PopID();
+			}
+		}
+		for (const auto &component : bucket.components) {
+			ImGui::PushID(component->original_name.c_str());
+			if (ImGui::SmallButton(component->name.c_str())) {
+				ClearAllHighlights();
+				m_partHighlighted.push_back(component);
+				component->visualmode = component->CVMSelected;
+				if (!BoardElementIsVisible(component)) FlipBoard();
+				if (component->centerpoint.x || component->centerpoint.y)
+					SetTarget(component->centerpoint.x, component->centerpoint.y);
+				else if (!component->pins.empty())
+					SetTarget(component->pins[0]->position.x, component->pins[0]->position.y);
+				m_needsRedraw = true;
+			}
+			auto currentSize = InfoPaneComponentSize(component, ComponentDisplayOutline(*component));
+			if (bucket.standard &&
+			    !ComponentSizeMatches(currentSize.first, currentSize.second, bucket.width, bucket.height, 0.003f)) {
+				ImGui::SameLine();
+				std::string resizeLabel = "Set " + bucket.label;
+				if (ImGui::SmallButton(resizeLabel.c_str())) {
+					DoResizeComponents({component}, bucket.width, bucket.height, "", component->name);
+			}
+			}
+			ImGui::PopID();
+		}
+	}
+}
+
 void BoardView::ShowInfoPane(void) {
 	ImGuiIO &io = ImGui::GetIO();
 	ImVec2 ds   = io.DisplaySize;
@@ -228,7 +344,37 @@ void BoardView::ShowInfoPane(void) {
 		m_dragging_token = 0;
 	}
 
-	if (m_board) {
+	auto part = m_componentInfo.component.lock();
+	const bool hasSelection = !m_partHighlighted.empty();
+	if (hasSelection) {
+		if (!contains(part, m_partHighlighted)) part = m_partHighlighted.back();
+		if (m_partHighlighted.size() > 1) {
+			ImGui::SetNextItemWidth(-1.f);
+			if (ImGui::BeginCombo("##inspectedComponent", part->name.c_str())) {
+				for (const auto &candidate : m_partHighlighted) {
+					ImGui::PushID(candidate->original_name.c_str());
+					if (ImGui::Selectable(candidate->name.c_str(), part == candidate)) part = candidate;
+					ImGui::PopID();
+				}
+				ImGui::EndCombo();
+			}
+		}
+		if (m_componentInfo.component.lock() != part) {
+			m_componentInfo = {};
+			m_componentInfo.component = part;
+			ImGui::SetScrollY(0.f);
+		}
+		ImGui::PushID(part->original_name.c_str());
+		ShowComponentDetails(part);
+		ShowComponentPins(part);
+		ImGui::PopID();
+	} else {
+		m_componentInfo = {};
+	}
+
+	if (!m_board) {
+		ImGui::TextUnformatted("No board currently loaded.");
+	} else if (!hasSelection || ImGui::CollapsingHeader("Board information")) {
 		ImGui::Columns(2);
 		ImGui::Text("Pins: %zu", m_board->Pins().size());
 		ImGui::Text("Parts: %zu", m_board->Components().size());
@@ -244,324 +390,148 @@ void BoardView::ShowInfoPane(void) {
 			obvconfig.WriteBool("infoPanelSelectPartsOnNet", config.infoPanelSelectPartsOnNet);
 		}
 		ImGui::Separator();
-		ImGui::Text("Components by size");
-		std::vector<ComponentSizeBucket> buckets;
-		for (const auto &component : m_board->Components()) {
-			if (!component) continue;
-			auto size = InfoPaneComponentSize(component, ComponentDisplayOutline(*component));
-			if (size.first <= 0.f || size.second <= 0.f) {
-				auto bucket = std::find_if(buckets.begin(), buckets.end(), [](const ComponentSizeBucket &entry) {
-					return entry.label == "Unmeasured";
-				});
-				if (bucket == buckets.end()) {
-					buckets.push_back({"Unmeasured", 0.f, 0.f, false, {}});
-					bucket = buckets.end() - 1;
-				}
-				bucket->components.push_back(component);
-				continue;
-			}
-
-			const QuickResizeButton *nearest = nullptr;
-			float nearestDifference = std::numeric_limits<float>::max();
-			for (const auto &preset : config.quickResizeButtons) {
-				if (!component->outline_done) continue;
-				if (!IsMetricPackagePreset(preset.label) || preset.width <= 0.f || preset.height <= 0.f ||
-				    (preset.pinCount && component->pins.size() != static_cast<size_t>(preset.pinCount))) continue;
-				float difference = std::min(
-				    ComponentSizeDifference(size.first, preset.width) + ComponentSizeDifference(size.second, preset.height),
-				    ComponentSizeDifference(size.first, preset.height) + ComponentSizeDifference(size.second, preset.width));
-				if (difference < nearestDifference) { nearestDifference = difference; nearest = &preset; }
-			}
-			if (nearest && ComponentSizeMatches(size.first, size.second, nearest->width, nearest->height, 0.06f)) {
-				auto bucket = std::find_if(buckets.begin(), buckets.end(), [&](const ComponentSizeBucket &entry) {
-					return entry.standard && entry.label == nearest->label;
-				});
-				if (bucket == buckets.end()) {
-					buckets.push_back({nearest->label, nearest->width, nearest->height, true, {}});
-					bucket = buckets.end() - 1;
-				}
-				bucket->components.push_back(component);
-				continue;
-			}
-
-			// Keep nonstandard geometries grouped when they differ only by small parser rounding.
-			auto bucket = std::find_if(buckets.begin(), buckets.end(), [&](const ComponentSizeBucket &entry) {
-				return !entry.standard && ComponentSizeMatches(size.first, size.second, entry.width, entry.height, 0.01f);
-			});
-			if (bucket == buckets.end()) {
-				char label[80];
-				snprintf(label, sizeof(label), "Other (%.1f x %.1f mil)", size.first, size.second);
-				buckets.push_back({label, size.first, size.second, false, {}});
-				bucket = buckets.end() - 1;
-			}
-			bucket->components.push_back(component);
-		}
-		std::sort(buckets.begin(), buckets.end(), [](const ComponentSizeBucket &a, const ComponentSizeBucket &b) {
-			if (a.standard != b.standard) return a.standard;
-			if (a.standard) return a.label < b.label;
-			if (a.components.size() != b.components.size()) return a.components.size() > b.components.size();
-			if (a.width != b.width) return a.width > b.width;
-			return a.label < b.label;
-		});
-		float componentListHeight = std::max(DPIF(100.f), ImGui::GetContentRegionAvail().y * 0.45f);
-		bool componentsChildVisible = ImGui::BeginChild("##componentsbysize", ImVec2(0.f, componentListHeight), false);
-		if (componentsChildVisible) {
-			for (const auto &bucket : buckets) {
-				if (!bucket.standard) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.55f, 0.55f, 1.f));
-				char header[128];
-				snprintf(header, sizeof(header), "%s (%zu)", bucket.label.c_str(), bucket.components.size());
-				bool open = ImGui::CollapsingHeader(header);
-				if (!bucket.standard) ImGui::PopStyleColor();
-				if (!open) continue;
-				if (!bucket.standard && bucket.label != "Unmeasured") {
-					bool canResizeAll = !bucket.components.empty();
-					for (const auto &component : bucket.components)
-						canResizeAll = canResizeAll && component->outline_done;
-					if (canResizeAll) {
-						ImGui::PushID(bucket.label.c_str());
-						if (ImGui::BeginCombo("Resize all", "Quick size")) {
-							for (const auto &preset : config.quickResizeButtons) {
-								if (preset.width <= 0.f || preset.height <= 0.f) continue;
-								bool compatible = true;
-								for (const auto &component : bucket.components)
-									if (preset.pinCount && component->pins.size() != static_cast<size_t>(preset.pinCount)) compatible = false;
-								if (!compatible) continue;
-								if (ImGui::Selectable(preset.label.c_str())) {
-									const std::string package = preset.pinCount == 3 ? "SOT-23-3" : "";
-									DoResizeComponents(bucket.components, preset.width, preset.height, package, bucket.label);
-								}
-							}
-							ImGui::EndCombo();
-						}
-						ImGui::PopID();
-					}
-				}
-				for (const auto &component : bucket.components) {
-					ImGui::PushID(component->original_name.c_str());
-					if (ImGui::SmallButton(component->name.c_str())) {
-						if (!BoardElementIsVisible(component)) FlipBoard();
-						if (component->centerpoint.x || component->centerpoint.y)
-							SetTarget(component->centerpoint.x, component->centerpoint.y);
-						else if (!component->pins.empty())
-							SetTarget(component->pins[0]->position.x, component->pins[0]->position.y);
-						m_needsRedraw = true;
-					}
-					auto currentSize = InfoPaneComponentSize(component, ComponentDisplayOutline(*component));
-					if (bucket.standard &&
-					    !ComponentSizeMatches(currentSize.first, currentSize.second, bucket.width, bucket.height, 0.003f)) {
-						ImGui::SameLine();
-						std::string resizeLabel = "Set " + bucket.label;
-						if (ImGui::SmallButton(resizeLabel.c_str())) {
-							DoResizeComponents({component}, bucket.width, bucket.height, "", component->name);
-					}
-					}
-					ImGui::PopID();
-				}
-			}
-		}
-		ImGui::EndChild();
-	} else {
-		ImGui::Text("No board currently loaded.");
-	}
-
-	if (m_partHighlighted.size()) {
-		ImGui::Separator();
-		ImGui::TextUnformatted((std::to_string(m_partHighlighted.size()) + " parts selected").c_str());
-
-		for (auto part : m_partHighlighted) {
-
-			ImGui::Text(" ");
-			{
-				const std::string buttonId = "Attach datasheet PDF##" + part->original_name;
-				if (ImGui::Button(buttonId.c_str())) {
-					const filesystem::path path = show_file_picker();
-					if (!path.empty()) {
-						if (m_boardState.SetComponentDatasheet(part->original_name, path.string())) {
-							if (!ExtractDatasheetPins(path.string(), part, m_boardState))
-								SDL_Log("Could not extract pin descriptions from %s; install pdftotext and use a text based datasheet.", path.string().c_str());
-						}
-					}
-				}
-				auto datasheet = m_boardState.componentDatasheets.find(part->original_name);
-				if (datasheet != m_boardState.componentDatasheets.end()) {
-					ImGui::SameLine();
-					ImGui::TextWrapped("%s", datasheet->second.c_str());
-				}
-			}
-
-			if (ImGui::SmallButton(part->name.c_str())) {
-				if (!BoardElementIsVisible(part)) FlipBoard();
-				if (part->centerpoint.x && part->centerpoint.y) {
-					ImVec2 psz;
-
-					/*
-					 * Check to see if we need to zoom BACK a bit to fit the part in to view
-					 */
-					const auto outline = ComponentDisplayOutline(*part);
-					psz = ImVec2(abs(outline[2].x - outline[0].x) * m_scale / m_board_surface.x,
-					             abs(outline[2].y - outline[0].y) * m_scale / m_board_surface.y);
-					if ((psz.x > 1) || (psz.y > 1)) {
-						if (psz.x > psz.y) {
-							m_scale /= (config.partZoomScaleOutFactor * psz.x);
-						} else {
-							m_scale /= (config.partZoomScaleOutFactor * psz.y);
-						}
-					}
-
-					SetTarget(part->centerpoint.x, part->centerpoint.y);
-				} else {
-					SetTarget(part->pins[0]->position.x, part->pins[0]->position.y);
-				}
-				m_needsRedraw = 1;
-			}
-			ImGui::SameLine();
-			{
-				char bn[128];
-				snprintf(bn, sizeof(bn), "Z##%s", part->name.c_str());
-				if (ImGui::SmallButton(bn)) {
-					if (!BoardElementIsVisible(part)) FlipBoard();
-					if (part->centerpoint.x && part->centerpoint.y) {
-						ImVec2 psz;
-
-						/*
-						 * Check to see if we need to zoom BACK a bit to fit the part in to view
-						 */
-						const auto outline = ComponentDisplayOutline(*part);
-						psz = ImVec2(abs(outline[2].x - outline[0].x) * m_scale / m_board_surface.x,
-						             abs(outline[2].y - outline[0].y) * m_scale / m_board_surface.y);
-						if (psz.x > psz.y) {
-							m_scale /= (config.partZoomScaleOutFactor * psz.x);
-						} else {
-							m_scale /= (config.partZoomScaleOutFactor * psz.y);
-						}
-
-						SetTarget(part->centerpoint.x, part->centerpoint.y);
-					} else {
-						SetTarget(part->pins[0]->position.x, part->pins[0]->position.y);
-					}
-					m_needsRedraw = 1;
-				}
-			}
-
-			ImGui::SameLine();
-			ImGui::Text("%zu Pin(s)", part->pins.size());
-			ImGui::SameLine();
-			{
-				char name_and_id[128];
-				snprintf(name_and_id, sizeof(name_and_id), "Copy##%s", part->name.c_str());
-				if (ImGui::SmallButton(name_and_id)) {
-					// std::string speed is no concern here, since button action is not in UI rendering loop
-					std::string to_copy = "Number,Name";
-					for (const auto &pin : part->pins) {
-						to_copy += "\n" + pin->name + "," + (pin->net ? pin->net->name : std::string(""));
-					}
-					ImGui::SetClipboardText(to_copy.c_str());
-				}
-			}
-
-			{
-				static bool wholeWordsOnly = true;
-				static bool caseSensitive = false;
-				std::string pdfButtonName = "PDF Search##" + part->name;
-				if (ImGui::SmallButton(pdfButtonName.c_str())) {
-					pdfBridge.DocumentSearch(part->name, wholeWordsOnly, caseSensitive);
-				}
-				ImGui::SameLine();
-				ImGui::Checkbox("Whole words only", &wholeWordsOnly);
-				ImGui::SameLine();
-				ImGui::Checkbox("Case sensitive", &caseSensitive);
-			}
-
-			if (!part->ic_name.empty()) ImGui::TextWrapped("IC name: %s", part->ic_name.c_str());
-			if (!part->top_mark.empty()) ImGui::TextWrapped("Top mark: %s", part->top_mark.c_str());
-			if (part->mfgcode.size()) ImGui::TextWrapped("%s", part->mfgcode.c_str());
-
-			const auto &value = m_boardState.GetComponentMeasurement(part->original_name);
-			if (!value.empty()) ImGui::Text("Value: %s", FormatMeasurement(value).c_str());
-			if (part->component_type == kComponentTypeTransistor) {
-				auto it = m_boardState.transistorDetails.find(part->original_name);
-				if (it != m_boardState.transistorDetails.end()) {
-					const auto &details = it->second;
-					const bool preBiased = details.IsPreBiasedBJT();
-					ImGui::TextWrapped("Transistor: %s", details.SubtypeLabel());
-					if (preBiased && !details.r1.empty()) ImGui::TextWrapped("R1: %s", details.r1.c_str());
-					if (preBiased && !details.r2.empty()) ImGui::TextWrapped("R2: %s", details.r2.c_str());
-				}
-			}
-
-			/*
-			 * Generate the pin# and net table
-			 */
-			ImGui::PushItemWidth(-1);
-			std::string str = std::string("##") + part->name;
-			ImVec2 listSize;
-			int pc = part->pins.size();
-			if (pc > 20) pc = 20;
-			listSize = ImVec2(m_info_surface.x - DPIF(50), pc * ImGui::GetFontSize() * 1.45);
-			if (ImGui::BeginListBox(str.c_str(), listSize)) { //, ImVec2(m_board_surface.x/3 -5, m_board_surface.y/2));
-				for (auto pin : part->pins) {
-					char ss[1024];
-					const char *groundType = pin->net && pin->net->is_ground
-					                             ? (pin->net->is_analog_ground ? "[AGND] " : "[GND] ")
-					                             : "";
-					snprintf(ss, sizeof(ss), "%4s  %s%s", pin->name.c_str(), groundType, pin->net ? pin->net->name.c_str() : "");
-					if (ImGui::Selectable(ss, (pin == m_pinSelected))) {
-						ClearAllHighlights();
-
-						if ((pin->type == Pin::kPinTypeNotConnected) || (pin->type == Pin::kPinTypeUnkown) || (!pin->net || pin->net->is_ground)) {
-							m_partHighlighted.push_back(pin->component);
-							// do nothing for now
-							//
-						} else {
-							m_pinSelected = pin;
-							for (auto p : m_partHighlighted) {
-								pin->component->visualmode = pin->component->CVMNormal;
-							};
-							m_partHighlighted.push_back(pin->component);
-							CenterZoomNet(pin->net->name);
-						}
-						m_needsRedraw = true;
-					}
-					ImGui::PushStyleColor(ImGuiCol_Border, 0xffeeeeee);
-					ImGui::Separator();
-					ImGui::PopStyleColor();
-				}
-				ImGui::EndListBox();
-			}
-			ImGui::PopItemWidth();
-
-			// Show voltage info for the selected pin's net
-			if (m_pinSelected && m_pinSelected->component == part && m_pinSelected->net) {
-				auto vit = m_boardState.netVoltages.find(m_pinSelected->net->original_name);
-				if (vit != m_boardState.netVoltages.end()) {
-					const auto &ve = vit->second;
-					if (ve.has_expected || ve.has_actual) {
-						ImGui::Spacing();
-						ImGui::Text("Net: %s", m_pinSelected->net->name.c_str());
-						if (ve.has_expected) ImGui::Text("  Expected: %gV", ve.expected);
-						if (ve.has_actual)   ImGui::Text("  Actual:   %gV", ve.actual);
-						if (ve.has_expected && ve.has_actual) {
-							bool mismatch;
-							if (std::abs(ve.expected) > 0.001f)
-								mismatch = std::abs(ve.actual - ve.expected) / std::abs(ve.expected) > config.voltageTolerance;
-							else
-								mismatch = std::abs(ve.actual - ve.expected) > 0.05f;
-							if (mismatch)
-								ImGui::TextDisabled("  MISMATCH (tol %.0f%%)", config.voltageTolerance * 100.0f);
-							else
-								ImGui::TextDisabled("  OK");
-						}
-					}
-				}
-			}
-
-		} // for each part in the list
-		ImGui::Text(" ");
-		ImGui::Separator();
-		ImGui::Separator();
-		ImGui::Separator();
+		ImGui::TextUnformatted("Components by size");
+		ShowComponentsBySize();
 	}
 
 	ImGui::End();
 	ImGui::PopStyleVar();
+}
+
+void BoardView::ShowComponentDetails(const std::shared_ptr<Component> &part) {
+	const auto type = part->component_type;
+	const auto &original = part->original_name;
+	const bool focus = ImGui::SmallButton(part->name.c_str());
+	ImGui::SameLine();
+	const bool zoom = ImGui::SmallButton("Zoom");
+	if (focus || zoom) {
+		if (!BoardElementIsVisible(part)) FlipBoard(1);
+		const auto outline = ComponentDisplayOutline(*part);
+		const float ratio = std::max(std::abs(outline[2].x - outline[0].x) * m_scale / m_board_surface.x,
+		                             std::abs(outline[2].y - outline[0].y) * m_scale / m_board_surface.y);
+		if (ratio > 1.f || (zoom && ratio > 0.f)) m_scale /= config.partZoomScaleOutFactor * ratio;
+		if (part->centerpoint.x || part->centerpoint.y || part->pins.empty())
+			SetTarget(part->centerpoint.x, part->centerpoint.y);
+		else
+			SetTarget(part->pins.front()->position.x, part->pins.front()->position.y);
+		m_needsRedraw = true;
+	}
+	ImGui::TextWrapped("%s · %s", GetTypeEntry(type).displayName, part->mount_type_str().c_str());
+	auto package = m_boardState.componentPackages.find(original);
+	if (package != m_boardState.componentPackages.end()) ImGui::TextWrapped("Package %s", package->second.c_str());
+	if (part->is_dummy() || type == kComponentTypeTestPad) return;
+
+	auto field = [&](ComponentTextEditor &editor, const char *label, const char *hint, const std::string &saved,
+	                 const std::string &scope, const std::function<bool(const std::string &)> &save) {
+		editor.Sync({original, scope}, saved);
+		if (TextFieldWithApply(label, hint, editor.draft, saved, true, editor.error)) {
+			if (save(editor.draft)) editor = {};
+			else editor.error = "Could not save this field.";
+		}
+		if (editor.error) ImGui::TextWrapped("%s", editor.error);
+	};
+
+	const auto &revision = m_boardState.activeRevision;
+	const auto &boardValue = m_boardState.GetAssignedComponentMeasurement(original, "");
+	const char *valueLabel = "Value";
+	std::string valueHint;
+	switch (type) {
+		case kComponentTypeResistor: valueLabel = "Resistance"; valueHint = "e.g. 10 kΩ"; break;
+		case kComponentTypeCapacitor: valueLabel = "Capacitance"; valueHint = "e.g. 100 nF"; break;
+		case kComponentTypeInductor:
+		case kComponentTypeRFInductor: valueLabel = "Inductance"; valueHint = "e.g. 2.2 µH"; break;
+		case kComponentTypeFerriteBead: valueLabel = "Impedance"; valueHint = "e.g. 600 Ω at 100 MHz"; break;
+		case kComponentTypeFuse: valueLabel = "Current rating"; valueHint = "e.g. 2 A"; break;
+		case kComponentTypeCrystal: valueLabel = "Frequency"; valueHint = "e.g. 32 MHz"; break;
+		default: break;
+	}
+	if (!revision.empty()) {
+		ImGui::TextDisabled("Value for %s", revision.c_str());
+		if (!boardValue.empty()) valueHint = "Board default: " + boardValue;
+	}
+	field(m_componentInfo.value, valueLabel, valueHint.c_str(), m_boardState.GetAssignedComponentMeasurement(original, revision), revision,
+	    [&](const std::string &value) { return ChangeComponentValue(*part, revision, NormalizeMeasurement(value, type)); });
+	field(m_componentInfo.manufacturer, "Manufacturer", "", part->manufacturer, "",
+	    [&](const std::string &value) { return ChangeComponentSource(part, {value, part->part_number}); });
+	field(m_componentInfo.partNumber, "Part number", part->mfgcode.c_str(), part->part_number, "",
+	    [&](const std::string &value) { return ChangeComponentSource(part, {part->manufacturer, value}); });
+	if (type == kComponentTypeIC || !part->ic_name.empty()) {
+		field(m_componentInfo.name, "Name", "", part->ic_name, "",
+		    [&](const std::string &value) { return ChangeComponentICDetails(original, {value, part->top_mark}); });
+	}
+	if (type == kComponentTypeIC || type == kComponentTypeTransistor || IsDiodeType(type) || !part->top_mark.empty()) {
+		field(m_componentInfo.topMark, "Top mark", "", part->top_mark, "",
+		    [&](const std::string &value) { return ChangeComponentICDetails(original, {part->ic_name, value}); });
+	}
+	RenderComponentProperties(*part, m_componentInfo.properties, true);
+}
+
+void BoardView::ShowComponentPins(const std::shared_ptr<Component> &part) {
+	ImGui::SeparatorText("Pins");
+	ImGui::Text("%zu", part->pins.size());
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Copy pins")) {
+		std::string toCopy = "Number,Name";
+		for (const auto &pin : part->pins)
+			toCopy += "\n" + pin->name + "," + (pin->net ? pin->net->name : "");
+		ImGui::SetClipboardText(toCopy.c_str());
+	}
+	const float rows = static_cast<float>(std::min<size_t>(part->pins.size(), 20));
+	if (rows > 0.f && ImGui::BeginListBox("##pins", ImVec2(-FLT_MIN, rows * ImGui::GetTextLineHeightWithSpacing() + 8.f))) {
+		for (const auto &pin : part->pins) {
+			const char *groundType = pin->net && pin->net->is_ground ? (pin->net->is_analog_ground ? "[AGND] " : "[GND] ") : "";
+			const std::string label = pin->name + "  " + groundType + (pin->net ? pin->net->name : "");
+			ImGui::PushID(pin.get());
+			if (ImGui::Selectable(label.c_str(), pin == m_pinSelected)) {
+				ClearAllHighlights();
+				m_partHighlighted.push_back(pin->component);
+				if (pin->net && !pin->net->is_ground && pin->type != Pin::kPinTypeNotConnected &&
+				    pin->type != Pin::kPinTypeUnkown) {
+					m_pinSelected = pin;
+					if (config.infoPanelCenterZoomNets)
+						CenterZoomNet(pin->net->name);
+				}
+			}
+			ImGui::PopID();
+			ImGui::Separator();
+		}
+		ImGui::EndListBox();
+	}
+
+	if (m_pinSelected && m_pinSelected->component == part && m_pinSelected->net) {
+		const auto &net = *m_pinSelected->net;
+		const auto voltage = m_boardState.netVoltages.find(net.original_name);
+		if (voltage != m_boardState.netVoltages.end()) {
+			const auto &entry = voltage->second;
+			if (entry.has_expected || entry.has_actual) ImGui::TextWrapped("Net %s", net.name.c_str());
+			if (entry.has_expected) ImGui::Text("Expected: %g V", entry.expected);
+			if (entry.has_actual) ImGui::Text("Actual: %g V", entry.actual);
+			if (entry.has_expected && entry.has_actual) {
+				const float reference = std::abs(entry.expected);
+				const float difference = std::abs(entry.actual - entry.expected);
+				const bool mismatch = reference > 0.001f ? difference / reference > config.voltageTolerance : difference > 0.05f;
+				if (mismatch)
+					ImGui::TextDisabled("MISMATCH (tol %.0f%%)", config.voltageTolerance * 100.f);
+				else
+					ImGui::TextDisabled("OK");
+			}
+		}
+	}
+
+	if (ImGui::CollapsingHeader("Datasheet")) {
+		if (ImGui::Button("Attach datasheet PDF")) {
+			const filesystem::path path = show_file_picker();
+			if (!path.empty() && m_boardState.SetComponentDatasheet(part->original_name, path.string())) {
+				if (!ExtractDatasheetPins(path.string(), part, m_boardState))
+					SDL_Log("Could not extract pin descriptions from %s; install pdftotext and use a text based datasheet.", path.string().c_str());
+			}
+		}
+		auto datasheet = m_boardState.componentDatasheets.find(part->original_name);
+		if (datasheet != m_boardState.componentDatasheets.end()) ImGui::TextWrapped("%s", datasheet->second.c_str());
+		static bool wholeWordsOnly = true;
+		static bool caseSensitive = false;
+		if (ImGui::SmallButton("PDF Search")) pdfBridge.DocumentSearch(part->name, wholeWordsOnly, caseSensitive);
+		ImGui::Checkbox("Whole words only", &wholeWordsOnly);
+		ImGui::Checkbox("Case sensitive", &caseSensitive);
+	}
 }

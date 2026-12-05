@@ -2,6 +2,7 @@
 
 #include <array>
 #include <algorithm>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -24,6 +25,11 @@ private:
 	std::string filename;
 	sqlite3 *sqldb = nullptr;
 	std::unordered_map<std::string, std::unordered_map<std::string, std::string>> revisionComponentMeasurements;
+	std::unordered_map<std::string, std::string> capacitorDielectrics; // keyed by original component name
+	std::unordered_map<std::string, double> componentMaxVoltages; // volts, keyed by original component name
+
+	std::unordered_map<std::string, std::string> componentTolerances;
+	std::map<std::pair<std::string, std::string>, double> pinMaxVoltages;
 
 	bool Init();
 	bool Open(bool create);
@@ -34,6 +40,8 @@ public:
 	std::unordered_map<std::string, std::string> componentRenames;
 	struct ICDetails { std::string name; std::string topMark; };
 	std::unordered_map<std::string, ICDetails> componentICDetails;
+	struct ComponentSource { std::string manufacturer; std::string partNumber; };
+	std::unordered_map<std::string, ComponentSource> componentSources;
 
 	// original component name -> measurement value (e.g. "10k", "100nF")
 	std::unordered_map<std::string, std::string> componentMeasurements;
@@ -64,14 +72,13 @@ public:
 	// original net name -> voltage entry (expected / actual)
 	std::unordered_map<std::string, NetVoltageEntry> netVoltages;
 
-	// set of original component names marked as empty/unpopulated
-	std::unordered_set<std::string> componentEmpty;
-
 	// Named board revisions and the selected revision for this board. An empty
 	// activeRevision means the combined/all-revisions view.
 	std::vector<std::string> revisions;
 	std::string activeRevision;
-	enum RevisionComponentState { kRevisionDefault = 0, kRevisionPopulated = 1, kRevisionEmpty = 2, kRevisionAbsent = 3 };
+	enum RevisionComponentState { kRevisionDefault = 0, kRevisionPopulated = 1, kRevisionEmpty = 2, kRevisionAbsent = 3, COPPER_BYPASSED = 4 };
+	std::unordered_map<std::string, int> boardComponentStates;
+	int GetComponentState(const std::string &original, const std::string &revision) const;
 	std::unordered_map<std::string, int> revisionComponentStates;
 	static std::string RevisionComponentKey(const std::string &revision, const std::string &component);
 	bool AddRevision(const std::string &revision);
@@ -144,6 +151,7 @@ public:
 	bool SetComponentRename(const std::string &original, const std::string &alias);
 	bool SetComponentICDetails(const std::string &original, const std::string &name, const std::string &top_mark);
 	bool RemoveComponentICDetails(const std::string &original);
+	bool SetComponentSource(const std::string &original, const ComponentSource &source);
 	bool RemoveNetRename(const std::string &original);
 	bool RemoveComponentRename(const std::string &original);
 
@@ -154,6 +162,14 @@ public:
 	const std::string &GetComponentMeasurement(const std::string &original) const;
 	TransistorDetails GetTransistorDetails(const std::string &original) const;
 	bool SetTransistorDetails(const std::string &original, const TransistorDetails &details);
+	const std::string &GetCapacitorDielectric(const std::string &original) const;
+	bool SetCapacitorDielectric(const std::string &original, const std::string &dielectric);
+	double GetComponentMaxVoltage(const std::string &original) const;
+	bool SetComponentMaxVoltage(const std::string &original, double volts);
+	const std::string &GetComponentTolerance(const std::string &original) const;
+	bool SetComponentTolerance(const std::string &original, const std::string &tolerance);
+	double GetPinMaxVoltage(const std::string &component, const std::string &number) const;
+	bool SetPinMaxVoltage(const std::string &component, const std::string &number, double volts);
 
 	bool SetComponentType(const std::string &original, EComponentType type);
 	bool RemoveComponentType(const std::string &original);
@@ -163,8 +179,7 @@ public:
 	bool SetNetVoltage(const std::string &original, bool set_expected, float expected, bool set_actual, float actual);
 	bool RemoveNetVoltage(const std::string &original);
 
-	bool SetComponentEmpty(const std::string &original);
-	bool RemoveComponentEmpty(const std::string &original);
+	bool SetBoardComponentState(const std::string &original, int state);
 
 	bool SetPinEmpty(const std::string &comp_original, const std::string &pin_number);
 	bool RemovePinEmpty(const std::string &comp_original, const std::string &pin_number);
@@ -181,7 +196,7 @@ public:
 	bool SetComponentDatasheet(const std::string &comp_original, const std::string &path);
 	bool SetDatasheetPinDescription(const std::string &comp_original, const std::string &pin_original, const std::string &description);
 
-	bool SetComponentOffset(const std::string &comp_original, float dx, float dy, float angle = 0.f);
+	bool SetComponentOffset(const std::string &comp_original, const ComponentOffset &offset, float pivotX, float pivotY);
 	bool SetComponentSize(const std::string &comp_original, const ComponentSize &size);
 	bool RemoveComponentSize(const std::string &comp_original);
 	bool SetAlignedPinEdges(const std::string &component, const std::array<std::string, 2> &pins,

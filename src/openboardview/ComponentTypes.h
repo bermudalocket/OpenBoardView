@@ -37,6 +37,16 @@ inline bool IsInductorType(EComponentType type) {
 	       type == kComponentTypeFerriteBead;
 }
 
+inline bool SupportsTolerance(EComponentType type) {
+	return type == kComponentTypeResistor || type == kComponentTypeCapacitor ||
+	       IsInductorType(type) || type == kComponentTypeEMIFilter;
+}
+
+inline bool SupportsMaxVoltageRating(EComponentType type) {
+	return SupportsTolerance(type) || type == kComponentTypeFuse ||
+	       type == kComponentTypeCrystal || type == kComponentTypeTransistor;
+}
+
 inline bool IsDiodeType(EComponentType type) {
 	return type == kComponentTypeDiode || type == kComponentTypeSchottkyDiode ||
 	       type == kComponentTypeZenerDiode || type == kComponentTypeTVSDiode ||
@@ -60,3 +70,5 @@ EComponentType ClassifyByRefdes(const std::string &name);
 
 // Returns the table entry for the given type.
 const ComponentTypeEntry &GetTypeEntry(EComponentType type);
+
+const char *DiodeTypeLabel(EComponentType type);

@@ -83,8 +83,6 @@ void BoardView::Update() {
 		SearchComponent();
 		ContextMenu();
 		RenameDialog();
-		ICDetailsDialog();
-		MeasurementDialog();
 		QuickEditDialog();
 		VoltageDialog();
 		CxnExportDialog();
@@ -393,11 +391,6 @@ void BoardView::Update() {
 		if (m_showRenameDialog && m_file) {
 			ImGui::OpenPopup("Rename##rendiag");
 			m_showRenameDialog = false;
-		}
-
-		if (m_showMeasurementDialog && m_file) {
-			ImGui::OpenPopup("Set Measurement##measdiag");
-			m_showMeasurementDialog = false;
 		}
 
 		if (m_showVoltageDialog && m_file) {

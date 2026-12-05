@@ -2,20 +2,10 @@
 #include "BoardView.h"
 #include "Board.h"
 #include "BoardState.h"
-#include "annotations.h"
-#include "ComponentTypes.h"
-#include "GUI/DPI.h"
-#include "GUI/Fonts.h"
-#include "GUI/widgets.h"
-#include "imgui/imgui.h"
-#include "imgui/imgui_internal.h"
-#include "imgui/misc/cpp/imgui_stdlib.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
-#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -81,9 +71,22 @@ namespace {
 	};
 }
 
-void BoardView::DoResizeComponents(const std::vector<std::shared_ptr<Component>> &components, float width, float height,
+bool BoardView::DoResizeComponents(const std::vector<std::shared_ptr<Component>> &components, float width, float height,
                                    const std::string &package, const std::string &label) {
-	if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.f || height <= 0.f) return;
+	if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.f || height <= 0.f) return false;
+
+	auto save = [this, package](const ComponentResize &change, bool resized) {
+		const std::string &original = change.component->original_name;
+		auto saveSize = [&](bool useNewSize) {
+			if (useNewSize) return m_boardState.SetComponentSize(original, change.newSize);
+			if (change.hadSize) return m_boardState.SetComponentSize(original, change.oldSize);
+			return m_boardState.RemoveComponentSize(original);
+		};
+		if (!saveSize(resized)) return false;
+		if (m_boardState.SetComponentPackage(original, resized ? package : change.oldPackage)) return true;
+		saveSize(!resized);
+		return false;
+	};
 
 	std::vector<ComponentResize> changes;
 	for (const auto &part : components) {
@@ -110,36 +113,34 @@ void BoardView::DoResizeComponents(const std::vector<std::shared_ptr<Component>>
 			continue;
 		}
 
-		if (!m_boardState.SetComponentSize(original, change.newSize)) {
+		if (!save(change, true)) {
 			RestoreGeometry(part, change.before);
 			continue;
 		}
-		m_boardState.SetComponentPackage(original, package);
 		change.after = CaptureGeometry(part);
 		changes.push_back(std::move(change));
 	}
-	if (changes.empty()) return;
+	if (changes.empty()) return false;
 
-	PushUndo("Resize " + label,
-	    [this, changes]() {
-		    for (const auto &change : changes) {
-			    const std::string &original = change.component->original_name;
-			    const bool saved = change.hadSize ? m_boardState.SetComponentSize(original, change.oldSize)
-			                                      : m_boardState.RemoveComponentSize(original);
-			    if (!saved) continue;
-			    m_boardState.SetComponentPackage(original, change.oldPackage);
-			    RestoreGeometry(change.component, change.before);
-		    }
-	    },
-	    [this, changes, package]() {
-		    for (const auto &change : changes) {
-			    const std::string &original = change.component->original_name;
-			    if (!m_boardState.SetComponentSize(original, change.newSize)) continue;
-			    m_boardState.SetComponentPackage(original, package);
-			    RestoreGeometry(change.component, change.after);
-		    }
-	    });
+	auto apply = [save, changes](bool resized) {
+		auto change = changes.begin();
+		for (; change != changes.end(); ++change) {
+			if (!save(*change, resized)) break;
+		}
+		if (change != changes.end()) {
+			while (change != changes.begin()) {
+				--change;
+				save(*change, !resized);
+			}
+			return false;
+		}
+		for (const auto &entry : changes)
+			RestoreGeometry(entry.component, resized ? entry.after : entry.before);
+		return true;
+	};
+	PushCheckedUndo("Resize " + label, [apply]() { return apply(false); }, [apply]() { return apply(true); });
 	m_needsRedraw = true;
+	return true;
 }
 
 bool BoardView::DoRepairComponentOutline(const std::shared_ptr<Component> &part, float width, float height) {
@@ -169,173 +170,6 @@ bool BoardView::DoRepairComponentOutline(const std::shared_ptr<Component> &part,
 	return true;
 }
 
-void BoardView::RenderComponentTransformContextMenu(ContextMenuState &context) {
-	char (&contextbufnew)[10240] = context.newAnnotationBuffer;
-	Component *&s_ctxComp = context.component;
-	// Move + Reset pos
-	{
-		if (ImGui::Button("Move")) {
-			for (auto &comp : m_board->Components()) {
-				if (comp.get() == s_ctxComp) { m_componentMoving = comp; break; }
-			}
-			m_componentMoveActive   = true;
-			m_componentMoveAccum    = {0.f, 0.f};
-			m_componentMoveRotation = 0.f;
-			m_componentMoveAxis     = 0;
-			contextbufnew[0] = 0;
-			m_annotationnew_retain = false; m_annotationedit_retain = false;
-			ImGui::CloseCurrentPopup();
-		}
-		auto it = m_boardState.componentOffsets.find(s_ctxComp->original_name);
-		if (it != m_boardState.componentOffsets.end() && (it->second.dx != 0.f || it->second.dy != 0.f)) {
-			ImGui::SameLine();
-			if (ImGui::SmallButton("Reset pos##mvr")) {
-				std::shared_ptr<Component> comp;
-				for (auto &c : m_board->Components()) if (c.get() == s_ctxComp) { comp = c; break; }
-				if (comp) {
-					std::string original = comp->original_name;
-					float oldDx = it->second.dx, oldDy = it->second.dy, angle = it->second.angle;
-					MoveComponentBy(comp, -oldDx, -oldDy);
-					m_boardState.SetComponentOffset(original, 0.f, 0.f, angle);
-					PushUndo("Reset position: " + comp->name,
-					    [this, comp, original, oldDx, oldDy, angle]() {
-						    MoveComponentBy(comp, oldDx, oldDy);
-						    m_boardState.SetComponentOffset(original, oldDx, oldDy, angle);
-						    m_needsRedraw = true;
-					    },
-					    [this, comp, original, oldDx, oldDy, angle]() {
-						    MoveComponentBy(comp, -oldDx, -oldDy);
-						    m_boardState.SetComponentOffset(original, 0.f, 0.f, angle);
-						    m_needsRedraw = true;
-					    });
-				}
-				m_needsRedraw = true; contextbufnew[0] = 0;
-				m_annotationnew_retain = false; m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-			}
-		}
-	}
-
-	// Rotate
-	{
-		ImGui::Text("Rotate:");
-		auto rotateWithUndo = [this, &s_ctxComp](float angle_deg) {
-			std::shared_ptr<Component> comp;
-			for (auto &c : m_board->Components()) if (c.get() == s_ctxComp) { comp = c; break; }
-			if (!comp) return;
-			std::string name = comp->name;
-			DoRotateComponent(comp, angle_deg);
-			PushUndo("Rotate " + name + " " + std::to_string((int)angle_deg) + "\xc2\xb0",
-			    [this, comp, angle_deg]() { DoRotateComponent(comp, -angle_deg); },
-			    [this, comp, angle_deg]() { DoRotateComponent(comp, angle_deg); });
-		};
-		ImGui::SameLine();
-		if (ImGui::SmallButton("↺ CCW##rotccw")) {
-			rotateWithUndo(-90.f);
-			contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::SameLine();
-		if (ImGui::SmallButton("↻ CW##rotcw")) {
-			rotateWithUndo(90.f);
-			contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::SameLine();
-		if (ImGui::SmallButton("180°##rot180")) {
-			rotateWithUndo(180.f);
-			contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::SameLine();
-		if (ImGui::SmallButton("Snap 90°##rotsnap")) {
-			std::shared_ptr<Component> comp;
-			for (auto &c : m_board->Components()) if (c.get() == s_ctxComp) { comp = c; break; }
-			if (comp) {
-				// Snap the component's visible long axis. The saved edit angle is only
-				// an offset from the board file, whose original orientation may itself
-				// be non-orthogonal.
-				float currentAngle = 0.f;
-				float longestEdge = 0.f;
-				if (comp->outline.size() >= 2) {
-					for (size_t i = 0; i < comp->outline.size(); ++i) {
-						const ImVec2 &a = comp->outline[i];
-						const ImVec2 &b = comp->outline[(i + 1) % comp->outline.size()];
-						float dx = b.x - a.x, dy = b.y - a.y;
-						float length = dx * dx + dy * dy;
-						if (length > longestEdge) {
-							longestEdge = length;
-							currentAngle = std::atan2(dy, dx) * 180.f / (float)M_PI;
-						}
-					}
-				} else {
-					auto it = m_boardState.componentOffsets.find(comp->original_name);
-					currentAngle = (it != m_boardState.componentOffsets.end()) ? it->second.angle : 0.f;
-				}
-				float targetAngle = std::round(currentAngle / 90.f) * 90.f;
-				float adjustment = targetAngle - currentAngle;
-				if (std::fabs(adjustment) > 0.001f) {
-					std::string name = comp->name;
-					DoRotateComponent(comp, adjustment);
-					PushUndo("Snap rotation: " + name,
-					    [this, comp, adjustment]() { DoRotateComponent(comp, -adjustment); },
-					    [this, comp, adjustment]() { DoRotateComponent(comp, adjustment); });
-				}
-			}
-		contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
-		ImGui::CloseCurrentPopup();
-		}
-		{
-			auto it = m_boardState.componentOffsets.find(s_ctxComp->original_name);
-			if (it != m_boardState.componentOffsets.end() && it->second.angle != 0.f) {
-				ImGui::SameLine();
-				if (ImGui::SmallButton("Reset rot##rotrst")) {
-					std::shared_ptr<Component> comp;
-					for (auto &c : m_board->Components()) if (c.get() == s_ctxComp) { comp = c; break; }
-					if (comp) {
-						std::string original = comp->original_name;
-						float oldAngle = it->second.angle, dx = it->second.dx, dy = it->second.dy;
-						RotateComponentBy(comp, -oldAngle);
-						m_boardState.SetComponentOffset(original, dx, dy, 0.f);
-						PushUndo("Reset rotation: " + comp->name,
-						    [this, comp, original, oldAngle, dx, dy]() {
-							    RotateComponentBy(comp, oldAngle);
-							    m_boardState.SetComponentOffset(original, dx, dy, oldAngle);
-							    m_needsRedraw = true;
-						    },
-						    [this, comp, original, oldAngle, dx, dy]() {
-							    RotateComponentBy(comp, -oldAngle);
-							    m_boardState.SetComponentOffset(original, dx, dy, 0.f);
-							    m_needsRedraw = true;
-						    });
-					}
-					m_needsRedraw = true; contextbufnew[0] = 0;
-					m_annotationnew_retain = false; m_annotationedit_retain = false;
-					ImGui::CloseCurrentPopup();
-				}
-			}
-		}
-	}
-
-	// Resize
-	{
-		ImGui::Text("Resize:");
-		ImGui::SameLine();
-		for (size_t i = 0; i < config.quickResizeButtons.size(); ++i) {
-			const QuickResizeButton &q = config.quickResizeButtons[i];
-			if (q.pinCount && s_ctxComp->pins.size() != static_cast<size_t>(q.pinCount)) continue;
-			if (i && i % 8 != 0) ImGui::SameLine();
-			std::string buttonLabel = q.label + "##quickresize" + std::to_string(i);
-			if (ImGui::SmallButton(buttonLabel.c_str())) {
-				std::shared_ptr<Component> comp;
-				for (auto &c : m_board->Components()) if (c.get() == s_ctxComp) { comp = c; break; }
-				if (comp) DoResizeComponents({comp}, q.width, q.height, q.pinCount == 3 ? "SOT-23-3" : "", comp->name);
-				m_needsRedraw = true; contextbufnew[0] = 0;
-				m_annotationnew_retain = false; m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-			}
-		}
-	}
-
-
+bool BoardView::ResizeComponentWithUndo(const std::shared_ptr<Component> &part, const QuickResizeButton &preset) {
+	return DoResizeComponents({part}, preset.width, preset.height, preset.pinCount == 3 ? "SOT-23-3" : "", part->name);
 }

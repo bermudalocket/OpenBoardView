@@ -41,3 +41,4 @@ std::vector<std::string> split_string(const std::string &str, char delimeter);
 // Formats a raw measurement string with proper SI symbols.
 // e.g. "8.3k" -> "8.3kΩ", "100uF" -> "100μF", "10uH" -> "10μH"
 std::string FormatMeasurement(const std::string &raw);
+std::string FormatVoltage(double volts);

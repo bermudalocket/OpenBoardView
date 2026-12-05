@@ -30,20 +30,6 @@ static void AddCenteredRotatedText(ImDrawList *draw, ImFont *font, float fontSiz
 	}
 }
 
-static const char *DiodeTypeLabel(EComponentType type) {
-	switch (type) {
-		case kComponentTypeSchottkyDiode: return "Schottky";
-		case kComponentTypeZenerDiode: return "Zener";
-		case kComponentTypeTVSDiode: return "TVS";
-		case kComponentTypePhotodiode: return "Photodiode";
-		case kComponentTypeVaractorDiode: return "Varactor";
-		case kComponentTypePINDiode: return "PIN";
-		case kComponentTypeLED: return "LED";
-		case kComponentTypeDiode: return "Silicon";
-		default: return nullptr;
-	}
-}
-
 static void SetDatasheetTooltipWidth(const std::string *description) {
 	if (!description || description->empty()) return;
 	const float maxWidth = std::max(DPIF(120.f), std::min(DPIF(700.f), ImGui::GetIO().DisplaySize.x - DPIF(32.f)));
@@ -1171,17 +1157,64 @@ bool BoardView::ComponentOutlineContains(const Component &part, const ImVec2 &po
 	return inside;
 }
 
+static void DrawPackageHatch(ImDrawList *draw, const std::array<ImVec2, 4> &outline, bool round, ImU32 color) {
+	const auto &a = outline[0], &b = outline[1], &c = outline[2], &d = outline[3];
+	const ImVec2 center((a.x + c.x) * 0.5f, (a.y + c.y) * 0.5f);
+	const ImVec2 u((b.x - a.x) * 0.5f, (b.y - a.y) * 0.5f);
+	const ImVec2 v((d.x - a.x) * 0.5f, (d.y - a.y) * 0.5f);
+	// Intersect diagonal lines x + y = constant with the package in local coordinates.
+	const float du = u.x + u.y, dv = v.x + v.y;
+	const float radius = std::hypot(du, dv);
+	const float extent = round ? radius : std::abs(du) + std::abs(dv);
+	if (!(radius > 0.f) || !std::isfinite(extent)) return;
+
+	const double centerSum = double(center.x) + center.y;
+	const ImVec2 clipMin = draw->GetClipRectMin(), clipMax = draw->GetClipRectMax();
+	const double first = std::max(-double(extent), double(clipMin.x) + clipMin.y - centerSum);
+	const double last = std::min(double(extent), double(clipMax.x) + clipMax.y - centerSum);
+	const float spacing = std::max(4.f, DPIF(7.f));
+	const ImVec2 normal(du / radius, dv / radius);
+	const ImVec2 tangent(-normal.y, normal.x);
+	for (double offset = std::ceil(first / spacing) * spacing; offset <= last; offset += spacing) {
+		const float along = offset / radius;
+		const ImVec2 origin(along * normal.x, along * normal.y);
+		float lo, hi;
+		if (round) {
+			hi = std::sqrt(std::max(0.f, 1.f - along * along));
+			lo = -hi;
+		} else {
+			lo = -FLT_MAX;
+			hi = FLT_MAX;
+			auto clipAxis = [&](float position, float direction) {
+				if (direction == 0.f) return std::abs(position) <= 1.f;
+				const float t1 = (-1.f - position) / direction, t2 = (1.f - position) / direction;
+				lo = std::max(lo, std::min(t1, t2));
+				hi = std::min(hi, std::max(t1, t2));
+				return lo < hi;
+			};
+			if (!clipAxis(origin.x, tangent.x) || !clipAxis(origin.y, tangent.y)) continue;
+		}
+		auto toScreen = [&](float t) {
+			const float x = origin.x + t * tangent.x, y = origin.y + t * tangent.y;
+			return ImVec2(center.x + x * u.x + y * v.x, center.y + x * u.y + y * v.y);
+		};
+		if (lo < hi) draw->AddLine(toScreen(lo), toScreen(hi), color);
+	}
+}
+
 static void DrawPackageOutline(ImDrawList *draw, const std::array<ImVec2, 4> &outline, bool round,
-                               ImU32 fill, ImU32 stroke, float thickness) {
+                               ImU32 fill, ImU32 stroke, float thickness, ImU32 hatch = 0) {
 	const auto &a = outline[0], &b = outline[1], &c = outline[2], &d = outline[3];
 	if (round) {
 		const ImVec2 center((a.x + c.x) * 0.5f, (a.y + c.y) * 0.5f);
 		const ImVec2 radii(std::hypot(b.x - a.x, b.y - a.y) * 0.5f, std::hypot(d.x - a.x, d.y - a.y) * 0.5f);
 		const float angle = atan2f(b.y - a.y, b.x - a.x);
 		if (fill) draw->AddEllipseFilled(center, radii, fill, angle);
+		if (hatch) DrawPackageHatch(draw, outline, round, hatch);
 		draw->AddEllipse(center, radii, stroke, angle, 0, thickness);
 	} else {
 		if (fill) draw->AddQuadFilled(a, b, c, d, fill);
+		if (hatch) DrawPackageHatch(draw, outline, round, hatch);
 		draw->AddQuad(a, b, c, d, stroke, thickness);
 	}
 }
@@ -1224,7 +1257,8 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 			for (auto &point : outline) point = CoordToScreen(point.x, point.y);
 			const auto &a = outline[0], &b = outline[1], &c = outline[2], &d = outline[3];
 
-			bool part_is_empty = ComponentIsEmpty(part->original_name);
+			const int status = m_boardState.GetComponentState(part->original_name, m_boardState.activeRevision);
+			const bool part_is_empty = status == BoardState::kRevisionEmpty;
 			bool masked        = config.pinSelectMasks && (m_pinSelected || m_pinHighlighted.size());
 			auto masked_color  = [&](uint32_t c) -> uint32_t {
 				return masked ? (c & m_colors.selectedMaskParts) | m_colors.orMaskParts : c;
@@ -1252,9 +1286,17 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 				part_outline_thickness = m_colors.partOutlineThickness;
 			}
 
+			const bool copperBypassed = status == BoardState::COPPER_BYPASSED;
+			if (copperBypassed) {
+				part_outline_color = masked_color(IM_COL32(197, 120, 64, 255));
+			}
+
 			const bool round = TestPadPackageOutline(*part) == BoardState::kTestPadOutlineCircle;
 			const bool fill = config.fillParts && !config.slowCPU;
-			DrawPackageOutline(draw, outline, round, fill ? part_fill_color : 0, part_outline_color, part_outline_thickness);
+			const bool highlighted = PartIsHighlighted(part);
+			const ImU32 hatch = fill && copperBypassed ? masked_color(IM_COL32(197, 120, 64, 155)) : 0;
+			DrawPackageOutline(draw, outline, round, fill ? part_fill_color : 0,
+			                   part_outline_color, part_outline_thickness, highlighted ? 0 : hatch);
 			if (part_is_empty) {
 				// End the DNP cross at the curved edge when the outline is rounded.
 				const ImVec2 outlineCenter((a.x + c.x) * 0.5f, (a.y + c.y) * 0.5f);
@@ -1266,9 +1308,9 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 				draw->AddLine(crossEnd(a), crossEnd(c), m_colors.partEmptyColor, m_colors.partEmptyThickness);
 				draw->AddLine(crossEnd(b), crossEnd(d), m_colors.partEmptyColor, m_colors.partEmptyThickness);
 			}
-			if (PartIsHighlighted(part))
+			if (highlighted)
 				DrawPackageOutline(draw, outline, round, fill ? m_colors.partHighlightedFillColor : 0,
-				                   m_colors.partHighlightedColor, part_outline_thickness);
+				                   m_colors.partHighlightedColor, part_outline_thickness, hatch);
 
 			/*
 			 * Draw the convex hull of the part if it has one
@@ -1456,7 +1498,7 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 				 * Draw the highlighted text for selected part
 				 */
 				if (PartIsHighlighted(part)) {
-					std::string mcode = part->mfgcode;
+					std::string mcode = part->PartNumber();
 
 					ImFont *hlFont  = ImGui::GetIO().Fonts->Fonts[0];
 					float hl_fs     = ImGui::GetFontSize() * m_colors.partHighlightedTextSize;

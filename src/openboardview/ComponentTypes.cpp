@@ -55,3 +55,17 @@ const ComponentTypeEntry &GetTypeEntry(EComponentType type) {
 	}
 	return kComponentTypeTable[kComponentTypeTableCount - 1]; // Unknown
 }
+
+const char *DiodeTypeLabel(EComponentType type) {
+	switch (type) {
+		case kComponentTypeSchottkyDiode: return "Schottky";
+		case kComponentTypeZenerDiode: return "Zener";
+		case kComponentTypeTVSDiode: return "TVS";
+		case kComponentTypePhotodiode: return "Photodiode";
+		case kComponentTypeVaractorDiode: return "Varactor";
+		case kComponentTypePINDiode: return "PIN";
+		case kComponentTypeLED: return "LED";
+		case kComponentTypeDiode: return "Silicon";
+		default: return nullptr;
+	}
+}

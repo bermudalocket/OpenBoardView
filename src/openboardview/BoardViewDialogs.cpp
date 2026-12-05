@@ -19,39 +19,37 @@
 #include <string>
 #include <vector>
 
-namespace {
-	std::string NormalizeMeasurement(const std::string &value, EComponentType type) {
-		std::string normalized = value;
-		for (char &ch : normalized) if (ch == 'K') ch = 'k';
+std::string BoardView::NormalizeMeasurement(const std::string &value, EComponentType type) {
+	std::string normalized = value;
+	for (char &ch : normalized) if (ch == 'K') ch = 'k';
 
-		if (type == kComponentTypeCapacitor && normalized.size() > 1) {
-			auto canonicalizePrefix = [](char ch) -> char {
-				switch (static_cast<char>(std::tolower(static_cast<unsigned char>(ch)))) {
-					case 'p': return 'p';
-					case 'n': return 'n';
-					case 'u': return 'u';
-					case 'm': return 'm';
-					default: return '\0';
-				}
-			};
+	if (type == kComponentTypeCapacitor && normalized.size() > 1) {
+		auto canonicalizePrefix = [](char ch) -> char {
+			switch (static_cast<char>(std::tolower(static_cast<unsigned char>(ch)))) {
+				case 'p': return 'p';
+				case 'n': return 'n';
+				case 'u': return 'u';
+				case 'm': return 'm';
+				default: return '\0';
+			}
+		};
 
-			char &last = normalized.back();
-			if (std::tolower(static_cast<unsigned char>(last)) == 'f' && normalized.size() > 2) {
-				char prefix = canonicalizePrefix(normalized[normalized.size() - 2]);
-				if (prefix) {
-					normalized[normalized.size() - 2] = prefix;
-					last = 'F';
-				}
-			} else {
-				char prefix = canonicalizePrefix(last);
-				if (prefix) {
-					last = prefix;
-					normalized += 'F';
-				}
+		char &last = normalized.back();
+		if (std::tolower(static_cast<unsigned char>(last)) == 'f' && normalized.size() > 2) {
+			char prefix = canonicalizePrefix(normalized[normalized.size() - 2]);
+			if (prefix) {
+				normalized[normalized.size() - 2] = prefix;
+				last = 'F';
+			}
+		} else {
+			char prefix = canonicalizePrefix(last);
+			if (prefix) {
+				last = prefix;
+				normalized += 'F';
 			}
 		}
-		return normalized;
 	}
+	return normalized;
 }
 
 void BoardView::RenameDialog() {
@@ -60,10 +58,8 @@ void BoardView::RenameDialog() {
 			ImGui::Text("Rename Net");
 		} else if (m_renameType == "pin") {
 			ImGui::Text("Rename Pin (%s)", m_renamePinCompOriginal.c_str());
-		} else if (m_renameType == "pinfunction") {
-			ImGui::Text("Set Ball Function (%s)", m_renamePinCompOriginal.c_str());
 		} else {
-			ImGui::Text("Rename Component (REFDES)");
+			ImGui::Text("Set Ball Function (%s)", m_renamePinCompOriginal.c_str());
 		}
 		ImGui::Text("Original: %s", m_renameOriginal.c_str());
 		ImGui::SetNextItemWidth(300);
@@ -86,8 +82,7 @@ void BoardView::RenameDialog() {
 		auto doRename = [this, renameType, original, pinComp](const std::string &alias) {
 			if (renameType == "net")             DoRenameNet(original, alias);
 			else if (renameType == "pin")        DoRenamePin(pinComp, original, alias);
-			else if (renameType == "pinfunction") DoSetPinFunction(pinComp, original, alias);
-			else                                 DoRenameComponent(original, alias);
+			else                                 DoSetPinFunction(pinComp, original, alias);
 		};
 		std::string oldAlias;
 		if (renameType == "net") {
@@ -96,12 +91,9 @@ void BoardView::RenameDialog() {
 		} else if (renameType == "pin") {
 			auto it = m_boardState.pinRenames.find(pinComp + ":" + original);
 			oldAlias = (it != m_boardState.pinRenames.end()) ? it->second : "";
-		} else if (renameType == "pinfunction") {
+		} else {
 			auto it = m_boardState.pinFunctions.find(pinComp + ":" + original);
 			oldAlias = (it != m_boardState.pinFunctions.end()) ? it->second : "";
-		} else {
-			auto it = m_boardState.componentRenames.find(original);
-			oldAlias = (it != m_boardState.componentRenames.end()) ? it->second : "";
 		}
 
 		if (ImGui::Button("Apply") || commit) {
@@ -142,127 +134,6 @@ void BoardView::RenameDialog() {
 		}
 		ImGui::EndPopup();
 	}
-}
-
-void BoardView::ICDetailsDialog() {
-	if (m_showICDetailsDialog) {
-		ImGui::OpenPopup("IC Name and Top Mark");
-		m_showICDetailsDialog = false;
-	}
-	if (!ImGui::BeginPopupModal("IC Name and Top Mark", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-	ImGui::Text("Component: %s", m_icDetailsOriginal.c_str());
-	ImGui::SetNextItemWidth(320.f);
-	bool commit = ImGui::InputText("IC name##icdetails", m_icNameBuf, sizeof(m_icNameBuf), ImGuiInputTextFlags_EnterReturnsTrue);
-	ImGui::SetNextItemWidth(320.f);
-	commit = ImGui::InputText("Top mark##icdetails", m_icTopMarkBuf, sizeof(m_icTopMarkBuf), ImGuiInputTextFlags_EnterReturnsTrue) || commit;
-	ImGui::Spacing();
-	std::string original = m_icDetailsOriginal;
-	auto oldIt = m_boardState.componentICDetails.find(original);
-	std::string oldName = oldIt == m_boardState.componentICDetails.end() ? "" : oldIt->second.name;
-	std::string oldTopMark = oldIt == m_boardState.componentICDetails.end() ? "" : oldIt->second.topMark;
-	if (ImGui::Button("Apply") || commit) {
-		std::string name = m_icNameBuf;
-		std::string topMark = m_icTopMarkBuf;
-		DoSetComponentICDetails(original, name, topMark);
-		PushUndo("Set IC details: " + original,
-		    [this, original, oldName, oldTopMark]() { DoSetComponentICDetails(original, oldName, oldTopMark); },
-		    [this, original, name, topMark]() { DoSetComponentICDetails(original, name, topMark); });
-		ImGui::CloseCurrentPopup();
-	}
-	ImGui::SameLine();
-	if (ImGui::Button("Clear")) {
-		DoSetComponentICDetails(original, "", "");
-		PushUndo("Clear IC details: " + original,
-		    [this, original, oldName, oldTopMark]() { DoSetComponentICDetails(original, oldName, oldTopMark); },
-		    [this, original]() { DoSetComponentICDetails(original, "", ""); });
-		ImGui::CloseCurrentPopup();
-	}
-	ImGui::SameLine();
-	if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
-	ImGui::EndPopup();
-}
-
-void BoardView::OpenComponentValueDialog(const Component &component) {
-	m_measurementCompOriginal = component.original_name;
-	m_measurementRevision = m_boardState.activeRevision;
-	m_measurementValue = m_boardState.GetAssignedComponentMeasurement(m_measurementCompOriginal, m_measurementRevision);
-	m_measurementSaveFailed = false;
-	m_showMeasurementDialog = true;
-}
-
-bool BoardView::RenderComponentValueScope(std::string &revision) {
-	if (m_boardState.revisions.empty()) return false;
-	bool changed = false;
-	ImGui::SetNextItemWidth(DPI(190));
-	if (ImGui::BeginCombo("Value for", revision.empty() ? "Board default" : revision.c_str())) {
-		if (ImGui::Selectable("Board default##default_value", revision.empty()) && !revision.empty()) {
-			revision.clear();
-			changed = true;
-		}
-		for (const auto &name : m_boardState.revisions) {
-			ImGui::PushID(name.c_str());
-			if (ImGui::Selectable(name.c_str(), name == revision) && name != revision) {
-				revision = name;
-				changed = true;
-			}
-			ImGui::PopID();
-		}
-		ImGui::EndCombo();
-	}
-	return changed;
-}
-
-void BoardView::MeasurementDialog() {
-	if (!ImGui::BeginPopupModal("Set Measurement##measdiag", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-
-	const Component *comp = nullptr;
-	if (m_board) {
-		for (const auto &candidate : m_board->Components()) {
-			if (candidate->original_name == m_measurementCompOriginal) {
-				comp = candidate.get();
-				break;
-			}
-		}
-	}
-	if (!comp) {
-		ImGui::TextDisabled("Component is no longer available.");
-		if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
-		ImGui::EndPopup();
-		return;
-	}
-
-	ImGui::Text("Component: %s", comp->name.c_str());
-	if (RenderComponentValueScope(m_measurementRevision)) {
-		m_measurementValue = m_boardState.GetAssignedComponentMeasurement(m_measurementCompOriginal, m_measurementRevision);
-		m_measurementSaveFailed = false;
-	}
-	ImGui::TextDisabled("e.g. 10k, 100nF, 1N4148, 3.3V");
-	const std::string &boardValue = m_boardState.GetAssignedComponentMeasurement(m_measurementCompOriginal, "");
-	std::string hint;
-	if (!m_measurementRevision.empty() && !boardValue.empty()) hint = "Board default: " + boardValue;
-	ImGui::SetNextItemWidth(DPI(300));
-	if (ImGui::IsWindowAppearing()) {
-		if (m_measurementValue.empty() && hint.empty()) {
-			const char *clip = ImGui::GetClipboardText();
-			if (clip && clip[0]) m_measurementValue = clip;
-		}
-		ImGui::SetKeyboardFocusHere();
-	}
-	const bool commit = ImGui::InputTextWithHint("Value##measdiaginput", hint.c_str(), &m_measurementValue,
-	                                           ImGuiInputTextFlags_EnterReturnsTrue);
-	ImGui::Spacing();
-	const bool apply = ImGui::Button("Apply") || commit;
-	ImGui::SameLine();
-	const bool clear = ImGui::Button(m_measurementRevision.empty() ? "Clear" : "Use board default");
-	if (apply || clear) {
-		const std::string next = clear ? "" : NormalizeMeasurement(m_measurementValue, comp->component_type);
-		m_measurementSaveFailed = !ChangeComponentValue(*comp, m_measurementRevision, next);
-		if (!m_measurementSaveFailed) ImGui::CloseCurrentPopup();
-	}
-	ImGui::SameLine();
-	if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
-	if (m_measurementSaveFailed) ImGui::TextUnformatted("Could not save the value.");
-	ImGui::EndPopup();
 }
 
 void BoardView::VoltageDialog() {

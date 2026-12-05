@@ -5,5 +5,7 @@
 
 void RightAlignedText(const char *t, int w);
 bool MenuItemWithCheckbox(const std::string &label, const std::string &shortcut, bool &selected, bool enabled = true);
+bool TextFieldWithApply(const char *label, const char *hint, std::string &draft,
+                        const std::string &saved, bool stacked, const char *&error);
 
 #endif//_WIDGETS_H_

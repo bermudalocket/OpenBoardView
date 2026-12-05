@@ -8,8 +8,8 @@
 #include "GUI/Fonts.h"
 #include "GUI/widgets.h"
 #include "imgui/imgui.h"
-#include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
+#include "utils.h"
 
 #include <algorithm>
 #include <array>
@@ -18,14 +18,23 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <locale>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 
-void BoardView::RenderTransistorContextMenu(ContextMenuState &context) {
-	const Component &comp = *context.component;
+void BoardView::RenderComponentProperties(const Component &comp, ComponentPropertyEditors &editors, bool sidebar) {
+	const auto type = comp.component_type;
+	if (type == kComponentTypeTransistor) RenderTransistorEditor(comp, editors, sidebar);
+	if (type == kComponentTypeCapacitor) RenderCapacitorEditor(comp, editors.capacitorDielectric, sidebar);
+	if (SupportsTolerance(type)) RenderToleranceEditor(comp, editors.tolerance, sidebar);
+	if (SupportsMaxVoltageRating(type)) RenderMaxVoltageEditor(editors.maxVoltage, comp.original_name, "", comp.name, sidebar);
+}
+
+void BoardView::RenderTransistorEditor(const Component &comp, ComponentPropertyEditors &context, bool sidebar) {
 	const std::string &original = comp.original_name;
 	const char *const presets[] = {"NPN", "PNP", "NMOS", "PMOS", BoardState::TransistorDetails::kPreBiasedBJT};
 	auto saved = m_boardState.GetTransistorDetails(original);
@@ -34,8 +43,10 @@ void BoardView::RenderTransistorContextMenu(ContextMenuState &context) {
 	const char *current = saved.SubtypeLabel();
 	bool savedCustom = *current != '\0' &&
 	    std::none_of(std::begin(presets), std::end(presets), [&](const char *preset) { return strcmp(preset, current) == 0; });
-	if (context.transistorOriginal != original) {
+	const auto &prior = context.transistorSaved;
+	if (context.transistorOriginal != original || saved.subtype != prior.subtype || saved.r1 != prior.r1 || saved.r2 != prior.r2) {
 		context.transistorOriginal = original;
+		context.transistorSaved = saved;
 		draft = saved;
 		custom = savedCustom;
 		context.transistorSaveFailed = false;
@@ -50,9 +61,9 @@ void BoardView::RenderTransistorContextMenu(ContextMenuState &context) {
 		context.transistorSaveFailed = !apply(next);
 		if (context.transistorSaveFailed) return false;
 		auto updated = m_boardState.GetTransistorDetails(original);
-		PushUndo("Set transistor details: " + comp.name,
-		    [apply, saved]() { apply(saved); }, [apply, updated]() { apply(updated); });
-		draft = saved = updated;
+		PushCheckedUndo("Set transistor details: " + comp.name,
+		    [apply, saved]() { return apply(saved); }, [apply, updated]() { return apply(updated); });
+		draft = saved = context.transistorSaved = updated;
 		return true;
 	};
 
@@ -60,42 +71,61 @@ void BoardView::RenderTransistorContextMenu(ContextMenuState &context) {
 	ImGui::AlignTextToFramePadding();
 	ImGui::TextUnformatted("Transistor subtype");
 	const char *chosen = nullptr;
-	for (const char *preset : presets) {
+	bool chooseCustom = false;
+	bool clear = false;
+	if (sidebar) {
+		ImGui::SetNextItemWidth(-1.f);
+		if (ImGui::BeginCombo("##subtype", custom ? "Custom" : (*current ? current : "Unset"))) {
+			for (const char *preset : presets) {
+				if (ImGui::Selectable(preset, !custom && strcmp(current, preset) == 0)) chosen = preset;
+			}
+			chooseCustom = ImGui::Selectable("Custom", custom);
+			clear = ImGui::Selectable("Unset", !custom && !*current);
+			ImGui::EndCombo();
+		}
+	} else {
+		for (const char *preset : presets) {
+			ImGui::SameLine();
+			bool active = strcmp(current, preset) == 0;
+			if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+			if (ImGui::SmallButton(preset)) chosen = preset;
+			if (active) ImGui::PopStyleColor();
+		}
 		ImGui::SameLine();
-		bool active = strcmp(current, preset) == 0;
-		if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-		if (ImGui::SmallButton(preset)) chosen = preset;
-		if (active) ImGui::PopStyleColor();
+		chooseCustom = ImGui::SmallButton("Custom");
+		ImGui::SameLine();
+		clear = ImGui::SmallButton("Clear");
 	}
 	if (chosen && (strcmp(current, chosen) == 0 || save({chosen, "", ""}))) {
 		if (custom) draft = saved;
 		custom = false;
 	}
-	ImGui::SameLine();
-	if (ImGui::SmallButton("Custom") && !custom) {
+	if (chooseCustom && !custom) {
 		draft = saved;
 		if (!savedCustom) draft.subtype.clear();
 		custom = true;
 		context.transistorSaveFailed = false;
 	}
-	ImGui::SameLine();
-	if (ImGui::SmallButton("Clear") && (saved.subtype.empty() || save({}))) {
+	if (clear && (saved.subtype.empty() || save({}))) {
 		draft = saved;
 		custom = false;
 		context.transistorSaveFailed = false;
 	}
 
 	bool commit = false;
-	if (custom) {
-		ImGui::SetNextItemWidth(DPI(190));
-		commit = ImGui::InputText("Custom subtype", &draft.subtype, ImGuiInputTextFlags_EnterReturnsTrue);
-	}
+	auto textInput = [&](const char *label, const char *hint, std::string &field) {
+		ImGui::PushID(label);
+		if (sidebar) ImGui::TextWrapped("%s", label);
+		ImGui::SetNextItemWidth(sidebar ? -1.f : DPIF(190));
+		const bool enter = ImGui::InputTextWithHint(sidebar ? "##field" : label, hint, &field, ImGuiInputTextFlags_EnterReturnsTrue);
+		ImGui::PopID();
+		return enter;
+	};
+	if (custom) commit = textInput("Custom subtype", "", draft.subtype);
 	const bool editResistors = draft.IsPreBiasedBJT();
 	if (editResistors) {
-		ImGui::SetNextItemWidth(DPI(190));
-		commit |= ImGui::InputTextWithHint("R1 (input to base)", "e.g. 4.7k", &draft.r1, ImGuiInputTextFlags_EnterReturnsTrue);
-		ImGui::SetNextItemWidth(DPI(190));
-		commit |= ImGui::InputTextWithHint("R2 (base to emitter)", "e.g. 10k", &draft.r2, ImGuiInputTextFlags_EnterReturnsTrue);
+		commit |= textInput("R1 (input to base)", "e.g. 4.7k", draft.r1);
+		commit |= textInput("R2 (base to emitter)", "e.g. 10k", draft.r2);
 	}
 	if (custom || editResistors) {
 		bool changed = draft.subtype != saved.subtype ||
@@ -109,6 +139,133 @@ void BoardView::RenderTransistorContextMenu(ContextMenuState &context) {
 	ImGui::PopID();
 }
 
+void BoardView::RenderCapacitorEditor(const Component &comp, ComponentTextEditor &editor, bool sidebar) {
+	const std::string &original = comp.original_name;
+	const std::string saved = m_boardState.GetCapacitorDielectric(original);
+	editor.Sync({original, ""}, saved);
+	if (TextFieldWithApply("Capacitor dielectric", "e.g. X5R or C0G", editor.draft, saved, sidebar, editor.error)) {
+		auto apply = [this, original](const std::string &dielectric) {
+			if (!m_boardState.SetCapacitorDielectric(original, dielectric)) return false;
+			m_needsRedraw = true;
+			return true;
+		};
+		editor.error = apply(editor.draft) ? nullptr : "Could not save capacitor dielectric.";
+		if (!editor.error) {
+			const std::string updated = m_boardState.GetCapacitorDielectric(original);
+			if (updated != saved)
+				PushCheckedUndo("Set capacitor dielectric: " + comp.name,
+				    [apply, saved]() { return apply(saved); }, [apply, updated]() { return apply(updated); });
+			editor.draft = updated;
+		}
+	}
+	if (editor.error) ImGui::TextWrapped("%s", editor.error);
+}
+
+static bool ParseMaxVoltage(const std::string &text, double &volts) {
+	std::istringstream input(text);
+	input.imbue(std::locale::classic());
+	volts = 0.0;
+	input >> std::ws;
+	if (input.eof()) return true;
+	if (!(input >> volts) || !std::isfinite(volts) || volts <= 0.0) return false;
+	std::string unit, extra;
+	if (!(input >> unit)) return input.eof();
+	return (unit == "V" || unit == "v") && !(input >> extra) && input.eof();
+}
+
+void BoardView::RenderToleranceEditor(const Component &comp, ComponentTextEditor &editor, bool sidebar) {
+	const std::string original = comp.original_name;
+	const std::string saved = m_boardState.GetComponentTolerance(original);
+	editor.Sync({original, ""}, saved);
+	if (TextFieldWithApply("Tolerance", "e.g. ±5%", editor.draft, saved, sidebar, editor.error)) {
+		auto apply = [this, original](const std::string &value) {
+			if (!m_boardState.SetComponentTolerance(original, value)) return false;
+			m_needsRedraw = true;
+			return true;
+		};
+		editor.error = apply(editor.draft) ? nullptr : "Could not save tolerance.";
+		if (!editor.error) {
+			const std::string updated = m_boardState.GetComponentTolerance(original);
+			if (updated != saved)
+				PushCheckedUndo("Set tolerance: " + comp.name,
+				    [apply, saved]() { return apply(saved); }, [apply, updated]() { return apply(updated); });
+			editor.draft = updated;
+		}
+	}
+	if (editor.error) ImGui::TextWrapped("%s", editor.error);
+}
+
+void BoardView::RenderMaxVoltageEditor(ComponentTextEditor &editor, const std::string &component,
+    const std::string &pinNumber, const std::string &displayName, bool sidebar) {
+	const bool isPin = !pinNumber.empty();
+	const double saved = isPin ? m_boardState.GetPinMaxVoltage(component, pinNumber)
+	                          : m_boardState.GetComponentMaxVoltage(component);
+	const std::string savedText = saved > 0.0 ? FormatVoltage(saved) : "";
+	editor.Sync({component, pinNumber}, savedText);
+	const char *label = isPin ? "Pin max voltage (V)" : "Max voltage (V)";
+	if (TextFieldWithApply(label, "e.g. 50 V", editor.draft, savedText, sidebar, editor.error)) {
+		double volts;
+		if (!ParseMaxVoltage(editor.draft, volts)) {
+			editor.error = "Enter a positive voltage in volts or leave it blank to clear.";
+		} else {
+			auto apply = [this, component, pinNumber, isPin](double value) {
+				const bool saved = isPin ? m_boardState.SetPinMaxVoltage(component, pinNumber, value)
+				                         : m_boardState.SetComponentMaxVoltage(component, value);
+				if (saved) m_needsRedraw = true;
+				return saved;
+			};
+			if (volts == saved || apply(volts)) {
+				if (volts != saved)
+					PushCheckedUndo(std::string(isPin ? "Set pin max voltage: " : "Set max voltage: ") + displayName,
+					    [apply, saved]() { return apply(saved); }, [apply, volts]() { return apply(volts); });
+				editor.draft = volts > 0.0 ? FormatVoltage(volts) : "";
+				editor.error = nullptr;
+			} else {
+				editor.error = "Could not save max voltage.";
+			}
+		}
+	}
+	if (editor.error) ImGui::TextWrapped("%s", editor.error);
+}
+
+void BoardView::RenderComponentStateControls(const Component &component) {
+	using State = BoardState;
+	const char *labels[] = {"Use board-wide state", "Populated", "Empty / DNP", "Not present", "Copper bypassed"};
+	const int boardChoices[] = {State::kRevisionPopulated, State::kRevisionEmpty, State::COPPER_BYPASSED};
+	const int revisionChoices[] = {
+	    State::kRevisionDefault, State::kRevisionPopulated, State::kRevisionEmpty,
+	    State::COPPER_BYPASSED, State::kRevisionAbsent};
+	bool saveFailed = false;
+	auto selectState = [&](const char *label, const std::string &revision, int current,
+	                       const int *first, const int *last) {
+		if (!ImGui::BeginCombo(label, labels[current])) return;
+		for (auto choice = first; choice != last; ++choice) {
+			if (ImGui::Selectable(labels[*choice], current == *choice) && current != *choice)
+				saveFailed = !ChangeComponentState(component, revision, *choice);
+		}
+		ImGui::EndCombo();
+	};
+
+	const auto &original = component.original_name;
+	selectState("Board-wide state", "", m_boardState.GetComponentState(original, ""),
+	    std::begin(boardChoices), std::end(boardChoices));
+	if (!m_boardState.revisions.empty()) {
+		if (m_boardState.activeRevision.empty()) {
+			if (std::find(m_boardState.revisions.begin(), m_boardState.revisions.end(), m_contextRevision) == m_boardState.revisions.end())
+				m_contextRevision = m_boardState.revisions.front();
+			if (ImGui::BeginCombo("Revision to edit", m_contextRevision.c_str())) {
+				for (const auto &candidate : m_boardState.revisions)
+					if (ImGui::Selectable(candidate.c_str(), m_contextRevision == candidate)) m_contextRevision = candidate;
+				ImGui::EndCombo();
+			}
+		}
+		const std::string &revision = m_boardState.activeRevision.empty() ? m_contextRevision : m_boardState.activeRevision;
+		selectState("Revision status", revision, m_boardState.GetRevisionComponentState(revision, original),
+		    std::begin(revisionChoices), std::end(revisionChoices));
+	}
+	if (saveFailed) ImGui::TextUnformatted("Could not save component status.");
+}
+
 void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVec2 &pos) {
 	char (&contextbufnew)[10240] = context.newAnnotationBuffer;
 	std::string &partn = context.componentName;
@@ -117,17 +274,19 @@ void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVe
 	if (s_ctxComp && !partn.empty()) {
 		ImGui::Separator();
 		ImGui::TextColored(ImVec4(0.6f, 0.85f, 1.0f, 1.0f), "Component: %s", partn.c_str());
-		if (ImGui::Button("Quick Edit...##quickeditopen")) {
-			m_quickEditCompOriginal = s_ctxComp->original_name;
-			strncpy(m_quickEditNameBuf, s_ctxComp->name.c_str(), sizeof(m_quickEditNameBuf) - 1);
-			m_quickEditNameBuf[sizeof(m_quickEditNameBuf) - 1] = '\0';
-			m_showQuickEditDialog = true;
+		const auto &value = m_boardState.GetComponentMeasurement(s_ctxComp->original_name);
+		const std::string valueLabel = (value.empty() ? "Set value" : "Value: " + value) + "###edit_component_value";
+		const bool edit = ImGui::Button("Quick Edit...");
+		ImGui::SameLine();
+		const bool editValue = ImGui::Button(valueLabel.c_str());
+		if (edit || editValue) {
+			OpenQuickEdit(*s_ctxComp, editValue ? QuickEditFocus::Value : QuickEditFocus::Default);
 			contextbufnew[0] = 0;
 			m_annotationnew_retain = false;
 			m_annotationedit_retain = false;
 			ImGui::CloseCurrentPopup();
+			return;
 		}
-		if (s_ctxComp->component_type == kComponentTypeTransistor) RenderTransistorContextMenu(context);
 		if (!s_ctxComp->is_dummy() && (s_ctxComp->component_type == kComponentTypeTestPad ||
 		    m_boardState.testPadOutlines.count(s_ctxComp->original_name) ||
 		    std::any_of(s_ctxComp->pins.begin(), s_ctxComp->pins.end(),
@@ -214,301 +373,6 @@ void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVe
 			}
 		}
 
-		// Rename REFDES + quick-prefix shortcuts
-		{
-			std::string lbl = "Rename REFDES";
-			if (ImGui::Button(lbl.c_str())) {
-				m_renameType     = "component";
-				m_renameOriginal = s_ctxComp->original_name;
-				strncpy(m_renameBuf, s_ctxComp->name.c_str(), sizeof(m_renameBuf) - 1);
-				m_renameBuf[sizeof(m_renameBuf) - 1] = '\0';
-				m_showRenameDialog                    = true;
-				contextbufnew[0] = 0;
-				m_annotationnew_retain  = false;
-				m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-			}
-			const struct { const char *lbl; const char *prefix; } prefixQ[] = {
-			    {"R##pq", "R"}, {"C##pq", "C"}, {"L##pq", "L"}, {"D##pq", "D"},
-			    {"U##pq", "U"}, {"Q##pq", "Q"}, {"J##pq", "J"}, {"F##pq", "F"},
-			    {"Y##pq", "Y"}, {"TP##pq", "TP"}, {"FL##pq", "FL"},
-			};
-			for (const auto &p : prefixQ) {
-				ImGui::SameLine();
-				if (ImGui::SmallButton(p.lbl)) {
-					size_t i = 0;
-					while (i < partn.size() && !(partn[i] >= '0' && partn[i] <= '9')) ++i;
-					std::string original = s_ctxComp->original_name;
-					std::string oldName  = s_ctxComp->name;
-					EComponentType oldType = s_ctxComp->component_type;
-					std::string newName = std::string(p.prefix) + partn.substr(i);
-					EComponentType newType = ClassifyByRefdes(p.prefix);
-					DoRenameComponent(original, newName);
-					DoSetComponentType(original, newType);
-					PushUndo("Rename " + oldName + " -> " + newName,
-					    [this, original, oldName, oldType]() { DoRenameComponent(original, oldName); DoSetComponentType(original, oldType); },
-					    [this, original, newName, newType]() { DoRenameComponent(original, newName); DoSetComponentType(original, newType); });
-					m_needsRedraw = true;
-					contextbufnew[0] = 0;
-					m_annotationnew_retain  = false;
-					m_annotationedit_retain = false;
-					ImGui::CloseCurrentPopup();
-					break;
-				}
-			}
-		}
-
-		if (s_ctxComp->component_type == kComponentTypeIC) {
-			if (ImGui::Button("Set IC name / top mark")) {
-				m_icDetailsOriginal = s_ctxComp->original_name;
-				strncpy(m_icNameBuf, s_ctxComp->ic_name.c_str(), sizeof(m_icNameBuf) - 1);
-				m_icNameBuf[sizeof(m_icNameBuf) - 1] = '\0';
-				strncpy(m_icTopMarkBuf, s_ctxComp->top_mark.c_str(), sizeof(m_icTopMarkBuf) - 1);
-				m_icTopMarkBuf[sizeof(m_icTopMarkBuf) - 1] = '\0';
-				m_showICDetailsDialog = true;
-				contextbufnew[0] = 0;
-				m_annotationnew_retain = false;
-				m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-			}
-		}
-
-		// Measurement + type + value shortcuts
-		{
-			const std::string revision = m_boardState.activeRevision;
-			const auto &cur = m_boardState.GetComponentMeasurement(s_ctxComp->original_name);
-			if (!revision.empty()) ImGui::TextDisabled("Values for %s", revision.c_str());
-			std::string mlbl = cur.empty() ? "Set value" : ("Value: " + cur);
-			if (ImGui::Button(mlbl.c_str())) {
-				OpenComponentValueDialog(*s_ctxComp);
-				contextbufnew[0] = 0;
-				m_annotationnew_retain  = false;
-				m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-			}
-			// A diode's subtype is a quick edit like the preset values below.
-			// Keep this keyed to the REFDES prefix so reclassifying a component
-			// doesn't make the controls disappear before it can be changed back.
-			bool hasDiodeRefdes = !s_ctxComp->name.empty() &&
-			                      (s_ctxComp->name[0] == 'D' || s_ctxComp->name[0] == 'd');
-			if (hasDiodeRefdes) {
-				const struct { const char *label; const char *name; EComponentType type; } diodeTypes[] = {
-				    {"Silicon##dtype", "Silicon", kComponentTypeDiode},
-				    {"Schottky##dtype", "Schottky", kComponentTypeSchottkyDiode},
-				    {"Zener##dtype", "Zener", kComponentTypeZenerDiode},
-				    {"TVS##dtype", "TVS", kComponentTypeTVSDiode},
-				    {"Photodiode##dtype", "Photodiode", kComponentTypePhotodiode},
-				    {"Varactor##dtype", "Varactor", kComponentTypeVaractorDiode},
-				    {"PIN##dtype", "PIN", kComponentTypePINDiode},
-				    {"LED##dtype", "LED", kComponentTypeLED},
-				};
-				for (const auto &entry : diodeTypes) {
-					if (ImGui::GetCurrentWindow()->DC.CursorPos.x > ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(entry.name).x - ImGui::GetStyle().FramePadding.x * 2.f)
-						ImGui::NewLine();
-					else
-						ImGui::SameLine();
-					bool selected = s_ctxComp->component_type == entry.type;
-					if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-					bool clicked = ImGui::SmallButton(entry.label);
-					if (selected) ImGui::PopStyleColor();
-					if (!clicked) continue;
-					std::string original = s_ctxComp->original_name;
-					std::string display = s_ctxComp->name;
-					EComponentType oldType = s_ctxComp->component_type;
-					EComponentType newType = entry.type;
-					DoSetComponentType(original, newType);
-					PushUndo("Classify diode: " + display + " as " + entry.name,
-					    [this, original, oldType]() { DoSetComponentType(original, oldType); },
-					    [this, original, newType]() { DoSetComponentType(original, newType); });
-					m_needsRedraw = true;
-					ImGui::CloseCurrentPopup();
-					break;
-				}
-			}
-			bool hasInductorRefdes = !s_ctxComp->name.empty() &&
-			                         (s_ctxComp->name[0] == 'L' || s_ctxComp->name[0] == 'l');
-			if (hasInductorRefdes) {
-				bool isRFInductor = s_ctxComp->component_type == kComponentTypeRFInductor;
-				if (isRFInductor) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-				bool clicked = ImGui::SmallButton("RF inductor##ltype");
-				if (isRFInductor) ImGui::PopStyleColor();
-				if (clicked && !isRFInductor) {
-					std::string original = s_ctxComp->original_name;
-					std::string display = s_ctxComp->name;
-					EComponentType oldType = s_ctxComp->component_type;
-					DoSetComponentType(original, kComponentTypeRFInductor);
-					PushUndo("Classify inductor: " + display + " as RF inductor",
-					    [this, original, oldType]() { DoSetComponentType(original, oldType); },
-					    [this, original]() { DoSetComponentType(original, kComponentTypeRFInductor); });
-					m_needsRedraw = true;
-					ImGui::CloseCurrentPopup();
-				}
-			}
-			// Sets the component's type directly (the only thing that drives its color/outline —
-			// see ComponentTypes.h). Optionally renames the REFDES to match and/or stashes a
-			// measurement value; neither of those feeds back into the type anymore.
-			auto doSetType = [&](const char *prefix, const char *meas) {
-				std::string original = s_ctxComp->original_name;
-				std::string oldName   = s_ctxComp->name;
-				EComponentType oldType = s_ctxComp->component_type;
-				const std::string oldMeas = m_boardState.GetAssignedComponentMeasurement(original, revision);
-				const std::string newMeas = meas ? meas : oldMeas;
-				const bool setMeasurement = meas && oldMeas != newMeas;
-				if (setMeasurement && !m_boardState.SetComponentMeasurement(original, newMeas, revision)) return;
-				std::string newName = oldName;
-				EComponentType newType = oldType;
-				bool renamed = prefix && *prefix;
-				if (renamed) {
-					size_t i = 0;
-					while (i < partn.size() && !(partn[i] >= '0' && partn[i] <= '9')) ++i;
-					newName = std::string(prefix) + partn.substr(i);
-					newType = ClassifyByRefdes(prefix);
-					DoRenameComponent(original, newName);
-					DoSetComponentType(original, newType);
-				}
-				PushUndo("Set " + oldName + " -> " + newName + (setMeasurement ? (" = " + newMeas) : "") +
-				             (setMeasurement && !revision.empty() ? " (" + revision + ")" : ""),
-				    [this, original, renamed, oldName, oldType, oldMeas, revision, setMeasurement]() {
-					    if (renamed) { DoRenameComponent(original, oldName); DoSetComponentType(original, oldType); }
-					    if (setMeasurement) m_boardState.SetComponentMeasurement(original, oldMeas, revision);
-				    },
-				    [this, original, renamed, newName, newType, newMeas, revision, setMeasurement]() {
-					    if (renamed) { DoRenameComponent(original, newName); DoSetComponentType(original, newType); }
-					    if (setMeasurement) m_boardState.SetComponentMeasurement(original, newMeas, revision);
-				    });
-				m_needsRedraw = true;
-				contextbufnew[0] = 0;
-				m_annotationnew_retain  = false;
-				m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-			};
-			const struct { const char *lbl; const char *prefix; const char *meas; } typeQ[] = {
-			    {"R##tq","R",nullptr},{"C##tq","C",nullptr},{"L##tq","L",nullptr},
-			    {"D##tq","D",nullptr},{"D\xe2\x86\x94##tq","D","diode"},
-			    {"IC##tq","U",nullptr},{"Q##tq","Q",nullptr},{"FL##tq","FL",nullptr},{"FB##tq","FB",nullptr},
-			};
-			for (const auto &q : typeQ) {
-				ImGui::SameLine();
-				if (ImGui::SmallButton(q.lbl)) { doSetType(q.prefix, q.meas); break; }
-			}
-			auto smartUnitForType = [](EComponentType type) -> const char * {
-				switch (type) {
-					case kComponentTypeResistor: return "\xCE\xA9"; // Ω
-					case kComponentTypeCapacitor: return "F";
-					case kComponentTypeInductor:
-					case kComponentTypeRFInductor:
-					case kComponentTypeFerriteBead: return "H";
-					default: return nullptr;
-				}
-			};
-			for (size_t i = 0; i < config.quickValueButtons.size(); ++i) {
-				const QuickValueButton &q = config.quickValueButtons[i];
-				const char *unit = q.mode == 2 ? smartUnitForType(s_ctxComp->component_type) : nullptr;
-				if (q.mode == 2 && !unit) continue;
-				if (i && i % 8 != 0) ImGui::SameLine();
-				std::string buttonLabel = q.label + "##quickvalue" + std::to_string(i);
-				if (q.mode == 2) {
-					ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.48f, 0.38f, 0.75f));
-					ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.62f, 0.48f, 0.95f));
-					ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.42f, 0.32f, 1.00f));
-				}
-				bool clicked = ImGui::SmallButton(buttonLabel.c_str());
-				if (q.mode == 2) ImGui::PopStyleColor(3);
-				if (!clicked) continue;
-				if (q.mode == 0) { doSetType("R", q.value.c_str()); break; }
-				if (q.mode == 1) { doSetType("C", q.value.c_str()); break; }
-				std::string newMeas = q.value;
-				bool hasUnit = !newMeas.empty() && (newMeas.back() == 'F' || newMeas.back() == 'H' || newMeas.back() == 'f' || newMeas.back() == 'h' ||
-				    (newMeas.size() >= 2 && static_cast<unsigned char>(newMeas[newMeas.size() - 2]) == 0xCE && static_cast<unsigned char>(newMeas.back()) == 0xA9));
-				if (!hasUnit) {
-					if (s_ctxComp->component_type == kComponentTypeResistor && newMeas.size() && newMeas.back() == 'u') {
-						newMeas.pop_back();
-						newMeas += "\xCE\xBC";
-					}
-					newMeas += unit;
-				}
-				if (!ChangeComponentValue(*s_ctxComp, revision, newMeas)) break;
-				contextbufnew[0] = 0;
-				m_annotationnew_retain = false;
-				m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-				break;
-			}
-		}
-
-		// Mark component empty/DNP
-		{
-			ImGui::TextDisabled("Board-wide state (all revisions)");
-			bool is_empty = m_boardState.componentEmpty.count(s_ctxComp->original_name) > 0;
-			std::string elbl = is_empty ? "Mark as POPULATED" : "Mark as EMPTY";
-			auto pushEmptyUndo = [this](const std::string &original, bool wasEmpty, const std::string &compName) {
-				PushUndo(wasEmpty ? "Unmark empty: " + compName : "Mark empty: " + compName,
-				    [this, original, wasEmpty]() { if (wasEmpty) m_boardState.SetComponentEmpty(original); else m_boardState.RemoveComponentEmpty(original); },
-				    [this, original, wasEmpty]() { if (wasEmpty) m_boardState.RemoveComponentEmpty(original); else m_boardState.SetComponentEmpty(original); });
-			};
-			if (ImGui::Button(elbl.c_str())) {
-				std::string original = s_ctxComp->original_name;
-				if (is_empty) m_boardState.RemoveComponentEmpty(original);
-				else          m_boardState.SetComponentEmpty(original);
-				pushEmptyUndo(original, is_empty, s_ctxComp->name);
-				m_needsRedraw = true; contextbufnew[0] = 0;
-				m_annotationnew_retain = false; m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-			}
-			if (!is_empty) {
-				ImGui::SameLine();
-				if (ImGui::SmallButton("DNP##dq")) {
-					std::string original = s_ctxComp->original_name;
-					m_boardState.SetComponentEmpty(original);
-					pushEmptyUndo(original, false, s_ctxComp->name);
-					m_needsRedraw = true; contextbufnew[0] = 0;
-					m_annotationnew_retain = false; m_annotationedit_retain = false;
-					ImGui::CloseCurrentPopup();
-				}
-			}
-		}
-		if (!m_boardState.revisions.empty()) {
-			if (m_boardState.activeRevision.empty()) {
-				if (std::find(m_boardState.revisions.begin(), m_boardState.revisions.end(), m_contextRevision) == m_boardState.revisions.end())
-					m_contextRevision = m_boardState.revisions.front();
-				if (ImGui::BeginCombo("Revision to edit", m_contextRevision.c_str())) {
-					for (const auto &candidate : m_boardState.revisions)
-						if (ImGui::Selectable(candidate.c_str(), m_contextRevision == candidate)) m_contextRevision = candidate;
-					ImGui::EndCombo();
-				}
-			}
-			const std::string revision = m_boardState.activeRevision.empty() ? m_contextRevision : m_boardState.activeRevision;
-			const std::string original = s_ctxComp->original_name;
-			int state = revision.empty() ? BoardState::kRevisionDefault : m_boardState.GetRevisionComponentState(revision, original);
-			const char *stateNames[] = {"Use board-wide state", "Populated", "EMPTY / DNP", "Not present"};
-			const char *preview = stateNames[state >= 0 && state <= BoardState::kRevisionAbsent ? state : 0];
-			if (!revision.empty() && ImGui::BeginCombo("Revision status", preview)) {
-				for (int nextState = BoardState::kRevisionDefault; nextState <= BoardState::kRevisionAbsent; ++nextState) {
-					if (!ImGui::Selectable(stateNames[nextState], state == nextState)) continue;
-					if (state != nextState) {
-						auto applyState = [this, revision, original](int value) {
-							if (value == BoardState::kRevisionDefault)
-								m_boardState.RemoveRevisionComponentState(revision, original);
-							else
-								m_boardState.SetRevisionComponentState(revision, original, value);
-							m_needsRedraw = true;
-						};
-						int oldState = state;
-						applyState(nextState);
-						PushUndo("Change " + s_ctxComp->name + " status for " + revision,
-						    [applyState, oldState]() { applyState(oldState); },
-						    [applyState, nextState]() { applyState(nextState); });
-						contextbufnew[0] = 0;
-						m_annotationnew_retain = false;
-						m_annotationedit_retain = false;
-						ImGui::CloseCurrentPopup();
-					}
-				}
-				ImGui::EndCombo();
-			}
-		}
-
-		RenderComponentTransformContextMenu(context);
 		RenderComponentActionsContextMenu(context, pos);
 	}
 

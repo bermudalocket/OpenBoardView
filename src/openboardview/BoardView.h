@@ -141,6 +141,25 @@ struct BoardView {
 	/* Context menu, sql stuff */
 	Annotations m_annotations;
 	BoardState m_boardState;
+	struct ComponentTextEditor {
+		std::pair<std::string, std::string> target;
+		std::string draft;
+		std::string saved;
+		const char *error = nullptr;
+		void Sync(const std::pair<std::string, std::string> &key, const std::string &value) {
+			if (target == key && saved == value) return;
+			target = key;
+			draft = saved = value;
+			error = nullptr;
+		}
+	};
+	struct ComponentPropertyEditors {
+		std::string transistorOriginal;
+		BoardState::TransistorDetails transistorDraft, transistorSaved;
+		bool editingCustomTransistorSubtype = false;
+		bool transistorSaveFailed = false;
+		ComponentTextEditor capacitorDielectric, tolerance, maxVoltage;
+	};
 	struct ContextMenuState {
 		char annotationBuffer[10240] = {};
 		char newAnnotationBuffer[10240] = {};
@@ -150,10 +169,7 @@ struct BoardView {
 		std::string pinOwnerOriginal;
 		std::string componentName;
 		std::string netName;
-		std::string transistorOriginal;
-		BoardState::TransistorDetails transistorDraft;
-		bool editingCustomTransistorSubtype = false;
-		bool transistorSaveFailed = false;
+		ComponentTextEditor pinMaxVoltage;
 		bool hasPinContext = false;
 		Net *net = nullptr;
 		Component *component = nullptr;
@@ -161,8 +177,12 @@ struct BoardView {
 	};
 	void ContextMenu(void);
 	void RenderComponentContextMenu(ContextMenuState &context, const ImVec2 &pos);
-	void RenderTransistorContextMenu(ContextMenuState &context);
-	void RenderComponentTransformContextMenu(ContextMenuState &context);
+	void RenderComponentProperties(const Component &component, ComponentPropertyEditors &editors, bool sidebar);
+	void RenderTransistorEditor(const Component &component, ComponentPropertyEditors &editors, bool sidebar);
+	void RenderCapacitorEditor(const Component &component, ComponentTextEditor &editor, bool sidebar);
+	void RenderToleranceEditor(const Component &component, ComponentTextEditor &editor, bool sidebar);
+	void RenderMaxVoltageEditor(ComponentTextEditor &editor, const std::string &component,
+	    const std::string &pinNumber, const std::string &displayName, bool sidebar = false);
 	void BuildComponentOutline(Component &part);
 	void PrepareComponentGeometry(const std::shared_ptr<Component> &part);
 	BoardState::TestPadOutline TestPadPackageOutline(const Component &part) const;
@@ -188,21 +208,31 @@ struct BoardView {
 	void RenderPinContextMenu(ContextMenuState &context);
 	void RenderAnnotationContextMenu(ContextMenuState &context, double tx, double ty);
 	void RenameDialog(void);
-	void ICDetailsDialog(void);
-	void OpenComponentValueDialog(const Component &component);
-	bool RenderComponentValueScope(std::string &revision);
+	static std::string NormalizeMeasurement(const std::string &value, EComponentType type);
 	bool ChangeComponentValue(const Component &component, const std::string &revision, const std::string &value);
-	void MeasurementDialog(void);
+	enum class QuickEditFocus { Default, Name, Value };
+	void OpenQuickEdit(const Component &component, QuickEditFocus focus = QuickEditFocus::Default);
 	void QuickEditDialog(void);
+	void RenderQuickEditDetails(Component &component, QuickEditFocus focus);
+	void RenderQuickEditValue(Component &component, bool focus);
+	void RenderQuickEditFootprint(const std::shared_ptr<Component> &component);
+	bool ResizeComponentWithUndo(const std::shared_ptr<Component> &component, const QuickResizeButton &preset);
+	bool ChangeQuickEditIdentity(const Component &component, const std::string &name,
+	    EComponentType type, const std::string *value = nullptr);
 	bool AlignTwoTerminalPins(const std::shared_ptr<Component> &comp);
 	void RestoreAlignedPins(Component &comp);
 	bool m_showQuickEditDialog = false;
+	QuickEditFocus m_quickEditFocus = QuickEditFocus::Default;
 	bool m_quickEditAlignPinsFailed = false;
+	bool m_quickEditResizeFailed = false;
 	std::string m_quickEditCompOriginal;
-	char m_quickEditNameBuf[128] = {};
+	std::string m_quickEditName;
 	std::string m_quickEditValueRevision;
 	std::string m_quickEditValue;
 	bool m_quickEditValueSaveFailed = false;
+	ComponentPropertyEditors m_quickEditProperties;
+	BoardState::ICDetails m_quickEditICDetails;
+	bool m_quickEditICDetailsSaveFailed = false;
 	void VoltageDialog(void);
 	// Nets absorbed by a DoRenameNet call because the rename made them share a display name
 	// with the renamed net (empty if no collision occurred). Kept alive here so UndoRenameNet
@@ -211,7 +241,9 @@ struct BoardView {
 	NetMergeSnapshot DoRenameNet(const std::string &original, const std::string &alias);
 	void UndoRenameNet(const std::string &original, const std::string &priorAlias, const NetMergeSnapshot &absorbed);
 	void DoRenameComponent(const std::string &original, const std::string &alias);
-	void DoSetComponentICDetails(const std::string &original, const std::string &name, const std::string &topMark);
+	bool DoSetComponentICDetails(const std::string &original, const BoardState::ICDetails &details);
+	bool ChangeComponentICDetails(const std::string &original, const BoardState::ICDetails &details);
+	bool ChangeComponentSource(const std::shared_ptr<Component> &component, const BoardState::ComponentSource &source);
 	bool DoMergeSingleTerminalComponents(const std::string &survivor, const std::string &absorbed, bool merge);
 	bool SplitTestPad(Component &component, const Pin *preferredPin);
 	std::shared_ptr<Component> MakeDetachedTestPad(const Component &source, const BoardState::TestPadSplit &split);
@@ -231,7 +263,13 @@ struct BoardView {
 	// Captures the pin's current net (before it's changed) and records an undo/redo
 	// pair for it. Must be called BEFORE DoSetPinNet() runs.
 	void PushPinNetUndo(const std::string &comp_original, const std::string &pin_original, const std::string &new_net_original);
-	void DoRotateComponent(std::shared_ptr<Component> comp, float angle_deg);
+	void TransformComponentWithUndo(const std::shared_ptr<Component> &comp, float dx, float dy,
+	                                float angle, const std::string &label);
+	void PushComponentTransformUndo(const std::shared_ptr<Component> &comp, float dx, float dy,
+	                                float angle, const std::string &label);
+	bool DoTransformComponent(const std::shared_ptr<Component> &comp, float dx, float dy, float angle);
+	bool SaveComponentTransform(const Component &comp, float dx, float dy, float angle, ImVec2 pivot);
+	void DragComponentBy(ImVec2 delta);
 	void CommitComponentMove();
 	// includePins=false moves/rotates only the outline/centerpoint, leaving comp->pins
 	// untouched -- needed when a component's pins already hold final absolute positions
@@ -240,7 +278,7 @@ struct BoardView {
 	void MoveComponentBy(std::shared_ptr<Component> comp, float dx, float dy, bool includePins = true);
 	void RotateComponentBy(std::shared_ptr<Component> comp, float angle_deg, bool includePins = true);
 	bool ResizeComponentTo(const std::shared_ptr<Component> &comp, float target_w, float target_h);
-	void DoResizeComponents(const std::vector<std::shared_ptr<Component>> &components, float width, float height,
+	bool DoResizeComponents(const std::vector<std::shared_ptr<Component>> &components, float width, float height,
 	                        const std::string &package, const std::string &label);
 	void ApplyRenames(void);
 	// Snapshots the current pan/zoom and selection into m_boardState -- call before the
@@ -273,6 +311,7 @@ struct BoardView {
 	bool m_componentMoveActive = false;
 	std::shared_ptr<Component> m_componentMoving;
 	ImVec2 m_componentMoveAccum{0.f, 0.f};
+	ImVec2 m_componentMoveUnsnappedCenter{0.f, 0.f};
 	float m_componentMoveRotation = 0.f;
 	int m_componentMoveAxis = 0; // 0 = free, 1 = board X, 2 = board Y
 	struct ComponentMoveNeighbor {
@@ -307,21 +346,10 @@ struct BoardView {
 	std::shared_ptr<Pin> m_padMoving;
 	std::shared_ptr<Component> m_padMoveComp;
 	bool m_showRenameDialog        = false;
-	std::string m_renameType; // "net", "component", "pin", or "pinfunction"
+	std::string m_renameType; // "net", "pin", or "pinfunction"
 	std::string m_renameOriginal;
 	std::string m_renamePinCompOriginal;
 	char m_renameBuf[256]          = {};
-	bool m_showICDetailsDialog = false;
-	std::string m_icDetailsOriginal;
-	char m_icNameBuf[256] = {};
-	char m_icTopMarkBuf[128] = {};
-
-	bool m_showMeasurementDialog        = false;
-	std::string m_measurementCompOriginal;
-	std::string m_measurementRevision;
-	std::string m_measurementValue;
-	bool m_measurementSaveFailed = false;
-
 	bool m_showVoltageDialog          = false;
 	std::string m_voltageDialogNetOriginal;
 	std::string m_voltageDialogNetDisplay;
@@ -372,6 +400,8 @@ struct BoardView {
 	std::string m_contextRevision;
 	void RevisionDialog();
 	bool ComponentIsEmpty(const std::string &original) const;
+	bool ChangeComponentState(const Component &component, const std::string &revision, int state);
+	void RenderComponentStateControls(const Component &component);
 	bool ComponentIsPresentInActiveRevision(const Component *component) const;
 	std::shared_ptr<Component> MakeUserComponent(const BoardState::UserComponent &uc);
 	std::shared_ptr<Pin> MakeUserComponentPin(const std::shared_ptr<Component> &comp, const BoardState::UserComponentPin &pad);
@@ -423,6 +453,15 @@ struct BoardView {
 
 	/* Info/Side Pane */
 	void ShowInfoPane(void);
+	void ShowComponentDetails(const std::shared_ptr<Component> &part);
+	void ShowComponentPins(const std::shared_ptr<Component> &part);
+	struct ComponentInfoEditor {
+		std::weak_ptr<Component> component;
+		ComponentTextEditor manufacturer, partNumber, name, topMark, value;
+		ComponentPropertyEditors properties;
+	};
+	ComponentInfoEditor m_componentInfo;
+	void ShowComponentsBySize();
 
 	bool HighlightedPinIsHovered(void);
 	std::shared_ptr<Pin> m_pinHighlightedHovered    = nullptr;

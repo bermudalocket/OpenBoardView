@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <locale>
 #include <sstream>
 #include <cstdint>
 
@@ -102,6 +103,13 @@ std::vector<std::string> split_string(const std::string &str, char delimeter) {
 		strs.push_back(item);
 	}
 	return strs;
+}
+
+std::string FormatVoltage(double volts) {
+	std::ostringstream text;
+	text.imbue(std::locale::classic());
+	text << volts << " V";
+	return text.str();
 }
 
 std::string FormatMeasurement(const std::string &raw) {

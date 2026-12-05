@@ -259,7 +259,7 @@ void BoardView::WriteBoardJSON(std::ostream &out) {
 		    << "      \"original_refdes\": " << JsonString{original} << ", \"refdes\": " << JsonString{part->name}
 		    << ", \"type\": " << JsonString{TypeName(part->component_type)} << ", \"source\": \"" << source << "\",\n"
 		    << "      \"side\": \"" << SideName(part->board_side) << "\", \"mount_type\": " << JsonString{part->mount_type_str()}
-		    << ", \"dnp\": " << (state.componentEmpty.count(original) != 0);
+		    << ", \"dnp\": " << (state.GetComponentState(original, "") == BoardState::kRevisionEmpty);
 		OptionalString(out, "manufacturer_code", part->mfgcode);
 		OptionalString(out, "ic_name", part->ic_name);
 		OptionalString(out, "top_mark", part->top_mark);

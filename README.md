@@ -111,8 +111,10 @@ $ open ./openboardview.app
 
 ### Set component values by revision
 
-Right-click a component and open **Quick Edit** or click its value. Choose a
-revision under **Value for**. **Board default** supplies the value shown in the
+Right-click a component on the board and open **Quick Edit**.
+The **Details** tab includes values, component type, and population status.
+The **Footprint** tab includes movement, rotation, and package sizes.
+Choose a revision under **Value for**. **Board default** supplies the value shown in the
 combined view and in revisions without a saved override. **Use board default**
 clears the override for the selected revision. The board export includes saved
 overrides in `revision_values`.
@@ -131,8 +133,8 @@ Open a board and choose **File → Export Board as JSON**. The default path appe
   from saved dimensions or the viewer's computed footprint outline.
 - A test pad's saved `package.outline_shape` uses `package.outline` as its
   bounds.
-- Right-click a transistor and choose NPN, PNP, NMOS, PMOS, or Pre-biased BJT
-  in the **Annotations** popover. The saved subtype appears on the footprint.
+- Open **Quick Edit** on a transistor and choose NPN, PNP, NMOS, PMOS, or Pre-biased BJT.
+  The saved subtype appears on the footprint.
   For a pre-biased BJT, enter R1 (input to base) or R2 (base to emitter) in
   resistor notation such as `4.7k` and click **Apply resistor values**. The
   JSON export includes `transistor_subtype` and any entered `transistor_r1`

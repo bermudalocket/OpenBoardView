@@ -34,9 +34,11 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 	Component *&s_ctxComp = context.component;
 	Pin *&s_ctxPin = context.pinEntity;
 	// ── PIN ─────────────────────────────────────────────────────
-	if (has_pin_ctx && s_ctxPin && s_ctxComp && !pin.empty() && !pin_original_num.empty()) {
+	if (has_pin_ctx && s_ctxPin && s_ctxComp && !pin_original_num.empty()) {
 		ImGui::Separator();
-		ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.5f, 1.0f), "Pin: %s", pin.c_str());
+		ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.5f, 1.0f), "Pin: %s", (pin.empty() ? pin_num : pin).c_str());
+		RenderMaxVoltageEditor(context.pinMaxVoltage, pin_owner_original, pin_original_num,
+		    s_ctxComp->name + " pin " + pin_num);
 		// Pin net change
 		{
 			static char net_change_buf[256] = "";

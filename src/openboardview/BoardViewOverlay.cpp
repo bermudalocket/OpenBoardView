@@ -82,7 +82,7 @@ void BoardView::ShowPartList(bool *p_open) {
 		    m_needsRedraw = 1;
 	    },
 	    std::bind(&BoardView::DoRenameComponent, this, std::placeholders::_1, std::placeholders::_2),
-	    [this](const Component &component) { OpenComponentValueDialog(component); },
+	    [this](const Component &component) { OpenQuickEdit(component, QuickEditFocus::Value); },
 	    [this](const Component &component) {
 		    ChangeComponentValue(component, m_boardState.activeRevision, "");
 	    });

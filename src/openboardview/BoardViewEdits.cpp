@@ -13,12 +13,27 @@
 #include <vector>
 
 bool BoardView::ComponentIsEmpty(const std::string &original) const {
-	if (!m_boardState.activeRevision.empty()) {
-		int state = m_boardState.GetRevisionComponentState(m_boardState.activeRevision, original);
-		if (state == BoardState::kRevisionPopulated) return false;
-		if (state == BoardState::kRevisionEmpty) return true;
-	}
-	return m_boardState.componentEmpty.count(original) > 0;
+	return m_boardState.GetComponentState(original, m_boardState.activeRevision) == BoardState::kRevisionEmpty;
+}
+
+bool BoardView::ChangeComponentState(const Component &component, const std::string &revision, int state) {
+	const std::string original = component.original_name;
+	const int previous = revision.empty() ? m_boardState.GetComponentState(original, "")
+	                                      : m_boardState.GetRevisionComponentState(revision, original);
+	if (previous == state) return true;
+	auto apply = [this, original, revision](int value) {
+		bool saved;
+		if (revision.empty()) saved = m_boardState.SetBoardComponentState(original, value);
+		else if (value == BoardState::kRevisionDefault) saved = m_boardState.RemoveRevisionComponentState(revision, original);
+		else saved = m_boardState.SetRevisionComponentState(revision, original, value);
+		if (saved) m_needsRedraw = true;
+		return saved;
+	};
+	if (!apply(state)) return false;
+	std::string label = "Change " + component.name + " status";
+	if (!revision.empty()) label += " for " + revision;
+	PushUndo(label, [apply, previous]() { apply(previous); }, [apply, state]() { apply(state); });
+	return true;
 }
 
 bool BoardView::ComponentIsPresentInActiveRevision(const Component *component) const {
@@ -41,7 +56,7 @@ bool BoardView::ChangeComponentValue(const Component &component, const std::stri
 	if (!apply(value)) return false;
 	std::string label = (value.empty() ? "Clear value: " : "Set value: ") + component.name;
 	if (!revision.empty()) label += " (" + revision + ")";
-	PushUndo(label, [apply, previous]() { apply(previous); }, [apply, value]() { apply(value); });
+	PushCheckedUndo(label, [apply, previous]() { return apply(previous); }, [apply, value]() { return apply(value); });
 	return true;
 }
 
@@ -423,35 +438,17 @@ void BoardView::PushPinNetUndo(const std::string &comp_original, const std::stri
 
 void BoardView::CommitComponentMove() {
 	if (!m_componentMoving) return;
-	std::shared_ptr<Component> comp = m_componentMoving;
-	std::string original = comp->original_name;
-	auto it    = m_boardState.componentOffsets.find(original);
-	float edx  = (it != m_boardState.componentOffsets.end()) ? it->second.dx    : 0.f;
-	float edy  = (it != m_boardState.componentOffsets.end()) ? it->second.dy    : 0.f;
-	float eang = (it != m_boardState.componentOffsets.end()) ? it->second.angle : 0.f;
-	ImVec2 accum = m_componentMoveAccum;
-	float rotAccum = m_componentMoveRotation;
-	m_boardState.SetComponentOffset(original,
-	    edx + accum.x, edy + accum.y,
-	    eang + rotAccum);
-	if (accum.x != 0.f || accum.y != 0.f || rotAccum != 0.f) {
-		PushUndo("Move " + comp->name,
-		    [this, comp, original, accum, rotAccum]() {
-			    MoveComponentBy(comp, -accum.x, -accum.y);
-			    if (rotAccum != 0.f) RotateComponentBy(comp, -rotAccum);
-			    auto it2 = m_boardState.componentOffsets.find(original);
-			    BoardState::ComponentOffset cur = (it2 != m_boardState.componentOffsets.end()) ? it2->second : BoardState::ComponentOffset{};
-			    m_boardState.SetComponentOffset(original, cur.dx - accum.x, cur.dy - accum.y, cur.angle - rotAccum);
-			    m_needsRedraw = true;
-		    },
-		    [this, comp, original, accum, rotAccum]() {
-			    MoveComponentBy(comp, accum.x, accum.y);
-			    if (rotAccum != 0.f) RotateComponentBy(comp, rotAccum);
-			    auto it2 = m_boardState.componentOffsets.find(original);
-			    BoardState::ComponentOffset cur = (it2 != m_boardState.componentOffsets.end()) ? it2->second : BoardState::ComponentOffset{};
-			    m_boardState.SetComponentOffset(original, cur.dx + accum.x, cur.dy + accum.y, cur.angle + rotAccum);
-			    m_needsRedraw = true;
-		    });
+	const auto comp = m_componentMoving;
+	const ImVec2 delta = m_componentMoveAccum;
+	const float angle = m_componentMoveRotation;
+	if (delta.x != 0.f || delta.y != 0.f || angle != 0.f) {
+		const ImVec2 pivot(comp->centerpoint.x - delta.x, comp->centerpoint.y - delta.y);
+		if (!SaveComponentTransform(*comp, delta.x, delta.y, angle, pivot)) {
+			m_dragging_token = 0;
+			m_undoRedoError = "Could not save the move. You can retry.";
+			return;
+		}
+		PushComponentTransformUndo(comp, delta.x, delta.y, angle, "Move " + comp->name);
 	}
 	m_componentMoveAccum    = {0.f, 0.f};
 	m_componentMoveRotation = 0.f;
@@ -471,15 +468,37 @@ void BoardView::CommitComponentMove() {
 	m_needsRedraw           = true;
 }
 
-void BoardView::DoRotateComponent(std::shared_ptr<Component> comp, float angle_deg) {
-	if (!m_board || !comp) return;
-	RotateComponentBy(comp, angle_deg);
-	auto it       = m_boardState.componentOffsets.find(comp->original_name);
-	float ex_dx   = (it != m_boardState.componentOffsets.end()) ? it->second.dx    : 0.f;
-	float ex_dy   = (it != m_boardState.componentOffsets.end()) ? it->second.dy    : 0.f;
-	float ex_ang  = (it != m_boardState.componentOffsets.end()) ? it->second.angle : 0.f;
-	m_boardState.SetComponentOffset(comp->original_name, ex_dx, ex_dy, ex_ang + angle_deg);
+bool BoardView::SaveComponentTransform(const Component &comp, float dx, float dy, float angle, ImVec2 pivot) {
+	const auto saved = m_boardState.componentOffsets.find(comp.original_name);
+	auto next = saved != m_boardState.componentOffsets.end() ? saved->second : BoardState::ComponentOffset{};
+	next.dx += dx;
+	next.dy += dy;
+	next.angle += angle;
+	return m_boardState.SetComponentOffset(comp.original_name, next, pivot.x, pivot.y);
+}
+
+bool BoardView::DoTransformComponent(const std::shared_ptr<Component> &comp, float dx, float dy, float angle) {
+	if (!SaveComponentTransform(*comp, dx, dy, angle, comp->centerpoint)) return false;
+	if (dx != 0.f || dy != 0.f) MoveComponentBy(comp, dx, dy);
+	if (angle != 0.f) RotateComponentBy(comp, angle);
 	m_needsRedraw = true;
+	return true;
+}
+
+void BoardView::PushComponentTransformUndo(const std::shared_ptr<Component> &comp, float dx, float dy,
+                                          float angle, const std::string &label) {
+	PushCheckedUndo(label,
+	    [this, comp, dx, dy, angle]() { return DoTransformComponent(comp, -dx, -dy, -angle); },
+	    [this, comp, dx, dy, angle]() { return DoTransformComponent(comp, dx, dy, angle); });
+}
+
+void BoardView::TransformComponentWithUndo(const std::shared_ptr<Component> &comp, float dx, float dy,
+                                          float angle, const std::string &label) {
+	if (DoTransformComponent(comp, dx, dy, angle)) {
+		PushComponentTransformUndo(comp, dx, dy, angle, label);
+	} else {
+		m_undoRedoError = "Could not save the component transform. You can retry.";
+	}
 }
 
 void BoardView::PushUndo(const std::string &label, std::function<void()> undo, std::function<void()> redo) {
@@ -618,6 +637,11 @@ void BoardView::ApplyRenames() {
 		if (it != m_boardState.componentICDetails.end()) {
 			comp->ic_name = it->second.name;
 			comp->top_mark = it->second.topMark;
+		}
+		auto source = m_boardState.componentSources.find(comp->original_name);
+		if (source != m_boardState.componentSources.end()) {
+			comp->manufacturer = source->second.manufacturer;
+			comp->part_number = source->second.partNumber;
 		}
 	}
 	// Migration: boards renamed under the pre-consolidation code path kept their original
@@ -1055,18 +1079,44 @@ void BoardView::DoRenameComponent(const std::string &original, const std::string
 	scparts.setDictionary(partnames);
 }
 
-void BoardView::DoSetComponentICDetails(const std::string &original, const std::string &name, const std::string &topMark) {
-	if (!m_board) return;
+bool BoardView::DoSetComponentICDetails(const std::string &original, const BoardState::ICDetails &details) {
+	if (!m_board) return false;
 	for (auto &comp : m_board->Components()) {
-		if (comp->original_name == original) {
-			comp->ic_name = name;
-			comp->top_mark = topMark;
-			break;
-		}
+		if (comp->original_name != original) continue;
+		if (!m_boardState.SetComponentICDetails(original, details.name, details.topMark)) return false;
+		comp->ic_name = details.name;
+		comp->top_mark = details.topMark;
+		m_needsRedraw = true;
+		return true;
 	}
-	if (name.empty() && topMark.empty()) m_boardState.RemoveComponentICDetails(original);
-	else m_boardState.SetComponentICDetails(original, name, topMark);
-	m_needsRedraw = true;
+	return false;
+}
+
+bool BoardView::ChangeComponentICDetails(const std::string &original, const BoardState::ICDetails &details) {
+	const auto found = m_boardState.componentICDetails.find(original);
+	const auto previous = found == m_boardState.componentICDetails.end() ? BoardState::ICDetails{} : found->second;
+	if (details.name == previous.name && details.topMark == previous.topMark) return true;
+	if (!DoSetComponentICDetails(original, details)) return false;
+	PushCheckedUndo("Set component identification: " + original,
+	    [this, original, previous]() { return DoSetComponentICDetails(original, previous); },
+	    [this, original, details]() { return DoSetComponentICDetails(original, details); });
+	return true;
+}
+
+bool BoardView::ChangeComponentSource(const std::shared_ptr<Component> &component, const BoardState::ComponentSource &source) {
+	const BoardState::ComponentSource previous{component->manufacturer, component->part_number};
+	if (source.manufacturer == previous.manufacturer && source.partNumber == previous.partNumber) return true;
+	auto apply = [this, component](const BoardState::ComponentSource &next) {
+		if (!m_boardState.SetComponentSource(component->original_name, next)) return false;
+		component->manufacturer = next.manufacturer;
+		component->part_number = next.partNumber;
+		m_needsRedraw = true;
+		return true;
+	};
+	if (!apply(source)) return false;
+	PushCheckedUndo("Set manufacturer or part number: " + component->name,
+	    [apply, previous]() { return apply(previous); }, [apply, source]() { return apply(source); });
+	return true;
 }
 
 void BoardView::DoSetComponentType(const std::string &original, EComponentType type) {
@@ -1085,12 +1135,7 @@ void BoardView::ApplyStickyType(std::shared_ptr<Component> comp) {
 	const char *prefix = kStickyTypes[m_stickyTypeIdx].prefix;
 	std::string original = comp->original_name;
 	if (!prefix) {
-		bool wasEmpty = m_boardState.componentEmpty.count(original) > 0;
-		if (wasEmpty) return; // already empty -- nothing to undo
-		m_boardState.SetComponentEmpty(original);
-		PushUndo("Mark empty: " + comp->name,
-		    [this, original]() { m_boardState.RemoveComponentEmpty(original); },
-		    [this, original]() { m_boardState.SetComponentEmpty(original); });
+		ChangeComponentState(*comp, "", BoardState::kRevisionEmpty);
 		return;
 	}
 	const std::string &name = comp->name;

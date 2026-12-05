@@ -78,6 +78,74 @@ void BoardView::Pan(int direction, int amount) {
 	m_needsRedraw       = true;
 }
 
+void BoardView::DragComponentBy(ImVec2 delta) {
+	m_componentMoveSnapTarget.reset();
+	m_componentMoveSpacingSnap = false;
+	m_componentMoveEdgeSnap = false;
+	if (m_componentMoveAxis != 0) {
+		const bool horizontal = m_componentMoveAxis == 1;
+		// Track the pointer's movement independently of the snapped preview.
+		if (horizontal) m_componentMoveUnsnappedCenter.x += delta.x;
+		else m_componentMoveUnsnappedCenter.y += delta.y;
+		ImVec2 target = m_componentMoveUnsnappedCenter;
+		float &along = horizontal ? target.x : target.y;
+		float &across = horizontal ? target.y : target.x;
+
+		const float snapDistance = 8.f / m_scale;
+		float bestDistance = snapDistance;
+		for (const auto &neighbor : m_componentMoveNeighbors) {
+			const float center = horizontal ? neighbor.x : neighbor.y;
+			const float distance = fabsf(center - along);
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				m_componentMoveSnapTarget = neighbor.component;
+				m_componentMoveSnapValue = center;
+			}
+		}
+		for (const auto &candidate : m_componentMoveEdgeSnaps) {
+			const float distance = fabsf(candidate.targetValue - along);
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				m_componentMoveSnapTarget = candidate.component;
+				m_componentMoveSnapValue = candidate.targetValue;
+				m_componentMoveSnapGuideValue = candidate.guideValue;
+				m_componentMoveEdgeSnap = true;
+			}
+		}
+		for (const auto &candidate : m_componentMoveSpacingCandidates) {
+			const float distance = fabsf(candidate.targetValue - along);
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				m_componentMoveSnapTarget.reset();
+				m_componentMoveEdgeSnap = false;
+				m_componentMoveSnapValue = candidate.targetValue;
+				m_componentMoveSpacingSnap = true;
+				m_componentMoveSpacingFirst = candidate.first;
+				m_componentMoveSpacingSecond = candidate.second;
+			}
+		}
+		if (m_componentMoveSnapTarget || m_componentMoveSpacingSnap) along = m_componentMoveSnapValue;
+		if (m_componentMoveSpacingSnap) {
+			const ImVec2 &first = m_componentMoveSpacingFirst->centerpoint;
+			const ImVec2 &second = m_componentMoveSpacingSecond->centerpoint;
+			const float firstAcross = horizontal ? first.y : first.x;
+			const float secondAcross = horizontal ? second.y : second.x;
+			const auto &low = m_componentMoving->omin;
+			const auto &high = m_componentMoving->omax;
+			const float halfWidth = (horizontal ? high.y - low.y : high.x - low.x) * 0.5f;
+			// Stay within the same row or column and use an existing center so
+			// repeated snaps don't shift the line as more components are added.
+			if (fabsf(firstAcross - secondAcross) <= std::min(snapDistance, halfWidth) &&
+			    fabsf(firstAcross - across) <= halfWidth)
+				across = firstAcross;
+		}
+		delta = ImVec2(target.x - m_componentMoving->centerpoint.x, target.y - m_componentMoving->centerpoint.y);
+	}
+	MoveComponentBy(m_componentMoving, delta.x, delta.y);
+	m_componentMoveAccum.x += delta.x;
+	m_componentMoveAccum.y += delta.y;
+}
+
 /*
  * This HandleInput() function isn't actually a generic input handler
  * it's meant specifically for the board draw surface only.  The inputs
@@ -178,71 +246,7 @@ void BoardView::HandleInput() {
 					ImVec2 delta = ImGui::GetMouseDragDelta();
 					if (abs(delta.x) < 500 && abs(delta.y) < 500) {
 						ImGui::ResetMouseDragDelta();
-						ImVec2 bd = ScreenToCoord(delta.x, delta.y, 0);
-						if (m_componentMoveAxis == 1) bd.y = 0.f;
-						else if (m_componentMoveAxis == 2) bd.x = 0.f;
-						MoveComponentBy(m_componentMoving, bd.x, bd.y);
-						m_componentMoveSnapTarget.reset();
-						m_componentMoveSpacingSnap = false;
-						m_componentMoveEdgeSnap = false;
-						if (m_componentMoveAxis != 0) {
-							const float snapDistance = 8.f / m_scale;
-							float bestDistance = snapDistance;
-							for (const auto &neighbor : m_componentMoveNeighbors) {
-								float target = (m_componentMoveAxis == 1) ? neighbor.x : neighbor.y;
-								float current = (m_componentMoveAxis == 1) ? m_componentMoving->centerpoint.x : m_componentMoving->centerpoint.y;
-								float distance = fabsf(target - current);
-								if (distance < bestDistance) {
-									bestDistance = distance;
-									m_componentMoveSnapTarget = neighbor.component;
-									m_componentMoveSnapValue = target;
-									m_componentMoveEdgeSnap = false;
-								}
-							}
-							for (const auto &candidate : m_componentMoveEdgeSnaps) {
-								float current = (m_componentMoveAxis == 1) ? m_componentMoving->centerpoint.x : m_componentMoving->centerpoint.y;
-								float distance = fabsf(candidate.targetValue - current);
-								if (distance < bestDistance) {
-									bestDistance = distance;
-									m_componentMoveSnapTarget = candidate.component;
-									m_componentMoveSnapValue = candidate.targetValue;
-									m_componentMoveSnapGuideValue = candidate.guideValue;
-									m_componentMoveEdgeSnap = true;
-								}
-							}
-							for (const auto &candidate : m_componentMoveSpacingCandidates) {
-								float current = (m_componentMoveAxis == 1) ? m_componentMoving->centerpoint.x : m_componentMoving->centerpoint.y;
-								float distance = fabsf(candidate.targetValue - current);
-								if (distance < bestDistance) {
-									bestDistance = distance;
-									m_componentMoveSnapTarget.reset();
-									m_componentMoveEdgeSnap = false;
-									m_componentMoveSnapValue = candidate.targetValue;
-									m_componentMoveSpacingSnap = true;
-									m_componentMoveSpacingFirst = candidate.first;
-									m_componentMoveSpacingSecond = candidate.second;
-								}
-							}
-							if (m_componentMoveSnapTarget) {
-								float correction = m_componentMoveSnapValue -
-								    ((m_componentMoveAxis == 1) ? m_componentMoving->centerpoint.x : m_componentMoving->centerpoint.y);
-								if (m_componentMoveAxis == 1) bd.x += correction;
-								else bd.y += correction;
-								MoveComponentBy(m_componentMoving,
-								    m_componentMoveAxis == 1 ? correction : 0.f,
-								    m_componentMoveAxis == 2 ? correction : 0.f);
-							} else if (m_componentMoveSpacingSnap) {
-								float correction = m_componentMoveSnapValue -
-								    ((m_componentMoveAxis == 1) ? m_componentMoving->centerpoint.x : m_componentMoving->centerpoint.y);
-								if (m_componentMoveAxis == 1) bd.x += correction;
-								else bd.y += correction;
-								MoveComponentBy(m_componentMoving,
-								    m_componentMoveAxis == 1 ? correction : 0.f,
-								    m_componentMoveAxis == 2 ? correction : 0.f);
-							}
-						}
-						m_componentMoveAccum.x += bd.x;
-						m_componentMoveAccum.y += bd.y;
+						DragComponentBy(ScreenToCoord(delta.x, delta.y, 0));
 						m_draggingLastFrame = true;
 						m_needsRedraw       = true;
 					}
@@ -273,6 +277,7 @@ void BoardView::HandleInput() {
 					m_componentMoving = selected;
 					m_componentMoveActive = true;
 					m_componentMoveAccum = {0.f, 0.f};
+					m_componentMoveUnsnappedCenter = selected->centerpoint;
 					m_componentMoveRotation = 0.f;
 					m_componentMoveAxis = axis;
 					m_componentMoveNeighbors.clear();
@@ -476,7 +481,8 @@ void BoardView::HandleInput() {
 								m_pinHighlighted.resize(0);
 							}
 							m_pinSelected->component->visualmode = m_pinSelected->component->CVMSelected;
-							m_partHighlighted.push_back(m_pinSelected->component);
+							if (!contains(m_pinSelected->component, m_partHighlighted))
+								m_partHighlighted.push_back(m_pinSelected->component);
 						}
 
 						if (m_pinSelected == nullptr) {
@@ -497,6 +503,7 @@ void BoardView::HandleInput() {
 										if (!partInList) {
 											m_partHighlighted.push_back(part);
 											part->visualmode = part->CVMSelected;
+											m_componentInfo = {};
 										} else {
 											remove(part, m_partHighlighted);
 											part->visualmode = part->CVMNormal;
@@ -508,10 +515,8 @@ void BoardView::HandleInput() {
 										}
 										m_partHighlighted.resize(0);
 										m_pinHighlighted.resize(0);
-										if (!partInList) {
-											m_partHighlighted.push_back(part);
-											part->visualmode = part->CVMSelected;
-										}
+										m_partHighlighted.push_back(part);
+										part->visualmode = part->CVMSelected;
 									}
 								} // if hit
 							}     // for each part on the board

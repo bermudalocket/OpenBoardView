@@ -1,8 +1,11 @@
 #include "widgets.h"
 
+#include <algorithm>
 #include <string>
 
+#include "DPI.h"
 #include "imgui/imgui.h"
+#include "imgui/misc/cpp/imgui_stdlib.h"
 
 void RightAlignedText(const char *t, int w) {
 	ImVec2 s = ImGui::CalcTextSize(t);
@@ -44,4 +47,25 @@ bool MenuItemWithCheckbox(const std::string &label, const std::string &shortcut,
 	}
 
 	return ret;
+}
+
+bool TextFieldWithApply(const char *label, const char *hint, std::string &draft,
+                        const std::string &saved, bool stacked, const char *&error) {
+	ImGui::PushID(label);
+	float width = DPIF(190);
+	if (stacked) {
+		ImGui::TextWrapped("%s", label);
+		const ImGuiStyle &style = ImGui::GetStyle();
+		const float applyWidth = ImGui::CalcTextSize("Apply").x + 2.f * style.FramePadding.x;
+		width = std::max(1.f, ImGui::GetContentRegionAvail().x - applyWidth - style.ItemSpacing.x);
+	}
+	ImGui::SetNextItemWidth(width);
+	const bool enter = ImGui::InputTextWithHint(stacked ? "##field" : label, hint, &draft, ImGuiInputTextFlags_EnterReturnsTrue);
+	if (ImGui::IsItemEdited()) error = nullptr;
+	ImGui::SameLine();
+	ImGui::BeginDisabled(draft == saved);
+	const bool apply = ImGui::SmallButton("Apply");
+	ImGui::EndDisabled();
+	ImGui::PopID();
+	return (enter || apply) && draft != saved;
 }

@@ -176,6 +176,9 @@ struct Component : BoardElement {
 
 	// Part manufacturing code (aka. part number).
 	std::string mfgcode;
+	std::string manufacturer;
+	std::string part_number;
+	const std::string &PartNumber() const { return part_number.empty() ? mfgcode : part_number; }
 	// User-entered IC identification, separate from the board-file REFDES and MFG code.
 	std::string ic_name;
 	std::string top_mark;

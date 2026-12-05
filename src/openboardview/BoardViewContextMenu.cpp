@@ -60,7 +60,7 @@ void BoardView::ContextMenu(void) {
 		if (m_showContextMenu) {
 			contextbuf[0]      = 0;
 			m_showContextMenu  = false;
-			context.transistorOriginal.clear();
+			context.pinMaxVoltage = {};
 			for (auto &ann : m_annotations.annotations) ann.hovered = false;
 		}
 
