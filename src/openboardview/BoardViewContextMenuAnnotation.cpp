@@ -26,7 +26,7 @@ void BoardView::RenderAnnotationContextMenu(ContextMenuState &context, double tx
 	char (&contextbuf)[10240] = context.annotationBuffer;
 	char (&contextbufnew)[10240] = context.newAnnotationBuffer;
 	std::string &pin = context.pin;
-	std::string &partn = context.componentName;
+	const std::string partn = context.component ? context.component->name : "";
 	std::string &net = context.netName;
 	// ── ANNOTATION ──────────────────────────────────────────────
 	{
@@ -46,7 +46,7 @@ void BoardView::RenderAnnotationContextMenu(ContextMenuState &context, double tx
 				            ann.pin.c_str(),
 				            ann.part.size() && ann.pin.size() ? ']' : ' ');
 				ImGui::InputTextMultiline("##annotationedit", contextbuf, sizeof(contextbuf),
-				    ImVec2(DPI(600), ImGui::GetTextLineHeight() * 4), 0, NULL, contextbuf);
+				    ImVec2(-1.f, ImGui::GetTextLineHeight() * 4), 0, NULL, contextbuf);
 				// Alignment buttons — take effect immediately without pressing Update
 				ImGui::Text("Align:"); ImGui::SameLine();
 				{
@@ -91,7 +91,7 @@ void BoardView::RenderAnnotationContextMenu(ContextMenuState &context, double tx
 		}
 		if (m_annotationnew_retain) {
 			ImGui::InputTextMultiline("##annotationnew", contextbufnew, sizeof(contextbufnew),
-			    ImVec2(DPI(600), ImGui::GetTextLineHeight() * 4), 0, NULL, contextbufnew);
+			    ImVec2(-1.f, ImGui::GetTextLineHeight() * 4), 0, NULL, contextbufnew);
 			if (ImGui::Button("Apply##1") || keybindings.isPressed("Validate")) {
 				m_annotationnew_retain = false;
 				// Default label position: 80 screen-pixels up-right in board space

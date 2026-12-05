@@ -6,12 +6,10 @@
 #include <algorithm>
 
 PartList::PartList(std::function<void(std::shared_ptr<Component>)> cbPartFocused,
-                   std::function<void(const Component &)> cbQuickEdit,
-                   std::function<void(const Component &)> cbRename,
-                   std::function<void(const Component &)> cbEditMeasurement,
+                   std::function<void(const std::shared_ptr<Component> &)> cbRename,
+                   std::function<void(const std::shared_ptr<Component> &)> cbEditMeasurement,
                    std::function<void(const Component &)> cbClearMeasurement) {
 	cbPartFocused_     = cbPartFocused;
-	cbQuickEdit_       = cbQuickEdit;
 	cbRename_          = cbRename;
 	cbEditMeasurement_ = cbEditMeasurement;
 	cbClearMeasurement_ = cbClearMeasurement;
@@ -75,9 +73,8 @@ void PartList::Draw(Board *board, const BoardState &state, size_t boardVersion) 
 						ImGui::TextDisabled("(original: %s)", comp->original_name.c_str());
 					}
 					ImGui::Separator();
-					if (ImGui::MenuItem("Quick Edit...") && cbQuickEdit_) cbQuickEdit_(*comp);
-					if (ImGui::MenuItem("Rename...") && cbRename_) cbRename_(*comp);
-					if (ImGui::MenuItem("Set value...") && cbEditMeasurement_) cbEditMeasurement_(*comp);
+					if (ImGui::MenuItem("Rename...") && cbRename_) cbRename_(comp);
+					if (ImGui::MenuItem("Set value...") && cbEditMeasurement_) cbEditMeasurement_(comp);
 					const auto &assigned = state.GetAssignedComponentMeasurement(comp->original_name, state.activeRevision);
 					const char *clearLabel = state.activeRevision.empty() ? "Clear measurement" : "Use board default";
 					if (!assigned.empty() && ImGui::MenuItem(clearLabel) && cbClearMeasurement_) cbClearMeasurement_(*comp);

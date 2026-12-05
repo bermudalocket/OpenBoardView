@@ -399,20 +399,9 @@ void BoardView::HandleInput() {
 				m_draggingLastFrame = false;
 				m_needsRedraw       = true;
 			} else if (m_lastFileOpenWasInvalid == false) {
-				// Conext menu
+				// Context menu
 				if (!m_lastFileOpenWasInvalid && m_file && m_board && ImGui::IsMouseClicked(1)) {
-					if (config.showAnnotations) {
-						// Build context menu here, for annotations and inspection
-						//
-						ImVec2 spos = ImGui::GetMousePos();
-						if (AnnotationIsHovered()) m_annotation_clicked_id = m_annotation_last_hovered;
-
-						m_annotationedit_retain = false;
-						m_showContextMenu       = true;
-						m_showContextMenuPos    = spos;
-						m_needsRedraw           = true;
-						if (debug) fprintf(stderr, "context click request at (%f %f)\n", spos.x, spos.y);
-					}
+					OpenBoardContextMenu(ImGui::GetMousePos());
 
 					// Flip the board with the middle click (unless it was just used to pan)
 				} else if (!m_lastFileOpenWasInvalid && m_file && m_board && ImGui::IsMouseReleased(2)) {

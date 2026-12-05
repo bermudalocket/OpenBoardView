@@ -268,25 +268,9 @@ void BoardView::RenderComponentStateControls(const Component &component) {
 
 void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVec2 &pos) {
 	char (&contextbufnew)[10240] = context.newAnnotationBuffer;
-	std::string &partn = context.componentName;
-	Component *&s_ctxComp = context.component;
+	const auto &s_ctxComp = context.component;
 	// ── COMPONENT ───────────────────────────────────────────────
-	if (s_ctxComp && !partn.empty()) {
-		ImGui::Separator();
-		ImGui::TextColored(ImVec4(0.6f, 0.85f, 1.0f, 1.0f), "Component: %s", partn.c_str());
-		const auto &value = m_boardState.GetComponentMeasurement(s_ctxComp->original_name);
-		const std::string valueLabel = (value.empty() ? "Set value" : "Value: " + value) + "###edit_component_value";
-		const bool edit = ImGui::Button("Quick Edit...");
-		ImGui::SameLine();
-		const bool editValue = ImGui::Button(valueLabel.c_str());
-		if (edit || editValue) {
-			OpenQuickEdit(*s_ctxComp, editValue ? QuickEditFocus::Value : QuickEditFocus::Default);
-			contextbufnew[0] = 0;
-			m_annotationnew_retain = false;
-			m_annotationedit_retain = false;
-			ImGui::CloseCurrentPopup();
-			return;
-		}
+	if (s_ctxComp && !s_ctxComp->name.empty()) {
 		if (!s_ctxComp->is_dummy() && (s_ctxComp->component_type == kComponentTypeTestPad ||
 		    m_boardState.testPadOutlines.count(s_ctxComp->original_name) ||
 		    std::any_of(s_ctxComp->pins.begin(), s_ctxComp->pins.end(),
@@ -342,7 +326,7 @@ void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVe
 			std::vector<std::shared_ptr<Component>> candidates;
 			for (auto &neighbor : m_board->Components()) candidates.push_back(neighbor);
 			for (auto &neighbor : candidates) {
-				if (neighbor.get() == s_ctxComp || neighbor->pins.size() != 1 || !BoardElementIsVisible(neighbor)) continue;
+				if (neighbor == s_ctxComp || neighbor->pins.size() != 1 || !BoardElementIsVisible(neighbor)) continue;
 				auto otherTerminal = neighbor->pins.front();
 				float dx = otherTerminal->position.x - terminal->position.x;
 				float dy = otherTerminal->position.y - terminal->position.y;

@@ -93,7 +93,6 @@ void BoardView::Update() {
 		SearchComponent();
 		ContextMenu();
 		RenameDialog();
-		QuickEditDialog();
 		VoltageDialog();
 		CxnExportDialog();
 		FineTuneDialog();
@@ -399,10 +398,6 @@ void BoardView::Update() {
 		}
 		ImGui::PopItemWidth();
 		*/
-
-		if (m_showContextMenu && m_file && config.showAnnotations) {
-			ImGui::OpenPopup("Annotations");
-		}
 
 		if (m_showRenameDialog && m_file) {
 			ImGui::OpenPopup("Rename##rendiag");

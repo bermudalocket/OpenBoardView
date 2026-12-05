@@ -1859,8 +1859,6 @@ int BoardView::AnnotationIsHovered(void) {
 		i++;
 	}
 
-	if (!is_hovered) m_annotation_clicked_id = -1;
-
 	return is_hovered;
 }
 
