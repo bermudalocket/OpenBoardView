@@ -124,12 +124,24 @@ struct BoardView {
 	void DrawDiamond(ImDrawList *draw, ImVec2 c, double r, uint32_t color);
 	void DrawHex(ImDrawList *draw, ImVec2 c, double r, uint32_t color);
 	void DrawBox(ImDrawList *draw, ImVec2 c, double r, uint32_t color);
+	struct SearchPreview {
+		std::string query;
+		SearchMode mode = SearchMode::Sub;
+		bool components = false, nets = false, details = false;
+		size_t partVersion = 0, netVersion = 0, detailsVersion = 0;
+		SharedVector<Component> parts;
+		SharedVector<Net> networks;
+		std::vector<std::string> suggestedParts, suggestedNets;
+
+		bool HasMatches() const { return !parts.empty() || !networks.empty(); }
+	};
+	std::array<SearchPreview, 3> m_searchPreviews;
+	size_t m_searchDetailsVersion = 0;
+	const SearchPreview &UpdateSearchPreview(int column);
 	template <class T>
-	void ShowSearchResults(std::vector<T> results, char *search, int &limit, void (BoardView::*onSelect)(const char *));
-	void SearchColumnGenerate(const std::string &title,
-	                          std::pair<SharedVector<Component>, SharedVector<Net>> results,
-	                          char *search,
-	                          int limit);
+	bool ShowSearchResults(const std::vector<T> &results, char *search, size_t limit,
+	                       void (BoardView::*onSelect)(const char *));
+	void SearchColumnGenerate(const std::string &title, const SearchPreview &results, char *search);
 	void Preferences(void);
 	bool AnyItemVisible(void);
 	void ThemeSetStyle(const char *name);
@@ -605,7 +617,6 @@ struct BoardView {
 	void SearchNetNoClear(const char *net);
 	void SearchCompound(const char *item);
 	void SearchCompoundNoClear(const char *item);
-	std::pair<SharedVector<Component>, SharedVector<Net>> SearchPartsAndNets(const char *search, int limit);
 
 	void SetLastFileOpenName(const std::string &name);
 	void FlipBoard(int mode = 0);

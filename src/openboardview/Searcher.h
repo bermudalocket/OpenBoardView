@@ -13,14 +13,15 @@ class Searcher {
 	SharedVector<Net> m_nets;
 	SharedVector<Component> m_parts;
 
-	template<class T> std::vector<T> searchFor(const std::string& search, std::vector<T> v,  int limit);
+	template<class T> std::vector<T> searchFor(const std::string& search, const std::vector<T> &v,  int limit);
 	bool strstrModeSearch(const std::string &strhaystack, const std::string &strneedle);
 public:
-	void setNets(SharedVector<Net> nets);
-	void setParts(SharedVector<Component> components);
+	void setNets(const SharedVector<Net> &nets);
+	void setParts(const SharedVector<Component> &components);
 
 	bool isMode(SearchMode sm);
 	void setMode(SearchMode sm);
+	SearchMode mode() const { return m_searchMode; }
 	SharedVector<Component> parts(const std::string& search, int limit);
 	SharedVector<Component> parts(const std::string& search);
 	SharedVector<Net> nets(const std::string& search, int limit);

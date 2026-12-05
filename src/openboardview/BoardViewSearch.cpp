@@ -7,12 +7,38 @@
 #include <string>
 #include <vector>
 
-std::pair<SharedVector<Component>, SharedVector<Net>> BoardView::SearchPartsAndNets(const char *search, int limit) {
-	SharedVector<Component> parts;
-	SharedVector<Net> nets;
-	if (m_searchComponents) parts = searcher.parts(search, limit);
-	if (m_searchNets) nets = searcher.nets(search, limit);
-	return {parts, nets};
+namespace {
+constexpr size_t kSearchResultLimit = 30;
+}
+
+const BoardView::SearchPreview &BoardView::UpdateSearchPreview(int column) {
+	auto &preview = m_searchPreviews[column];
+	const char *query = m_search[column];
+	const auto mode = searcher.mode();
+	const bool details = searcher.configSearchDetails();
+	if (preview.query == query && preview.mode == mode && preview.components == m_searchComponents &&
+	    preview.nets == m_searchNets && preview.details == details &&
+	    preview.partVersion == m_partListVersion && preview.netVersion == m_netListVersion &&
+	    (!details || preview.detailsVersion == m_searchDetailsVersion)) return preview;
+
+	preview = {};
+	preview.query = query;
+	preview.mode = mode;
+	preview.components = m_searchComponents;
+	preview.nets = m_searchNets;
+	preview.details = details;
+	preview.partVersion = m_partListVersion;
+	preview.netVersion = m_netListVersion;
+	preview.detailsVersion = m_searchDetailsVersion;
+	if (preview.query.empty()) return preview;
+
+	if (preview.components) preview.parts = searcher.parts(query, kSearchResultLimit);
+	if (preview.nets) preview.networks = searcher.nets(query, kSearchResultLimit);
+	if (!preview.HasMatches()) {
+		if (preview.components) preview.suggestedParts = scparts.suggest(query, kSearchResultLimit);
+		if (preview.nets) preview.suggestedNets = scnets.suggest(query, kSearchResultLimit);
+	}
+	return preview;
 }
 
 const char *getcname(const std::string &name) {
@@ -25,48 +51,48 @@ const char *getcname(const T &t) {
 }
 
 template <class T>
-void BoardView::ShowSearchResults(std::vector<T> results, char *search, int &limit, void (BoardView::*onSelect)(const char *)) {
-	for (auto &r : results) {
-		const char *cname = getcname(r);
-		if (ImGui::Selectable(cname, false)) {
-			(this->*onSelect)(cname);
-			snprintf(search, 128, "%s", cname);
-			limit = 0;
+bool BoardView::ShowSearchResults(const std::vector<T> &results, char *search, size_t limit,
+                                  void (BoardView::*onSelect)(const char *)) {
+	for (size_t i = 0; i < std::min(results.size(), limit); ++i) {
+		const char *name = getcname(results[i]);
+		ImGui::PushID(static_cast<int>(i));
+		const bool selected = ImGui::Selectable(name, false);
+		ImGui::PopID();
+		if (selected) {
+			const std::string selectedName = name;
+			(this->*onSelect)(selectedName.c_str());
+			snprintf(search, 128, "%s", selectedName.c_str());
+			return true;
 		}
-		limit--;
 	}
+	return false;
 }
 
-void BoardView::SearchColumnGenerate(const std::string &title,
-                                     std::pair<SharedVector<Component>, SharedVector<Net>> results,
-                                     char *search,
-                                     int limit) {
-	if (ImGui::BeginListBox(title.c_str())) {
-
-		if (m_searchComponents) {
-			if (results.first.empty() && (!m_searchNets || results.second.empty())) { // show suggestions only if there is no result at all
-				auto s = scparts.suggest(search);
-				if (s.size() > 0) {
-					ImGui::Text("Did you mean...");
-					ShowSearchResults(s, search, limit, &BoardView::FindComponent);
-				}
-			} else
-				ShowSearchResults(results.first, search, limit, &BoardView::FindComponent);
+void BoardView::SearchColumnGenerate(const std::string &title, const SearchPreview &results, char *search) {
+	if (!ImGui::BeginListBox(title.c_str())) return;
+	if (results.HasMatches()) {
+		ImGui::PushID("parts");
+		const bool selected = ShowSearchResults(results.parts, search, kSearchResultLimit, &BoardView::FindComponent);
+		ImGui::PopID();
+		if (!selected) {
+			ImGui::PushID("nets");
+			ShowSearchResults(results.networks, search, kSearchResultLimit, &BoardView::FindNet);
+			ImGui::PopID();
 		}
-
-		if (m_searchNets) {
-			if (results.second.empty() && (!m_searchComponents || results.first.empty())) {
-				auto s = scnets.suggest(search);
-				if (s.size() > 0) {
-					ImGui::Text("Did you mean...");
-					ShowSearchResults(s, search, limit, &BoardView::FindNet);
-				}
-			} else
-				ShowSearchResults(results.second, search, limit, &BoardView::FindNet);
+	} else if (!results.suggestedParts.empty() || !results.suggestedNets.empty()) {
+		ImGui::TextUnformatted("Did you mean...");
+		const auto reserved = std::min(results.suggestedNets.size(), kSearchResultLimit / 2);
+		const auto parts = std::min(results.suggestedParts.size(), kSearchResultLimit - reserved);
+		ImGui::PushID("parts");
+		const bool selected = ShowSearchResults(results.suggestedParts, search, parts, &BoardView::FindComponent);
+		ImGui::PopID();
+		if (!selected) {
+			ImGui::PushID("nets");
+			ShowSearchResults(results.suggestedNets, search, kSearchResultLimit - parts, &BoardView::FindNet);
+			ImGui::PopID();
 		}
-
-		ImGui::EndListBox();
 	}
+	ImGui::EndListBox();
 }
 
 void BoardView::SearchComponent(void) {
@@ -158,17 +184,12 @@ void BoardView::SearchComponent(void) {
 
 			ImGui::PushItemWidth(-1);
 
-			bool textNonEmpty = m_search[i][0] != '\0';                            // Text typed in the search box
-			auto results      = SearchPartsAndNets(m_search[i], 30);               // Perform the search for both nets and parts
-			bool hasResults   = !results.first.empty() || !results.second.empty(); // We found some nets or some parts
-
-			if (textNonEmpty && !hasResults) ImGui::PushStyleColor(ImGuiCol_FrameBg, 0xFF6666FF);
-			bool textChanged =
-			    ImGui::InputText(searchLabel.c_str(),
-			                     m_search[i],
-			                     128,
-			                     ImGuiInputTextFlags_CharsNoBlank | (m_search[i][0] ? ImGuiInputTextFlags_AutoSelectAll : 0));
-			if (textNonEmpty && !hasResults) ImGui::PopStyleColor();
+			const auto &preview = m_searchPreviews[i];
+			const bool miss = m_search[i][0] && preview.query == m_search[i] && !preview.HasMatches();
+			if (miss) ImGui::PushStyleColor(ImGuiCol_FrameBg, 0xFF6666FF);
+			const bool textChanged = ImGui::InputText(searchLabel.c_str(), m_search[i], sizeof(m_search[i]),
+			    ImGuiInputTextFlags_CharsNoBlank | (m_search[i][0] ? ImGuiInputTextFlags_AutoSelectAll : 0));
+			if (miss) ImGui::PopStyleColor();
 			if (ImGui::IsItemActivated()) {
 				// user activates another column
 				m_active_search_column = i;
@@ -188,7 +209,8 @@ void BoardView::SearchComponent(void) {
 			} // set keyboard focus back to active colun input-text after other type of element was clicked
 
 			ImGui::PushItemWidth(-1);
-			if (textNonEmpty) SearchColumnGenerate("##SC" + ui_number, results, m_search[i], 30);
+			const auto &results = UpdateSearchPreview(i);
+			if (!results.query.empty()) SearchColumnGenerate("##SC" + ui_number, results, m_search[i]);
 			ImGui::PopItemWidth();
 			if (i == 1)
 				ImGui::PushItemWidth(DPI(500));
@@ -223,4 +245,5 @@ void BoardView::SearchComponent(void) {
 void BoardView::ResetSearch() {
 	for (int i = 0; i < 3; i++) m_search[i][0] = '\0';
 	m_active_search_column = 0;
+	m_searchPreviews = {};
 }

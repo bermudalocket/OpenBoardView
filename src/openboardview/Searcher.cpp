@@ -1,11 +1,11 @@
 #include "platform.h"
 #include "Searcher.h"
 
-void Searcher::setNets(SharedVector<Net> nets) {
+void Searcher::setNets(const SharedVector<Net> &nets) {
 	this->m_nets = nets;
 }
 
-void Searcher::setParts(SharedVector<Component> components) {
+void Searcher::setParts(const SharedVector<Component> &components) {
 	this->m_parts = components;
 }
 
@@ -35,7 +35,7 @@ bool Searcher::strstrModeSearch(const std::string &strhaystack, const std::strin
 	return false;
 }
 
-template<class T> std::vector<T> Searcher::searchFor(const std::string& search, std::vector<T> v,  int limit) {
+template<class T> std::vector<T> Searcher::searchFor(const std::string& search, const std::vector<T> &v,  int limit) {
 	std::vector<T> results;
 
 	if (search.empty()) return results;

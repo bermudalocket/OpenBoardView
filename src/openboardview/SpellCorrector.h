@@ -4,7 +4,7 @@
 
 class SpellCorrector {
 	unsigned int threshold = 3;
-	std::vector<std::string> dictionary;
+	std::vector<std::pair<std::string, std::string>> dictionary;
 
 	unsigned int levenshtein_distance(const std::string& s1, const std::string& s2, size_t limit);
 	unsigned int fuzzy_match(const std::string& s1, const std::string& s2);
@@ -12,5 +12,5 @@ class SpellCorrector {
 public:
 	void setDictionary(const std::vector<std::string>& dictionnary);
 
-	std::vector<std::string> suggest(const std::string& word);
+	std::vector<std::string> suggest(const std::string &word, size_t limit);
 };

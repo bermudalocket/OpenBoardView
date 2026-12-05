@@ -1,7 +1,19 @@
 #include "SpellCorrector.h"
+#include <cctype>
+
+namespace {
+std::string Lowercase(std::string word) {
+	std::transform(word.begin(), word.end(), word.begin(), [](unsigned char ch) {
+		return static_cast<char>(std::tolower(ch));
+	});
+	return word;
+}
+}
 
 void SpellCorrector::setDictionary(const std::vector<std::string>& dictionary) {
-	this->dictionary = dictionary;
+	this->dictionary.clear();
+	this->dictionary.reserve(dictionary.size());
+	for (const auto &word : dictionary) this->dictionary.emplace_back(word, Lowercase(word));
 }
 
 /**
@@ -34,26 +46,23 @@ unsigned int SpellCorrector::fuzzy_match(const std::string& s1, const std::strin
 	return threshold - score;
 }
 
-std::vector<std::string> SpellCorrector::suggest(const std::string& word) {
-	std::vector<std::string> suggestions; // What will actually be returned, a vector of matched words with levenshtein below the threshold
-	std::vector<std::pair<std::string, unsigned int>> scores; // Vector of pairs of matched words and their associated score
-	std::string wordLower = word;
-	std::transform(wordLower.begin(), wordLower.end(), wordLower.begin(), ::tolower); // Lowercase the word to search for
-
-	for (auto &s : dictionary) {
-		std::string sLower = s;
-		std::transform(sLower.begin(), sLower.end(), sLower.begin(), ::tolower); // Lowercase the word from the dictionary
-
-		unsigned int score = fuzzy_match(wordLower, sLower);
-		if (score) scores.push_back({s, score});
+std::vector<std::string> SpellCorrector::suggest(const std::string &word, size_t limit) {
+	const auto query = Lowercase(word);
+	std::vector<std::pair<const std::string *, unsigned int>> scores;
+	for (const auto &entry : dictionary) {
+		const auto score = fuzzy_match(query, entry.second);
+		if (score) scores.emplace_back(&entry.first, score);
 	}
 
-	// Sort by score, descending
-	std::sort(scores.begin(), scores.end(), [] (const std::pair<std::string, unsigned int>& v1, const std::pair<std::string, unsigned int>& v2) {
-		return v1.second > v2.second;
-	});
-
-	for (auto &p : scores) suggestions.push_back(p.first);
-
+	const auto count = std::min(limit, scores.size());
+	std::partial_sort(scores.begin(), scores.begin() + count, scores.end(),
+	    [](const std::pair<const std::string *, unsigned int> &a,
+	       const std::pair<const std::string *, unsigned int> &b) {
+		    if (a.second != b.second) return a.second > b.second;
+		    return *a.first < *b.first;
+	    });
+	std::vector<std::string> suggestions;
+	suggestions.reserve(count);
+	for (size_t i = 0; i < count; ++i) suggestions.push_back(*scores[i].first);
 	return suggestions;
 }
