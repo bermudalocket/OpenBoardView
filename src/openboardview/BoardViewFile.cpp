@@ -114,7 +114,6 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 	CancelComponentPlacement();
 	m_openAddComponentDialog = false;
 	m_closeAddComponentDialog = true;
-	m_showQuickEditDialog = false;
 	m_showSearch = false;
 	m_showContextMenu = false;
 	m_contextMenu = {};

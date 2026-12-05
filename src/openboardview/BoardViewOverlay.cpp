@@ -123,9 +123,12 @@ void BoardView::ShowPartList() {
 		    }
 		    m_needsRedraw = 1;
 	    },
-	    [this](const Component &component) { OpenQuickEdit(component); },
-	    [this](const Component &component) { OpenQuickEdit(component, QuickEditFocus::Name); },
-	    [this](const Component &component) { OpenQuickEdit(component, QuickEditFocus::Value); },
+	    [this](const std::shared_ptr<Component> &component) {
+		    OpenComponentContextMenu(component, ComponentEditorFocus::Name);
+	    },
+	    [this](const std::shared_ptr<Component> &component) {
+		    OpenComponentContextMenu(component, ComponentEditorFocus::Value);
+	    },
 	    [this](const Component &component) {
 		    ChangeComponentValue(component, m_boardState.activeRevision, "");
 	    }));

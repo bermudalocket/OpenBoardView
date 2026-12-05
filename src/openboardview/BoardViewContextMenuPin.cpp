@@ -28,23 +28,19 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 	std::string &pin_num = context.pinNumber;
 	std::string &pin_original_num = context.pinOriginalNumber;
 	std::string &pin_owner_original = context.pinOwnerOriginal;
-	std::string &net = context.netName;
-	bool &has_pin_ctx = context.hasPinContext;
 	Net *&s_ctxNet = context.net;
-	Component *&s_ctxComp = context.component;
+	Component *s_ctxComp = context.component.get();
 	Pin *&s_ctxPin = context.pinEntity;
 	// ── PIN ─────────────────────────────────────────────────────
-	if (has_pin_ctx && s_ctxPin && s_ctxComp && !pin_original_num.empty()) {
+	if (s_ctxPin && s_ctxComp && !pin_original_num.empty()) {
 		ImGui::Separator();
 		ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.5f, 1.0f), "Pin: %s", (pin.empty() ? pin_num : pin).c_str());
 		RenderMaxVoltageEditor(context.pinMaxVoltage, pin_owner_original, pin_original_num,
 		    s_ctxComp->name + " pin " + pin_num);
 		// Pin net change
 		{
-			static char net_change_buf[256] = "";
+			auto &net_change_buf = context.pinNetDraft;
 			static std::vector<std::string> s_recentPinNetNames;
-			if (ImGui::IsWindowAppearing())
-				strncpy(net_change_buf, net.c_str(), sizeof(net_change_buf) - 1);
 			ImGui::Text("Net:");
 			ImGui::SameLine();
 			ImGui::SetNextItemWidth(140);

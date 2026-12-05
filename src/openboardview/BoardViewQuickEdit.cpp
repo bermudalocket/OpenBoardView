@@ -41,8 +41,7 @@ void SameLineIfFits(const char *label) {
 }
 }
 
-void BoardView::OpenQuickEdit(const Component &component, QuickEditFocus focus) {
-	m_quickEditCompOriginal = component.original_name;
+void BoardView::ResetComponentEditor(const Component &component) {
 	m_quickEditName = component.name;
 	m_quickEditValueRevision = m_boardState.activeRevision;
 	m_quickEditValue = m_boardState.GetAssignedComponentMeasurement(component.original_name, m_quickEditValueRevision);
@@ -52,55 +51,6 @@ void BoardView::OpenQuickEdit(const Component &component, QuickEditFocus focus) 
 	m_quickEditICDetails = {component.ic_name, component.top_mark};
 	m_quickEditICDetailsSaveFailed = false;
 	m_quickEditProperties = {};
-	m_quickEditFocus = focus;
-	m_showQuickEditDialog = true;
-}
-
-void BoardView::QuickEditDialog() {
-	if (m_showQuickEditDialog) {
-		ImGui::OpenPopup("Quick Edit");
-		m_showQuickEditDialog = false;
-	}
-	const ImVec2 display = ImGui::GetIO().DisplaySize;
-	const float width = std::max(1.f, std::min(DPIF(600), display.x - DPIF(16)));
-	const float maxHeight = std::max(1.f, display.y - DPIF(16));
-	ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, display.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.f), ImVec2(width, maxHeight));
-	if (!ImGui::BeginPopupModal("Quick Edit", nullptr,
-	    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
-
-	std::shared_ptr<Component> component;
-	if (m_board) {
-		for (const auto &candidate : m_board->Components()) {
-			if (candidate->original_name != m_quickEditCompOriginal) continue;
-			component = candidate;
-			break;
-		}
-	}
-
-	if (component) {
-		ImGui::TextWrapped("%s · %s", component->name.c_str(), GetTypeEntry(component->component_type).displayName);
-		const auto detailsFlags = ImGui::IsWindowAppearing() ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-		if (ImGui::BeginTabBar("##quick_edit_tabs")) {
-			if (ImGui::BeginTabItem("Details", nullptr, detailsFlags)) {
-				RenderQuickEditDetails(*component, m_quickEditFocus);
-				m_quickEditFocus = QuickEditFocus::Default;
-				ImGui::EndTabItem();
-			}
-			if (ImGui::BeginTabItem("Footprint")) {
-				RenderQuickEditFootprint(component);
-				ImGui::EndTabItem();
-			}
-			ImGui::EndTabBar();
-		}
-	} else {
-		ImGui::TextDisabled("Component is no longer available.");
-	}
-
-	if (!m_undoRedoError.empty()) ImGui::TextWrapped("%s", m_undoRedoError.c_str());
-	ImGui::Separator();
-	if (ImGui::Button("Done") || keybindings.isPressed("CloseDialog")) ImGui::CloseCurrentPopup();
-	ImGui::EndPopup();
 }
 
 bool BoardView::ChangeQuickEditIdentity(const Component &component, const std::string &name,
@@ -156,10 +106,10 @@ bool BoardView::ChangeQuickEditIdentity(const Component &component, const std::s
 	return true;
 }
 
-void BoardView::RenderQuickEditDetails(Component &component, QuickEditFocus focus) {
+void BoardView::RenderQuickEditDetails(Component &component, ComponentEditorFocus focus) {
 	const auto &original = component.original_name;
 	ImGui::SetNextItemWidth(DPIF(190));
-	if (focus == QuickEditFocus::Name) ImGui::SetKeyboardFocusHere();
+	if (focus == ComponentEditorFocus::Name) ImGui::SetKeyboardFocusHere();
 	const bool rename = ImGui::InputText("##refdes", &m_quickEditName,
 	    ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
 	SameLineIfFits("Apply REFDES");
@@ -203,7 +153,7 @@ void BoardView::RenderQuickEditDetails(Component &component, QuickEditFocus focu
 	ImGui::SetItemTooltip("Set type to diode and assign the value diode");
 
 	ImGui::Separator();
-	RenderQuickEditValue(component, focus == QuickEditFocus::Value);
+	RenderQuickEditValue(component, focus == ComponentEditorFocus::Value);
 
 	const auto prefix = RefdesPrefix(component.name);
 	if (!prefix.empty() && (prefix[0] == 'D' || prefix[0] == 'd')) {

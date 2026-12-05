@@ -9,9 +9,8 @@ class BoardState;
 class PartList {
   public:
 	PartList(std::function<void(std::shared_ptr<Component>)> cbPartFocused,
-	         std::function<void(const Component &)> cbQuickEdit,
-	         std::function<void(const Component &)> cbRename,
-	         std::function<void(const Component &)> cbEditMeasurement,
+	         std::function<void(const std::shared_ptr<Component> &)> cbRename,
+	         std::function<void(const std::shared_ptr<Component> &)> cbEditMeasurement,
 	         std::function<void(const Component &)> cbClearMeasurement);
 	~PartList();
 
@@ -28,8 +27,7 @@ class PartList {
 	bool rowsDirty_ = true;
 
 	std::function<void(std::shared_ptr<Component>)> cbPartFocused_;
-	std::function<void(const Component &)> cbQuickEdit_;
-	std::function<void(const Component &)> cbRename_;
-	std::function<void(const Component &)> cbEditMeasurement_;
+	std::function<void(const std::shared_ptr<Component> &)> cbRename_;
+	std::function<void(const std::shared_ptr<Component> &)> cbEditMeasurement_;
 	std::function<void(const Component &)> cbClearMeasurement_;
 };

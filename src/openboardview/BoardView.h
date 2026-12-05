@@ -175,20 +175,23 @@ struct BoardView {
 		ComponentTextEditor capacitorDielectric, tolerance, maxVoltage;
 	};
 	struct ContextMenuState {
+		ImVec2 position;
 		char annotationBuffer[10240] = {};
 		char newAnnotationBuffer[10240] = {};
+		char pinNetDraft[256] = {};
 		std::string pin;
 		std::string pinNumber;
 		std::string pinOriginalNumber;
 		std::string pinOwnerOriginal;
-		std::string componentName;
 		std::string netName;
 		ComponentTextEditor pinMaxVoltage;
-		bool hasPinContext = false;
 		Net *net = nullptr;
-		Component *component = nullptr;
+		std::shared_ptr<Component> component;
 		Pin *pinEntity = nullptr;
 	};
+	enum class ComponentEditorFocus { Default, Name, Value };
+	void OpenBoardContextMenu(const ImVec2 &screenPosition);
+	void OpenComponentContextMenu(const std::shared_ptr<Component> &component, ComponentEditorFocus focus);
 	void ContextMenu(void);
 	ContextMenuState m_contextMenu;
 	void RenderComponentContextMenu(ContextMenuState &context, const ImVec2 &pos);
@@ -225,10 +228,8 @@ struct BoardView {
 	void RenameDialog(void);
 	static std::string NormalizeMeasurement(const std::string &value, EComponentType type);
 	bool ChangeComponentValue(const Component &component, const std::string &revision, const std::string &value);
-	enum class QuickEditFocus { Default, Name, Value };
-	void OpenQuickEdit(const Component &component, QuickEditFocus focus = QuickEditFocus::Default);
-	void QuickEditDialog(void);
-	void RenderQuickEditDetails(Component &component, QuickEditFocus focus);
+	void ResetComponentEditor(const Component &component);
+	void RenderQuickEditDetails(Component &component, ComponentEditorFocus focus);
 	void RenderQuickEditValue(Component &component, bool focus);
 	void RenderQuickEditFootprint(const std::shared_ptr<Component> &component);
 	bool ResizeComponentWithUndo(const std::shared_ptr<Component> &component, const QuickResizeButton &preset);
@@ -236,11 +237,9 @@ struct BoardView {
 	    EComponentType type, const std::string *value = nullptr);
 	bool AlignTwoTerminalPins(const std::shared_ptr<Component> &comp);
 	void RestoreAlignedPins(Component &comp);
-	bool m_showQuickEditDialog = false;
-	QuickEditFocus m_quickEditFocus = QuickEditFocus::Default;
+	ComponentEditorFocus m_componentEditorFocus = ComponentEditorFocus::Default;
 	bool m_quickEditAlignPinsFailed = false;
 	bool m_quickEditResizeFailed = false;
-	std::string m_quickEditCompOriginal;
 	std::string m_quickEditName;
 	std::string m_quickEditValueRevision;
 	std::string m_quickEditValue;
@@ -461,7 +460,7 @@ struct BoardView {
 	bool m_annotationnew_retain   = false;
 	bool m_annotationedit_retain  = false;
 	int m_annotation_last_hovered = 0;
-	int m_annotation_clicked_id   = 0;
+	int m_annotation_clicked_id   = -1;
 	int m_annotationDragging      = -1;
 	int m_hoverframes             = 0;
 	ImVec2 m_previous_mouse_pos;
@@ -502,8 +501,6 @@ struct BoardView {
 	std::shared_ptr<Pin> m_pinHighlightedHovered    = nullptr;
 	std::shared_ptr<Pin> currentlyHoveredPin        = nullptr;
 	std::shared_ptr<Component> currentlyHoveredPart = nullptr;
-
-	ImVec2 m_showContextMenuPos;
 
 	std::shared_ptr<Pin> m_pinSelected = nullptr;
 	//	vector<Net *> m_netHiglighted;
@@ -551,7 +548,7 @@ struct BoardView {
 	// Set while the middle mouse button is being dragged to pan (sticky set-type mode
 	// only) so the middle-click-release flip doesn't also fire at the end of the drag.
 	bool m_middleDraggingLastFrame = false;
-	bool m_showContextMenu;
+	bool m_showContextMenu = false;
 	//	bool m_showNetfilterSearch;
 	bool m_showSearch;
 	bool m_searchComponents = true;

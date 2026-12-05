@@ -25,7 +25,7 @@
 
 void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, const ImVec2 &pos) {
 	char (&contextbufnew)[10240] = context.newAnnotationBuffer;
-	Component *&s_ctxComp = context.component;
+	Component *s_ctxComp = context.component.get();
 	// Duplicate (works on any component -- board-file or user-added)
 	{
 		if (ImGui::Button("Duplicate")) {

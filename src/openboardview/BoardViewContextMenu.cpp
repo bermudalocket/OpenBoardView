@@ -1,162 +1,124 @@
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
-#include "Board.h"
-#include "BoardState.h"
-#include "annotations.h"
 #include "GUI/DPI.h"
-#include "GUI/Fonts.h"
-#include "GUI/widgets.h"
 #include "imgui/imgui.h"
-#include "imgui/imgui_internal.h"
-#include "imgui/misc/cpp/imgui_stdlib.h"
 
 #include <algorithm>
-#include <cfloat>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
-#include <memory>
-#include <string>
-#include <utility>
-#include <vector>
 
-
-void BoardView::ContextMenu(void) {
-	bool dummy                       = true;
+void BoardView::OpenBoardContextMenu(const ImVec2 &screenPosition) {
 	auto &context = m_contextMenu;
-	char (&contextbuf)[10240] = context.annotationBuffer;
-	std::string &pin = context.pin;
-	std::string &pin_num = context.pinNumber;
-	std::string &pin_original_num = context.pinOriginalNumber;
-	std::string &pin_owner_original = context.pinOwnerOriginal;
-	std::string &partn = context.componentName;
-	std::string &net = context.netName;
-	bool &has_pin_ctx = context.hasPinContext;
-	Net *&s_ctxNet = context.net;
-	Component *&s_ctxComp = context.component;
-	Pin *&s_ctxPin = context.pinEntity;
-	double tx, ty;
+	context = {};
+	context.position = ScreenToCoord(screenPosition.x, screenPosition.y);
+	m_componentEditorFocus = ComponentEditorFocus::Default;
+	m_annotation_clicked_id = config.showAnnotations && AnnotationIsHovered() ? m_annotation_last_hovered : -1;
 
-	ImVec2 pos = ScreenToCoord(m_showContextMenuPos.x, m_showContextMenuPos.y);
+	float nearest = static_cast<float>(m_pinDiameter) * m_pinDiameter;
+	for (const auto &pin : m_board->Pins()) {
+		const auto component = pin->GetComponent();
+		if (!component || !BoardElementIsVisible(component)) continue;
+		const float dx = pin->position.x - context.position.x;
+		const float dy = pin->position.y - context.position.y;
+		const float distance = dx * dx + dy * dy;
+		if (distance >= nearest) continue;
+		context.pinEntity = pin.get();
+		context.component = component;
+		nearest = distance;
+	}
+	if (const auto *pin = context.pinEntity) {
+		context.net = pin->net;
+		context.netName = pin->net ? pin->net->name : "";
+		context.pin = pin->name;
+		context.pinNumber = pin->number;
+		context.pinOriginalNumber = pin->original_number;
+		context.pinOwnerOriginal = pin->original_component_name.empty()
+		    ? context.component->original_name : pin->original_component_name;
+		snprintf(context.pinNetDraft, sizeof(context.pinNetDraft), "%s", context.netName.c_str());
+	} else {
+		for (const auto &component : m_board->Components()) {
+			if (BoardElementIsVisible(component) && ComponentOutlineContains(*component, context.position))
+				context.component = component;
+		}
+	}
+	m_showContextMenu = true;
+	m_needsRedraw = true;
+}
 
-	/*
-	 * So we don't have dozens of near-same-spot annotation points, we truncate
-	 * back to integer levels, which still gives us 1-thou precision
-	 */
-	tx = trunc(pos.x);
-	ty = trunc(pos.y);
+void BoardView::OpenComponentContextMenu(const std::shared_ptr<Component> &component, ComponentEditorFocus focus) {
+	m_contextMenu = {};
+	m_contextMenu.component = component;
+	m_contextMenu.position = component->centerpoint;
+	m_componentEditorFocus = focus;
+	m_annotation_clicked_id = -1;
+	m_showContextMenu = true;
+}
 
-	/*
-	 * Originally the dialog was to follow the cursor but it proved to be an overkill
-	 * to try adjust things to keep it within the bounds of the window so as to not
-	 * lose the buttons.
-	 *
-	 * Now it's kept at a fixed point.
-	 */
-	ImGui::SetNextWindowPos(ImVec2(DPIF(50), DPIF(50)));
+void BoardView::ContextMenu() {
+	auto &context = m_contextMenu;
+	const auto &component = context.component;
+	const bool hasComponent = component && !component->name.empty();
+	if (m_showContextMenu) {
+		m_showContextMenu = false;
+		m_annotationnew_retain = false;
+		m_annotationedit_retain = false;
+		for (auto &annotation : m_annotations.annotations) annotation.hovered = false;
+		if (hasComponent) ResetComponentEditor(*component);
+		ImGui::OpenPopup("Annotations");
+	}
+	if (!ImGui::IsPopupOpen("Annotations")) return;
+
+	const ImVec2 display = ImGui::GetIO().DisplaySize;
+	const float margin = DPIF(8);
+	const float width = std::max(1.f, std::min(DPIF(600), display.x - 2.f * margin));
+	const float maxHeight = std::max(1.f, display.y - 2.f * margin);
+	ImGui::SetNextWindowPos(ImVec2(std::min(DPIF(50), display.x - width - margin), margin));
+	ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.f), ImVec2(width, maxHeight));
+
+	bool open = true;
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-	if (ImGui::BeginPopupModal("Annotations", &dummy, ImGuiWindowFlags_AlwaysAutoResize)) {
-
-		if (m_showContextMenu) {
-			contextbuf[0]      = 0;
-			m_showContextMenu  = false;
-			context.pinMaxVoltage = {};
-			for (auto &ann : m_annotations.annotations) ann.hovered = false;
-		}
-
-		/*
-		 * For the new annotation possibility, we need to detect our various
-		 * attributes that we can bind to, such as pin, net, part
-		 */
-		{
-			/*
-			 * we're going to go through all the possible items we can annotate at this position and offer them
-			 */
-
-			float min_dist = m_pinDiameter * 1.0f;
-
-			/*
-			 * find the closest pin, starting at no more than
-			 * 1 radius away
-			 */
-			min_dist *= min_dist; // all distance squared
-			Pin *selection = nullptr;
-			for (auto &pin : m_board->Pins()) {
-				if (BoardElementIsVisible(pin->GetComponent())) {
-					float dx   = pin->position.x - pos.x;
-					float dy   = pin->position.y - pos.y;
-					float dist = dx * dx + dy * dy;
-					if (dist < min_dist) {
-						selection = pin.get();
-						min_dist  = dist;
-					}
+	if (ImGui::BeginPopupModal("Annotations", &open,
+	    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+		const bool hasPin = context.pinEntity && !context.pinOriginalNumber.empty();
+		const bool hasNet = context.net && !context.netName.empty();
+		const double x = std::trunc(context.position.x);
+		const double y = std::trunc(context.position.y);
+		if (hasComponent)
+			ImGui::TextWrapped("%s · %s", component->name.c_str(), GetTypeEntry(component->component_type).displayName);
+		if (hasComponent || hasPin || hasNet) {
+			const auto initialTab = ImGui::IsWindowAppearing() ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+			const bool editAnnotation = m_annotation_clicked_id >= 0;
+			if (ImGui::BeginTabBar("##context_tabs")) {
+				if (hasComponent && ImGui::BeginTabItem("Details", nullptr, editAnnotation ? 0 : initialTab)) {
+					RenderQuickEditDetails(*component, m_componentEditorFocus);
+					m_componentEditorFocus = ComponentEditorFocus::Default;
+					ImGui::EndTabItem();
 				}
+				if (hasComponent && ImGui::BeginTabItem("Footprint")) {
+					RenderQuickEditFootprint(component);
+					RenderComponentContextMenu(context, context.position);
+					ImGui::EndTabItem();
+				}
+				if ((hasPin || hasNet) && ImGui::BeginTabItem("Pin / Net", nullptr,
+				    !hasComponent && !editAnnotation ? initialTab : 0)) {
+					RenderNetContextMenu(context);
+					RenderPinContextMenu(context);
+					ImGui::EndTabItem();
+				}
+				if (ImGui::BeginTabItem("Annotations", nullptr, editAnnotation ? initialTab : 0)) {
+					RenderAnnotationContextMenu(context, x, y);
+					ImGui::EndTabItem();
+				}
+				ImGui::EndTabBar();
 			}
-
-			/*
-			 * If there was a pin selected, we can extract net/part off it
-			 */
-
-			if (selection != nullptr) {
-				s_ctxNet         = selection->net;
-				s_ctxComp        = selection->GetComponent().get();
-				s_ctxPin         = selection;
-				pin              = selection->name;
-				pin_num          = selection->number;
-				pin_original_num = selection->original_number;
-				pin_owner_original = selection->original_component_name.empty() ? selection->GetComponent()->original_name : selection->original_component_name;
-				partn            = selection->GetComponent()->name;
-				net              = selection->net ? selection->net->name : "";
-				has_pin_ctx      = true;
-			} else {
-				has_pin_ctx  = false;
-				s_ctxNet     = nullptr;
-				s_ctxPin     = nullptr;
-				s_ctxComp    = nullptr;
-				partn.clear();
-				net.clear();
-				pin.clear();
-
-				/*
-				 * ELSE if we didn't get a pin selected, we can still
-				 * check for a part.
-				 *
-				 * There is a problem where we can be on two parts
-				 * but haven't decided what to do in such a situation
-				 */
-
-				for (auto &part : m_board->Components()) {
-					if (!BoardElementIsVisible(part)) continue;
-					if (ComponentOutlineContains(*part, pos)) {
-						s_ctxComp = part.get();
-						partn     = part->name;
-
-						ImGui::SameLine();
-					}
-
-				} // for each part
-			}
-
-			RenderComponentContextMenu(context, pos);
-			RenderNetContextMenu(context);
-			RenderPinContextMenu(context);
-			RenderAnnotationContextMenu(context, tx, ty);
-			// the position.
+		} else {
+			RenderAnnotationContextMenu(context, x, y);
 		}
 
-		ImGui::SameLine();
-		if (ImGui::Button("Cancel##2") || keybindings.isPressed("CloseDialog")) {
-			m_annotationnew_retain  = false;
-			m_annotationedit_retain = false;
-			ImGui::CloseCurrentPopup();
-		}
+		if (!m_undoRedoError.empty()) ImGui::TextWrapped("%s", m_undoRedoError.c_str());
+		ImGui::Separator();
+		if (ImGui::Button("Done") || keybindings.isPressed("CloseDialog")) ImGui::CloseCurrentPopup();
 		ImGui::EndPopup();
 	}
 	ImGui::PopStyleVar();
-
-	/** if the dialog was closed by using the (X) icon **/
-	if (!dummy) {
-		m_annotationnew_retain  = false;
-		m_annotationedit_retain = false;
-	}
 }
