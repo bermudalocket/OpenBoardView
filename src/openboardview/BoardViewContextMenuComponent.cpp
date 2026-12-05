@@ -162,6 +162,17 @@ void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVe
 				m_annotationedit_retain = false;
 				ImGui::CloseCurrentPopup();
 			}
+			if (s_ctxComp->pins.size() == 2 && ImGui::Button("Split into two test pads")) {
+				if (SplitTestPad(*s_ctxComp, context.pinEntity)) {
+					contextbufnew[0] = 0;
+					m_annotationnew_retain = false;
+					m_annotationedit_retain = false;
+					ImGui::CloseCurrentPopup();
+					return;
+				} else {
+					m_undoRedoError = "Could not split this test pad.";
+				}
+			}
 		}
 		ImGui::Separator();
 
@@ -188,10 +199,13 @@ void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVe
 				std::string survivor = s_ctxComp->original_name;
 				std::string absorbed = neighbor->original_name;
 				std::string label = "Merge " + s_ctxComp->name + " + " + neighbor->name;
-				DoMergeSingleTerminalComponents(survivor, absorbed, true);
-				PushUndo(label,
-				    [this, survivor, absorbed]() { DoMergeSingleTerminalComponents(survivor, absorbed, false); },
-				    [this, survivor, absorbed]() { DoMergeSingleTerminalComponents(survivor, absorbed, true); });
+				if (!DoMergeSingleTerminalComponents(survivor, absorbed, true)) {
+					m_undoRedoError = "Could not save the merge. You can retry.";
+					break;
+				}
+				PushCheckedUndo(label,
+				    [this, survivor, absorbed]() { return DoMergeSingleTerminalComponents(survivor, absorbed, false); },
+				    [this, survivor, absorbed]() { return DoMergeSingleTerminalComponents(survivor, absorbed, true); });
 				contextbufnew[0] = 0;
 				m_annotationnew_retain = false;
 				m_annotationedit_retain = false;

@@ -7,6 +7,7 @@
 #include "imgui/imgui_internal.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -82,6 +83,25 @@ void BoardView::Pan(int direction, int amount) {
  * it's meant specifically for the board draw surface only.  The inputs
  * for menus is handled within the menu generation itself.
  */
+std::shared_ptr<Pin> BoardView::FindPinAt(const ImVec2 &pos) {
+	std::shared_ptr<Pin> selection;
+	float nearest = FLT_MAX;
+	for (const auto &pin : m_board->Pins()) {
+		if (!BoardElementIsVisible(pin)) continue;
+		const float dx = pin->position.x - pos.x, dy = pin->position.y - pos.y;
+		const float distance = dx * dx + dy * dy;
+		if (distance >= nearest) continue;
+
+		const float radius = std::min(pin->diameter, m_pinDiameter / 2.f);
+		const bool hitOutline = pin->component && DefaultTestPadOutlineSize(*pin->component) > 0.f &&
+		    ComponentOutlineContains(*pin->component, pos);
+		if (distance >= radius * radius && !hitOutline) continue;
+		selection = pin;
+		nearest = distance;
+	}
+	return selection;
+}
+
 void BoardView::HandleInput() {
 	if (!m_board || (!m_file)) return;
 	if (HandleComponentPlacementInput()) return;
@@ -432,22 +452,7 @@ void BoardView::HandleInput() {
 						return;
 					}
 
-					// threshold to within a pin's diameter of the pin center
-					// float min_dist = m_pinDiameter * 1.0f;
-					float min_dist = m_pinDiameter / 2.0f;
-					min_dist *= min_dist; // all distance squared
-					std::shared_ptr<Pin> selection = nullptr;
-					for (auto &pin : m_board->Pins()) {
-						if (BoardElementIsVisible(pin)) {
-							float dx   = pin->position.x - pos.x;
-							float dy   = pin->position.y - pos.y;
-							float dist = dx * dx + dy * dy;
-							if ((dist < (pin->diameter * pin->diameter)) && (dist < min_dist)) {
-								selection = pin;
-								min_dist  = dist;
-							}
-						}
-					}
+					auto selection = FindPinAt(pos);
 
 					if (m_stickyTypeIdx >= 0) {
 						// Sticky set-type mode: stamp the type on click, never change selection.

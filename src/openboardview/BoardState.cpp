@@ -37,6 +37,10 @@ bool BoardState::Init() {
 	    "survivor TEXT NOT NULL,"
 	    "absorbed TEXT NOT NULL UNIQUE,"
 	    "PRIMARY KEY(survivor, absorbed));"
+	    "CREATE TABLE IF NOT EXISTS test_pad_splits("
+	    "source TEXT NOT NULL PRIMARY KEY, detached TEXT NOT NULL UNIQUE, pin TEXT NOT NULL,"
+	    "x REAL NOT NULL, y REAL NOT NULL, radius REAL NOT NULL,"
+	    "retained_x REAL NOT NULL, retained_y REAL NOT NULL);"
 	    "CREATE TABLE IF NOT EXISTS net_voltages("
 	    "net TEXT NOT NULL PRIMARY KEY,"
 	    "expected REAL,"
@@ -275,6 +279,24 @@ bool BoardState::Load() {
 				if (survivor && absorbed) componentMerges.emplace_back(survivor, absorbed);
 			}
 			sqlite3_finalize(mstmt);
+		}
+	}
+
+	{
+		sqlite3_stmt *splitStmt;
+		testPadSplits.clear();
+		if (sqlite3_prepare_v2(sqldb, "SELECT source, detached, pin, x, y, radius, retained_x, retained_y FROM test_pad_splits;",
+		                      -1, &splitStmt, nullptr) == SQLITE_OK) {
+			while (sqlite3_step(splitStmt) == SQLITE_ROW) {
+				TestPadSplit split{reinterpret_cast<const char *>(sqlite3_column_text(splitStmt, 0)),
+				                  reinterpret_cast<const char *>(sqlite3_column_text(splitStmt, 1)),
+				                  reinterpret_cast<const char *>(sqlite3_column_text(splitStmt, 2)),
+				                  float(sqlite3_column_double(splitStmt, 3)), float(sqlite3_column_double(splitStmt, 4)),
+				                  float(sqlite3_column_double(splitStmt, 5)), float(sqlite3_column_double(splitStmt, 6)),
+				                  float(sqlite3_column_double(splitStmt, 7))};
+				testPadSplits.emplace(split.source, split);
+			}
+			sqlite3_finalize(splitStmt);
 		}
 	}
 
@@ -1090,6 +1112,32 @@ bool BoardState::RemoveComponentMerge(const std::string &survivor, const std::st
 	componentMerges.erase(std::remove_if(componentMerges.begin(), componentMerges.end(),
 	    [&](const std::pair<std::string, std::string> &merge) { return merge.first == survivor && merge.second == absorbed; }), componentMerges.end());
 	return true;
+}
+
+bool BoardState::SetTestPadSplit(const TestPadSplit &split, bool enabled) {
+	if ((!sqldb && !Open(true)) || !Init()) return false;
+	const char *sql = enabled
+	    ? "INSERT INTO test_pad_splits(source, detached, pin, x, y, radius, retained_x, retained_y) VALUES(?, ?, ?, ?, ?, ?, ?, ?);"
+	    : "DELETE FROM test_pad_splits WHERE source=? AND detached=?;";
+	sqlite3_stmt *stmt;
+	if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, split.source.c_str(), -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 2, split.detached.c_str(), -1, SQLITE_TRANSIENT);
+	if (enabled) {
+		sqlite3_bind_text(stmt, 3, split.pin.c_str(), -1, SQLITE_TRANSIENT);
+		sqlite3_bind_double(stmt, 4, split.x);
+		sqlite3_bind_double(stmt, 5, split.y);
+		sqlite3_bind_double(stmt, 6, split.radius);
+		sqlite3_bind_double(stmt, 7, split.retainedX);
+		sqlite3_bind_double(stmt, 8, split.retainedY);
+	}
+	const bool saved = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(sqldb) == 1;
+	sqlite3_finalize(stmt);
+	if (saved) {
+		if (enabled) testPadSplits.emplace(split.source, split);
+		else testPadSplits.erase(split.source);
+	}
+	return saved;
 }
 
 bool BoardState::SetNetVoltage(const std::string &original, bool set_expected, float expected, bool set_actual, float actual) {

@@ -212,7 +212,12 @@ struct BoardView {
 	void UndoRenameNet(const std::string &original, const std::string &priorAlias, const NetMergeSnapshot &absorbed);
 	void DoRenameComponent(const std::string &original, const std::string &alias);
 	void DoSetComponentICDetails(const std::string &original, const std::string &name, const std::string &topMark);
-	void DoMergeSingleTerminalComponents(const std::string &survivor, const std::string &absorbed, bool merge);
+	bool DoMergeSingleTerminalComponents(const std::string &survivor, const std::string &absorbed, bool merge);
+	bool SplitTestPad(Component &component, const Pin *preferredPin);
+	std::shared_ptr<Component> MakeDetachedTestPad(const Component &source, const BoardState::TestPadSplit &split);
+	void ApplyTestPadSplit(const std::shared_ptr<Component> &source, const std::shared_ptr<Component> &detached,
+	                       const std::shared_ptr<Pin> &pin, const BoardState::TestPadSplit &split);
+	void RefreshComponentSearch();
 	void DoSetComponentType(const std::string &original, EComponentType type);
 	void ApplyStickyType(std::shared_ptr<Component> comp);
 	void DoRenamePin(const std::string &comp_original, const std::string &pin_original, const std::string &alias);
@@ -498,6 +503,7 @@ struct BoardView {
 
 	void Update();
 	void HandleInput();
+	std::shared_ptr<Pin> FindPinAt(const ImVec2 &pos);
 	void RenderOverlay();
 	void DrawPartTooltips(ImDrawList *draw);
 	void DrawPinTooltips(ImDrawList *draw);

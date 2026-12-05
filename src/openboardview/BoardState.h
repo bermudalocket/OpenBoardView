@@ -52,6 +52,15 @@ public:
 	std::unordered_map<std::string, EComponentType> componentTypes;
 	std::vector<std::pair<std::string, std::string>> componentMerges; // survivor original -> absorbed original
 
+	struct TestPadSplit {
+		std::string source, detached, pin;
+		float x, y, radius;
+		// Position of the retained pad before applying the source's translation.
+		float retainedX, retainedY;
+	};
+	std::unordered_map<std::string, TestPadSplit> testPadSplits;
+	bool SetTestPadSplit(const TestPadSplit &split, bool enabled);
+
 	// original net name -> voltage entry (expected / actual)
 	std::unordered_map<std::string, NetVoltageEntry> netVoltages;
 

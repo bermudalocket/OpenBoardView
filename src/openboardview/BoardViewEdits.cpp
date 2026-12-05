@@ -707,6 +707,19 @@ void BoardView::ApplyRenames() {
 			if (saved.angle != 0.f) RotateComponentBy(comp, saved.angle);
 		}
 	}
+	for (const auto &entry : m_boardState.testPadSplits) {
+		const auto &split = entry.second;
+		const auto &components = m_board->Components();
+		auto it = std::find_if(components.begin(), components.end(),
+		    [&](const std::shared_ptr<Component> &part) { return part->original_name == split.source; });
+		if (it == components.end()) continue;
+		const auto source = *it;
+		const auto pin = std::find_if(source->pins.begin(), source->pins.end(),
+		    [&](const std::shared_ptr<Pin> &pad) { return pad->original_number == split.pin; });
+		if (pin == source->pins.end()) continue;
+		auto detached = MakeDetachedTestPad(*source, split);
+		ApplyTestPadSplit(source, detached, *pin, split);
+	}
 	// Reconstitute saved single-terminal merges after per-pin overrides have been applied
 	// against each pin's original board-file owner.
 	for (const auto &merge : m_boardState.componentMerges) {
@@ -717,7 +730,7 @@ void BoardView::ApplyRenames() {
 		}
 		if (!survivor || !absorbed || absorbed->pins.empty()) continue;
 		for (auto &pin : absorbed->pins) {
-			pin->original_component_name = absorbed->original_name;
+			if (pin->original_component_name.empty()) pin->original_component_name = absorbed->original_name;
 			pin->component = survivor;
 			survivor->pins.push_back(pin);
 		}
@@ -738,50 +751,174 @@ void BoardView::ApplyRenames() {
 	scparts.setDictionary(partnames);
 }
 
-void BoardView::DoMergeSingleTerminalComponents(const std::string &survivorName, const std::string &absorbedName, bool merge) {
-	if (!m_board) return;
+void BoardView::RefreshComponentSearch() {
+	searcher.setParts(m_board->Components());
+	std::vector<std::string> partnames;
+	for (auto &part : m_board->Components()) partnames.push_back(part->name);
+	scparts.setDictionary(partnames);
+	m_needsRedraw = true;
+}
+
+std::shared_ptr<Component> BoardView::MakeDetachedTestPad(const Component &source, const BoardState::TestPadSplit &split) {
+	auto detached = std::make_shared<Component>();
+	detached->original_name = split.detached;
+	auto rename = m_boardState.componentRenames.find(split.detached);
+	detached->name = rename == m_boardState.componentRenames.end() ? split.detached : rename->second;
+	auto type = m_boardState.componentTypes.find(split.detached);
+	detached->component_type = type == m_boardState.componentTypes.end() ? kComponentTypeTestPad : type->second;
+	detached->board_side = source.board_side;
+	detached->mount_type = source.mount_type;
+	detached->revision = source.revision;
+	return detached;
+}
+
+void BoardView::ApplyTestPadSplit(const std::shared_ptr<Component> &source, const std::shared_ptr<Component> &detached,
+                                  const std::shared_ptr<Pin> &pad, const BoardState::TestPadSplit &split) {
+	const auto pin = pad;
+	auto &pins = source->pins;
+	pins.erase(std::find(pins.begin(), pins.end(), pin));
+	pin->component = detached;
+	pin->original_component_name = source->original_name;
+	pin->position = Point(split.x, split.y);
+	pin->diameter = split.radius;
+	detached->pins.push_back(pin);
+	BuildComponentOutline(*detached);
+	detached->saved_size_applied = false;
+	auto offset = m_boardState.componentOffsets.find(detached->original_name);
+	if (offset != m_boardState.componentOffsets.end()) {
+		MoveComponentBy(detached, offset->second.dx, offset->second.dy);
+		if (offset->second.angle != 0.f) RotateComponentBy(detached, offset->second.angle);
+	}
+
+	if (pins.size() == 1) {
+		const auto &retained = pins.front();
+		const auto saved = m_boardState.componentOffsets.find(source->original_name);
+		const auto transform = saved == m_boardState.componentOffsets.end() ? BoardState::ComponentOffset{} : saved->second;
+		const auto explicitPad = std::any_of(m_boardState.userComponentPins.begin(), m_boardState.userComponentPins.end(),
+		    [&](const BoardState::UserComponentPin &p) { return p.comp_name == split.source && p.number == retained->original_number; });
+		if (!explicitPad) retained->position = Point(split.retainedX + transform.dx, split.retainedY + transform.dy);
+		BuildComponentOutline(*source);
+		source->saved_size_applied = false;
+		if (transform.angle != 0.f) RotateComponentBy(source, transform.angle, false);
+	}
+	m_board->Components().push_back(detached);
+}
+
+bool BoardView::SplitTestPad(Component &component, const Pin *preferredPin) {
+	if (component.pins.size() != 2) return false;
+	const auto original = component.original_name;
+	const auto merge = std::find_if(m_boardState.componentMerges.begin(), m_boardState.componentMerges.end(),
+	    [&](const std::pair<std::string, std::string> &entry) { return entry.first == original; });
+	if (merge != m_boardState.componentMerges.end()) {
+		const std::string absorbed = merge->second;
+		if (!DoMergeSingleTerminalComponents(original, absorbed, false)) return false;
+		PushCheckedUndo("Split " + component.name,
+		    [this, original, absorbed]() { return DoMergeSingleTerminalComponents(original, absorbed, true); },
+		    [this, original, absorbed]() { return DoMergeSingleTerminalComponents(original, absorbed, false); });
+		return true;
+	}
+
+	const auto kept = component.pins[0].get() == preferredPin ? component.pins[1] : component.pins[0];
+	const auto detachedPin = kept == component.pins[0] ? component.pins[1] : component.pins[0];
+	if (detachedPin->original_number.empty() || detachedPin->original_number == kept->original_number) return false;
+	const auto source = kept->component;
+	std::string name;
+	for (int suffix = 2; ; ++suffix) {
+		name = original + "_" + std::to_string(suffix);
+		auto matches = [&](const std::string &other) { return SDL_strcasecmp(name.c_str(), other.c_str()) == 0; };
+		const auto &parts = m_board->Components();
+		if (std::any_of(parts.begin(), parts.end(), [&](const auto &part) { return matches(part->name) || matches(part->original_name); })) continue;
+		if (std::any_of(m_absorbedComponents.begin(), m_absorbedComponents.end(), [&](const auto &entry) { return matches(entry.first); })) continue;
+		if (std::any_of(m_boardState.testPadSplits.begin(), m_boardState.testPadSplits.end(), [&](const auto &entry) { return matches(entry.second.detached); })) continue;
+		break;
+	}
+
+	const auto saved = m_boardState.componentOffsets.find(original);
+	const auto transform = saved == m_boardState.componentOffsets.end() ? BoardState::ComponentOffset{} : saved->second;
+	const BoardState::TestPadSplit split{original, name, detachedPin->original_number,
+	    detachedPin->position.x, detachedPin->position.y, detachedPin->diameter,
+	    kept->position.x - transform.dx, kept->position.y - transform.dy};
+	auto detached = MakeDetachedTestPad(*source, split);
+	const Component before = *source;
+	const Point keptPosition = kept->position, detachedPosition = detachedPin->position;
+	const float keptRadius = kept->diameter;
+	auto apply = [this, source, detached, detachedPin, split]() {
+		if (!m_boardState.SetTestPadSplit(split, true)) return false;
+		ApplyTestPadSplit(source, detached, detachedPin, split);
+		RefreshComponentSearch();
+		return true;
+	};
+	auto undo = [this, source, detached, kept, detachedPin, before, keptPosition, detachedPosition, keptRadius, split]() {
+		if (!m_boardState.SetTestPadSplit(split, false)) return false;
+		const auto visualMode = source->visualmode;
+		*source = before;
+		source->visualmode = visualMode;
+		detachedPin->component = source;
+		detachedPin->original_component_name.clear();
+		kept->position = keptPosition;
+		kept->diameter = keptRadius;
+		detachedPin->position = detachedPosition;
+		detachedPin->diameter = split.radius;
+		detached->pins.clear();
+		auto &components = m_board->Components();
+		components.erase(std::remove(components.begin(), components.end(), detached), components.end());
+		m_partHighlighted.erase(std::remove(m_partHighlighted.begin(), m_partHighlighted.end(), detached), m_partHighlighted.end());
+		detached->visualmode = Component::CVMNormal;
+		RefreshComponentSearch();
+		return true;
+	};
+	if (!apply()) return false;
+	PushCheckedUndo("Split " + component.name, undo, apply);
+	return true;
+}
+
+bool BoardView::DoMergeSingleTerminalComponents(const std::string &survivorName, const std::string &absorbedName, bool merge) {
+	if (!m_board) return false;
 	std::shared_ptr<Component> survivor, absorbed;
 	for (auto &comp : m_board->Components()) {
 		if (comp->original_name == survivorName) survivor = comp;
 		if (comp->original_name == absorbedName) absorbed = comp;
 	}
 	if (merge) {
-		if (!survivor || !absorbed || survivor->pins.size() != 1 || absorbed->pins.size() != 1) return;
+		if (!survivor || !absorbed || survivor->pins.size() != 1 || absorbed->pins.size() != 1) return false;
+		if (!m_boardState.SetComponentMerge(survivorName, absorbedName)) return false;
 		auto pin = absorbed->pins.front();
-		pin->original_component_name = absorbedName;
+		if (pin->original_component_name.empty()) pin->original_component_name = absorbedName;
 		pin->component = survivor;
 		survivor->pins.push_back(pin);
 		absorbed->pins.clear();
 		auto &components = m_board->Components();
 		components.erase(std::remove(components.begin(), components.end(), absorbed), components.end());
+		m_partHighlighted.erase(std::remove(m_partHighlighted.begin(), m_partHighlighted.end(), absorbed), m_partHighlighted.end());
+		absorbed->visualmode = Component::CVMNormal;
 		m_absorbedComponents[absorbedName] = absorbed;
-		m_boardState.SetComponentMerge(survivorName, absorbedName);
-		survivor->outline_done = false;
 	} else {
 		if (!absorbed) {
 			auto saved = m_absorbedComponents.find(absorbedName);
 			if (saved != m_absorbedComponents.end()) absorbed = saved->second;
 		}
-		if (!survivor || survivor->pins.size() != 2 || !absorbed) return;
-		auto pinIt = std::find_if(survivor->pins.begin(), survivor->pins.end(),
-		    [&](const std::shared_ptr<Pin> &candidate) { return candidate->original_component_name == absorbedName; });
-		if (pinIt == survivor->pins.end()) return;
+		if (!survivor || survivor->pins.size() != 2 || !absorbed) return false;
+		auto split = std::find_if(m_boardState.testPadSplits.begin(), m_boardState.testPadSplits.end(),
+		    [&](const auto &entry) { return entry.second.detached == absorbedName; });
+		auto pinIt = std::find_if(survivor->pins.begin(), survivor->pins.end(), [&](const std::shared_ptr<Pin> &pin) {
+			if (split == m_boardState.testPadSplits.end()) return pin->original_component_name == absorbedName;
+			return pin->original_component_name == split->first && pin->original_number == split->second.pin;
+		});
+		if (pinIt == survivor->pins.end() || !m_boardState.RemoveComponentMerge(survivorName, absorbedName)) return false;
 		auto pin = *pinIt;
-		survivor->pins.erase(std::remove(survivor->pins.begin(), survivor->pins.end(), pin), survivor->pins.end());
-		pin->original_component_name.clear();
+		survivor->pins.erase(pinIt);
+		if (pin->original_component_name == absorbedName) pin->original_component_name.clear();
 		pin->component = absorbed;
 		absorbed->pins.push_back(pin);
 		m_board->Components().push_back(absorbed);
 		m_absorbedComponents.erase(absorbedName);
-		m_boardState.RemoveComponentMerge(survivorName, absorbedName);
-		survivor->outline_done = false;
 		absorbed->outline_done = false;
+		absorbed->saved_size_applied = false;
 	}
-	searcher.setParts(m_board->Components());
-	std::vector<std::string> partnames;
-	for (auto &part : m_board->Components()) partnames.push_back(part->name);
-	scparts.setDictionary(partnames);
-	m_needsRedraw = true;
+	survivor->outline_done = false;
+	survivor->saved_size_applied = false;
+	RefreshComponentSearch();
+	return true;
 }
 
 void BoardView::SaveViewState() {
