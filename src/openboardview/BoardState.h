@@ -93,7 +93,12 @@ public:
 	std::unordered_map<std::string, std::string> datasheetPinDescriptions;
 
 	struct ComponentOffset { float dx = 0.f; float dy = 0.f; float angle = 0.f; };
-	struct ComponentSize { float w; float h; bool outlineOnly; };
+	struct ComponentSize {
+		float w = 0.f;
+		float h = 0.f;
+		bool outlineOnly = false;
+		float pinScale = 1.f; // Radius multiplier for resized repair outlines.
+	};
 	std::unordered_map<std::string, ComponentSize> componentSizes;
 	std::unordered_map<std::string, std::unordered_map<std::string, int>> alignedPinEdges;
 	std::unordered_map<std::string, std::string> componentPackages;
@@ -168,7 +173,6 @@ public:
 	bool SetDatasheetPinDescription(const std::string &comp_original, const std::string &pin_original, const std::string &description);
 
 	bool SetComponentOffset(const std::string &comp_original, float dx, float dy, float angle = 0.f);
-	bool SetComponentSize(const std::string &comp_original, float w, float h);
 	bool SetComponentSize(const std::string &comp_original, const ComponentSize &size);
 	bool RemoveComponentSize(const std::string &comp_original);
 	bool SetAlignedPinEdges(const std::string &component, const std::array<std::string, 2> &pins,

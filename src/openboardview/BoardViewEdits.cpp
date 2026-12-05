@@ -144,15 +144,9 @@ void BoardView::RotateComponentBy(std::shared_ptr<Component> comp, float angle_d
 	}
 }
 
-void BoardView::ResizeComponentTo(std::shared_ptr<Component> comp, float target_w, float target_h) {
-	if (!comp || !std::isfinite(target_w) || !std::isfinite(target_h) ||
-	    target_w <= 0.f || target_h <= 0.f) return;
-	auto saved = m_boardState.componentSizes.find(comp->original_name);
-	if (saved != m_boardState.componentSizes.end() && saved->second.outlineOnly) {
-		if (RebuildComponentOutline(*comp, target_w, target_h)) RestoreAlignedPins(*comp);
-		return;
-	}
-	if (!comp->outline_done) return;
+bool BoardView::ResizeComponentTo(const std::shared_ptr<Component> &comp, float target_w, float target_h) {
+	if (!comp->outline_done || !std::isfinite(target_w) || !std::isfinite(target_h) ||
+	    target_w <= 0.f || target_h <= 0.f) return false;
 	// Use the longer outline edge as the package width axis. Some outline builders
 	// start with a short edge (notably two-pad passives), so edge 0->1 is not reliable.
 	float axis_x = 0.f, axis_y = 0.f, axis_len = 0.f;
@@ -163,7 +157,7 @@ void BoardView::ResizeComponentTo(std::shared_ptr<Component> comp, float target_
 		float len = sqrtf(dx * dx + dy * dy);
 		if (len > axis_len) { axis_x = dx; axis_y = dy; axis_len = len; }
 	}
-	if (axis_len < 0.01f) return;
+	if (axis_len < 0.01f) return false;
 	axis_x /= axis_len;
 	axis_y /= axis_len;
 	float perp_x = -axis_y, perp_y = axis_x;
@@ -176,7 +170,7 @@ void BoardView::ResizeComponentTo(std::shared_ptr<Component> comp, float target_
 	}
 	float cur_w = max_w - min_w;
 	float cur_h = max_h - min_h;
-	if (cur_w < 0.01f || cur_h < 0.01f) return;
+	if (cur_w < 0.01f || cur_h < 0.01f) return false;
 
 	float sx = target_w / cur_w;
 	float sy = target_h / cur_h;
@@ -195,9 +189,9 @@ void BoardView::ResizeComponentTo(std::shared_ptr<Component> comp, float target_
 	for (auto &pt : comp->outline) sc(pt.x, pt.y);
 	for (auto &pt : comp->hull)    sc(pt.x, pt.y);
 	for (auto &pin : comp->pins) sc(pin->position.x, pin->position.y);
-	// Pin diameters are radii in board coordinates. Scale circular pads with
-	// the tighter axis so a non-uniform resize cannot leave them oversized.
-	float pad_scale = std::min(sx, sy);
+	// Use the shorter side of the footprint so the pad radius depends on the
+	// final package size even after a series of aspect ratio changes.
+	const float pad_scale = std::min(target_w, target_h) / std::min(cur_w, cur_h);
 	for (auto &pin : comp->pins) pin->diameter *= pad_scale;
 	if (comp->pins.size() == 2 &&
 	    (comp->component_type == kComponentTypeResistor || comp->component_type == kComponentTypeCapacitor ||
@@ -232,6 +226,7 @@ void BoardView::ResizeComponentTo(std::shared_ptr<Component> comp, float target_
 	comp->outline_done = true;
 	comp->saved_size_applied = true;
 	RestoreAlignedPins(*comp);
+	return true;
 }
 
 bool BoardView::AlignTwoTerminalPins(const std::shared_ptr<Component> &comp) {

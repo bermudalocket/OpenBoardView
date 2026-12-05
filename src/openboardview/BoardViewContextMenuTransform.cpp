@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -34,6 +33,7 @@ namespace {
 		Point p1;
 		Point p2;
 		bool outlineDone;
+		bool savedSizeApplied;
 	};
 
 	ComponentGeometrySnapshot CaptureGeometry(const std::shared_ptr<Component> &comp) {
@@ -46,6 +46,7 @@ namespace {
 		snapshot.p1 = comp->p1;
 		snapshot.p2 = comp->p2;
 		snapshot.outlineDone = comp->outline_done;
+		snapshot.savedSizeApplied = comp->saved_size_applied;
 		for (const auto &pin : comp->pins) {
 			snapshot.pinPositions.push_back(pin->position);
 			snapshot.pinDiameters.push_back(pin->diameter);
@@ -62,36 +63,83 @@ namespace {
 		comp->p1 = snapshot.p1;
 		comp->p2 = snapshot.p2;
 		comp->outline_done = snapshot.outlineDone;
-		// The restored geometry already reflects the persisted size for this state.
-		// Mark it applied so DrawParts() does not resize it a second time.
-		comp->saved_size_applied = true;
+		comp->saved_size_applied = snapshot.savedSizeApplied;
 		for (size_t i = 0; i < comp->pins.size() && i < snapshot.pinPositions.size(); ++i) {
 			comp->pins[i]->position = snapshot.pinPositions[i];
 			comp->pins[i]->diameter = snapshot.pinDiameters[i];
 		}
 	}
 
-	std::pair<float, float> GeometrySize(const std::shared_ptr<Component> &comp) {
-		float axisX = 0.f, axisY = 0.f, axisLen = 0.f;
-		for (size_t i = 0; i < comp->outline.size(); ++i) {
-			const ImVec2 &a = comp->outline[i];
-			const ImVec2 &b = comp->outline[(i + 1) % comp->outline.size()];
-			float dx = b.x - a.x, dy = b.y - a.y;
-			float len = std::sqrt(dx * dx + dy * dy);
-			if (len > axisLen) { axisX = dx; axisY = dy; axisLen = len; }
+	struct ComponentResize {
+		std::shared_ptr<Component> component;
+		ComponentGeometrySnapshot before;
+		ComponentGeometrySnapshot after;
+		BoardState::ComponentSize oldSize;
+		BoardState::ComponentSize newSize;
+		bool hadSize;
+		std::string oldPackage;
+	};
+}
+
+void BoardView::DoResizeComponents(const std::vector<std::shared_ptr<Component>> &components, float width, float height,
+                                   const std::string &package, const std::string &label) {
+	if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.f || height <= 0.f) return;
+
+	std::vector<ComponentResize> changes;
+	for (const auto &part : components) {
+		if (!part) continue;
+		PrepareComponentGeometry(part);
+		const std::string &original = part->original_name;
+		auto size = m_boardState.componentSizes.find(original);
+		const bool hadSize = size != m_boardState.componentSizes.end();
+		const auto oldSize = hadSize ? size->second : BoardState::ComponentSize{};
+		auto oldPackage = m_boardState.componentPackages.find(original);
+		ComponentResize change{part, CaptureGeometry(part), {}, oldSize, {width, height, oldSize.outlineOnly, oldSize.pinScale},
+		                       hadSize, oldPackage == m_boardState.componentPackages.end() ? "" : oldPackage->second};
+
+		if (oldSize.outlineOnly) {
+			const float oldShortSide = std::min(oldSize.w, oldSize.h);
+			if (!std::isfinite(oldShortSide) || oldShortSide <= 0.f) continue;
+			const float scale = std::min(width, height) / oldShortSide;
+			change.newSize.pinScale *= scale;
+			if (!std::isfinite(change.newSize.pinScale) || change.newSize.pinScale <= 0.f ||
+			    !RebuildComponentOutline(*part, width, height)) continue;
+			for (auto &pin : part->pins) pin->diameter *= scale;
+			RestoreAlignedPins(*part);
+		} else if (!ResizeComponentTo(part, width, height)) {
+			continue;
 		}
-		if (axisLen < 0.01f) return {comp->omax.x - comp->omin.x, comp->omax.y - comp->omin.y};
-		axisX /= axisLen;
-		axisY /= axisLen;
-		float minW = FLT_MAX, maxW = -FLT_MAX, minH = FLT_MAX, maxH = -FLT_MAX;
-		for (const auto &pt : comp->outline) {
-			float w = pt.x * axisX + pt.y * axisY;
-			float h = pt.x * -axisY + pt.y * axisX;
-			minW = std::min(minW, w); maxW = std::max(maxW, w);
-			minH = std::min(minH, h); maxH = std::max(maxH, h);
+
+		if (!m_boardState.SetComponentSize(original, change.newSize)) {
+			RestoreGeometry(part, change.before);
+			continue;
 		}
-		return {maxW - minW, maxH - minH};
+		m_boardState.SetComponentPackage(original, package);
+		change.after = CaptureGeometry(part);
+		changes.push_back(std::move(change));
 	}
+	if (changes.empty()) return;
+
+	PushUndo("Resize " + label,
+	    [this, changes]() {
+		    for (const auto &change : changes) {
+			    const std::string &original = change.component->original_name;
+			    const bool saved = change.hadSize ? m_boardState.SetComponentSize(original, change.oldSize)
+			                                      : m_boardState.RemoveComponentSize(original);
+			    if (!saved) continue;
+			    m_boardState.SetComponentPackage(original, change.oldPackage);
+			    RestoreGeometry(change.component, change.before);
+		    }
+	    },
+	    [this, changes, package]() {
+		    for (const auto &change : changes) {
+			    const std::string &original = change.component->original_name;
+			    if (!m_boardState.SetComponentSize(original, change.newSize)) continue;
+			    m_boardState.SetComponentPackage(original, package);
+			    RestoreGeometry(change.component, change.after);
+		    }
+	    });
+	m_needsRedraw = true;
 }
 
 bool BoardView::DoRepairComponentOutline(const std::shared_ptr<Component> &part, float width, float height) {
@@ -100,7 +148,7 @@ bool BoardView::DoRepairComponentOutline(const std::shared_ptr<Component> &part,
 	auto saved = m_boardState.componentSizes.find(original);
 	const bool hadSize = saved != m_boardState.componentSizes.end();
 	const auto oldSize = hadSize ? saved->second : BoardState::ComponentSize{};
-	const BoardState::ComponentSize newSize{width, height, true};
+	const BoardState::ComponentSize newSize{width, height, true, oldSize.pinScale};
 
 	if (!RebuildComponentOutline(*part, width, height)) return false;
 	if (!m_boardState.SetComponentSize(original, newSize)) {
@@ -281,34 +329,7 @@ void BoardView::RenderComponentTransformContextMenu(ContextMenuState &context) {
 			if (ImGui::SmallButton(buttonLabel.c_str())) {
 				std::shared_ptr<Component> comp;
 				for (auto &c : m_board->Components()) if (c.get() == s_ctxComp) { comp = c; break; }
-				if (comp) {
-					ComponentGeometrySnapshot oldGeometry = CaptureGeometry(comp);
-					auto oldSize = GeometrySize(comp);
-					float oldW = oldSize.first, oldH = oldSize.second;
-					float newW = q.width, newH = q.height;
-					std::string name = comp->name;
-					std::string original = comp->original_name;
-					auto oldPackageIt = m_boardState.componentPackages.find(original);
-					std::string oldPackage = oldPackageIt == m_boardState.componentPackages.end() ? "" : oldPackageIt->second;
-					std::string newPackage = q.pinCount == 3 ? "SOT-23-3" : "";
-					m_boardState.SetComponentPackage(original, newPackage);
-					ResizeComponentTo(comp, newW, newH);
-					ComponentGeometrySnapshot newGeometry = CaptureGeometry(comp);
-					m_boardState.SetComponentSize(original, newW, newH);
-					PushUndo("Resize " + name,
-					    [this, comp, original, oldGeometry, oldW, oldH, oldPackage]() {
-						    RestoreGeometry(comp, oldGeometry);
-						    m_boardState.SetComponentSize(original, oldW, oldH);
-						    m_boardState.SetComponentPackage(original, oldPackage);
-						    m_needsRedraw = true;
-					    },
-					    [this, comp, original, newGeometry, newW, newH, newPackage]() {
-						    RestoreGeometry(comp, newGeometry);
-						    m_boardState.SetComponentSize(original, newW, newH);
-						    m_boardState.SetComponentPackage(original, newPackage);
-						    m_needsRedraw = true;
-					    });
-				}
+				if (comp) DoResizeComponents({comp}, q.width, q.height, q.pinCount == 3 ? "SOT-23-3" : "", comp->name);
 				m_needsRedraw = true; contextbufnew[0] = 0;
 				m_annotationnew_retain = false; m_annotationedit_retain = false;
 				ImGui::CloseCurrentPopup();

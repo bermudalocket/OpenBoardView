@@ -209,32 +209,7 @@ void BoardView::QuickEditDialog(void) {
 		if (i && i % 8) ImGui::SameLine();
 		std::string id = preset.label + "##quickresize" + std::to_string(i);
 		if (!ImGui::SmallButton(id.c_str())) continue;
-		float oldW = comp->omax.x - comp->omin.x;
-		float oldH = comp->omax.y - comp->omin.y;
-		auto sizeIt = m_boardState.componentSizes.find(original);
-		if (sizeIt != m_boardState.componentSizes.end()) { oldW = sizeIt->second.w; oldH = sizeIt->second.h; }
-		if (oldW <= 0.f || oldH <= 0.f) continue;
-		auto packageIt = m_boardState.componentPackages.find(original);
-		std::string oldPackage = packageIt == m_boardState.componentPackages.end() ? "" : packageIt->second;
-		std::string newPackage = preset.pinCount == 3 ? "SOT-23-3" : "";
-		ResizeComponentTo(comp, preset.width, preset.height);
-		m_boardState.SetComponentSize(original, preset.width, preset.height);
-		m_boardState.SetComponentPackage(original, newPackage);
-		const float newW = preset.width, newH = preset.height;
-		PushUndo("Resize " + comp->name,
-		    [this, comp, original, oldW, oldH, oldPackage]() {
-			    ResizeComponentTo(comp, oldW, oldH);
-			    m_boardState.SetComponentSize(original, oldW, oldH);
-			    m_boardState.SetComponentPackage(original, oldPackage);
-			    m_needsRedraw = true;
-		    },
-		    [this, comp, original, newW, newH, newPackage]() {
-			    ResizeComponentTo(comp, newW, newH);
-			    m_boardState.SetComponentSize(original, newW, newH);
-			    m_boardState.SetComponentPackage(original, newPackage);
-			    m_needsRedraw = true;
-		    });
-		m_needsRedraw = true;
+		DoResizeComponents({comp}, preset.width, preset.height, preset.pinCount == 3 ? "SOT-23-3" : "", comp->name);
 	}
 
 	if (comp->pins.size() == 2) {

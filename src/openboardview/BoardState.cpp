@@ -73,7 +73,8 @@ bool BoardState::Init() {
 	    "angle REAL NOT NULL DEFAULT 0);"
 	    "CREATE TABLE IF NOT EXISTS component_sizes("
 	    "component TEXT NOT NULL PRIMARY KEY,"
-	    "w REAL NOT NULL, h REAL NOT NULL, outline_only INTEGER NOT NULL DEFAULT 0);"
+	    "w REAL NOT NULL, h REAL NOT NULL, outline_only INTEGER NOT NULL DEFAULT 0,"
+	    "pin_scale REAL NOT NULL DEFAULT 1);"
 	    "CREATE TABLE IF NOT EXISTS aligned_pin_edges("
 	    "component TEXT NOT NULL, pin TEXT NOT NULL, edge INTEGER NOT NULL,"
 	    "PRIMARY KEY(component, pin));"
@@ -141,6 +142,7 @@ bool BoardState::Init() {
 	// Migration: add columns to existing databases (silently ignored if already present)
 	sqlite3_exec(sqldb, "ALTER TABLE component_offsets ADD COLUMN angle REAL NOT NULL DEFAULT 0;", nullptr, 0, nullptr);
 	sqlite3_exec(sqldb, "ALTER TABLE component_sizes ADD COLUMN outline_only INTEGER NOT NULL DEFAULT 0;", nullptr, 0, nullptr);
+	sqlite3_exec(sqldb, "ALTER TABLE component_sizes ADD COLUMN pin_scale REAL NOT NULL DEFAULT 1;", nullptr, 0, nullptr);
 	sqlite3_exec(sqldb, "ALTER TABLE user_bga ADD COLUMN padding REAL NOT NULL DEFAULT 20;", nullptr, 0, nullptr);
 	sqlite3_exec(sqldb, "ALTER TABLE view_state ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0;", nullptr, 0, nullptr);
 	sqlite3_exec(sqldb, "ALTER TABLE user_components ADD COLUMN revision TEXT NOT NULL DEFAULT '';", nullptr, 0, nullptr);
@@ -442,14 +444,18 @@ bool BoardState::Load() {
 		}
 	}
 	{
-		static const char sql[] = "SELECT component, w, h, outline_only FROM component_sizes;";
+		static const char sql[] = "SELECT component, w, h, outline_only, pin_scale FROM component_sizes;";
 		sqlite3_stmt *stmt;
 		if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) == SQLITE_OK) {
 			componentSizes.clear();
 			while (sqlite3_step(stmt) == SQLITE_ROW) {
 				const char *name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-				if (name) componentSizes[name] = {(float)sqlite3_column_double(stmt, 1),
-				                                 (float)sqlite3_column_double(stmt, 2), sqlite3_column_int(stmt, 3) != 0};
+				if (!name) continue;
+				auto &size = componentSizes[name];
+				size.w = (float)sqlite3_column_double(stmt, 1);
+				size.h = (float)sqlite3_column_double(stmt, 2);
+				size.outlineOnly = sqlite3_column_int(stmt, 3) != 0;
+				size.pinScale = (float)sqlite3_column_double(stmt, 4);
 			}
 			sqlite3_finalize(stmt);
 		}
@@ -1379,21 +1385,17 @@ bool BoardState::SetComponentOffset(const std::string &comp_original, float dx, 
 	return false;
 }
 
-bool BoardState::SetComponentSize(const std::string &comp_original, float w, float h) {
-	auto it = componentSizes.find(comp_original);
-	return SetComponentSize(comp_original, {w, h, it != componentSizes.end() && it->second.outlineOnly});
-}
-
 bool BoardState::SetComponentSize(const std::string &comp_original, const ComponentSize &size) {
 	if (!sqldb && !Open(true)) return false;
 	if (!Init()) return false;
-	static const char sql[] = "INSERT OR REPLACE INTO component_sizes(component, w, h, outline_only) VALUES(?, ?, ?, ?);";
+	static const char sql[] = "INSERT OR REPLACE INTO component_sizes(component, w, h, outline_only, pin_scale) VALUES(?, ?, ?, ?, ?);";
 	sqlite3_stmt *stmt;
 	if (sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
 	sqlite3_bind_text(stmt, 1, comp_original.c_str(), -1, SQLITE_TRANSIENT);
 	sqlite3_bind_double(stmt, 2, size.w);
 	sqlite3_bind_double(stmt, 3, size.h);
 	sqlite3_bind_int(stmt, 4, size.outlineOnly);
+	sqlite3_bind_double(stmt, 5, size.pinScale);
 	int r = sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
 	if (r != SQLITE_DONE) return false;

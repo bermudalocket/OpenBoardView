@@ -234,7 +234,9 @@ struct BoardView {
 	// on top of the saved offset.
 	void MoveComponentBy(std::shared_ptr<Component> comp, float dx, float dy, bool includePins = true);
 	void RotateComponentBy(std::shared_ptr<Component> comp, float angle_deg, bool includePins = true);
-	void ResizeComponentTo(std::shared_ptr<Component> comp, float target_w, float target_h);
+	bool ResizeComponentTo(const std::shared_ptr<Component> &comp, float target_w, float target_h);
+	void DoResizeComponents(const std::vector<std::shared_ptr<Component>> &components, float width, float height,
+	                        const std::string &package, const std::string &label);
 	void ApplyRenames(void);
 	// Snapshots the current pan/zoom and selection into m_boardState -- call before the
 	// current board is torn down (a new file loading, or the app quitting).

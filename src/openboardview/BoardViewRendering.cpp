@@ -1089,9 +1089,20 @@ void BoardView::PrepareComponentGeometry(const std::shared_ptr<Component> &part)
 
 	// Saved sizes are applied after locating the part and building its base outline.
 	auto size = m_boardState.componentSizes.find(part->original_name);
-	if (size != m_boardState.componentSizes.end() &&
-	    (!part->saved_size_applied || (needsOutline && size->second.outlineOnly)))
-		ResizeComponentTo(part, size->second.w, size->second.h);
+	if (size != m_boardState.componentSizes.end()) {
+		const auto &saved = size->second;
+		if (saved.outlineOnly && (!part->saved_size_applied || needsOutline)) {
+			const bool applyPinScale = !part->saved_size_applied;
+			if (RebuildComponentOutline(*part, saved.w, saved.h)) {
+				if (applyPinScale) {
+					for (auto &pin : part->pins) pin->diameter *= saved.pinScale;
+				}
+				RestoreAlignedPins(*part);
+			}
+		} else if (!part->saved_size_applied) {
+			ResizeComponentTo(part, saved.w, saved.h);
+		}
+	}
 	if (m_firstFrame) RestoreAlignedPins(*part);
 }
 

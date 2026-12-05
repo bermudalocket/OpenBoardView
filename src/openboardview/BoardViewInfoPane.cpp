@@ -148,13 +148,6 @@ struct ComponentSizeBucket {
 	std::vector<std::shared_ptr<Component>> components;
 };
 
-struct ComponentResizeUndoEntry {
-	std::shared_ptr<Component> component;
-	float width;
-	float height;
-	std::string package;
-};
-
 static float ComponentSizeDifference(float a, float b) {
 	return std::fabs(a - b) / std::max(std::max(a, b), 1.f);
 }
@@ -236,44 +229,6 @@ void BoardView::ShowInfoPane(void) {
 	}
 
 	if (m_board) {
-		auto resizeComponents = [this](const std::vector<std::shared_ptr<Component>> &components, float width, float height,
-		                              const std::string &package, const std::string &label) {
-			std::vector<ComponentResizeUndoEntry> oldStates;
-			for (const auto &component : components) {
-				if (!component || !component->outline_done) continue;
-				auto oldSize = InfoPaneComponentSize(component, component->outline);
-				auto packageIt = m_boardState.componentPackages.find(component->original_name);
-				oldStates.push_back({component, oldSize.first, oldSize.second,
-				                     packageIt == m_boardState.componentPackages.end() ? "" : packageIt->second});
-			}
-			if (oldStates.empty()) return;
-			for (const auto &entry : oldStates) {
-				const std::string &original = entry.component->original_name;
-				m_boardState.SetComponentPackage(original, package);
-				ResizeComponentTo(entry.component, width, height);
-				m_boardState.SetComponentSize(original, width, height);
-			}
-			PushUndo("Resize " + label,
-			    [this, oldStates]() {
-				    for (const auto &entry : oldStates) {
-					    const std::string &original = entry.component->original_name;
-					    m_boardState.SetComponentPackage(original, entry.package);
-					    ResizeComponentTo(entry.component, entry.width, entry.height);
-					    m_boardState.SetComponentSize(original, entry.width, entry.height);
-				    }
-				    m_needsRedraw = true;
-			    },
-			    [this, oldStates, width, height, package]() {
-				    for (const auto &entry : oldStates) {
-					    const std::string &original = entry.component->original_name;
-					    m_boardState.SetComponentPackage(original, package);
-					    ResizeComponentTo(entry.component, width, height);
-					    m_boardState.SetComponentSize(original, width, height);
-				    }
-				    m_needsRedraw = true;
-			    });
-			m_needsRedraw = true;
-		};
 		ImGui::Columns(2);
 		ImGui::Text("Pins: %zu", m_board->Pins().size());
 		ImGui::Text("Parts: %zu", m_board->Components().size());
@@ -373,7 +328,7 @@ void BoardView::ShowInfoPane(void) {
 								if (!compatible) continue;
 								if (ImGui::Selectable(preset.label.c_str())) {
 									const std::string package = preset.pinCount == 3 ? "SOT-23-3" : "";
-									resizeComponents(bucket.components, preset.width, preset.height, package, bucket.label);
+									DoResizeComponents(bucket.components, preset.width, preset.height, package, bucket.label);
 								}
 							}
 							ImGui::EndCombo();
@@ -397,8 +352,7 @@ void BoardView::ShowInfoPane(void) {
 						ImGui::SameLine();
 						std::string resizeLabel = "Set " + bucket.label;
 						if (ImGui::SmallButton(resizeLabel.c_str())) {
-							resizeComponents(std::vector<std::shared_ptr<Component>>{component}, bucket.width, bucket.height,
-							                 "", component->name);
+							DoResizeComponents({component}, bucket.width, bucket.height, "", component->name);
 					}
 					}
 					ImGui::PopID();
