@@ -1026,7 +1026,7 @@ void BoardView::SaveViewState() {
 	if (m_pinSelected && m_pinSelected->GetComponent() && !m_pinSelected->original_number.empty())
 		pinKey = (m_pinSelected->original_component_name.empty() ? m_pinSelected->GetComponent()->original_name : m_pinSelected->original_component_name) + ":" + m_pinSelected->original_number;
 
-	m_boardState.SetViewState(m_scale, m_dx, m_dy, m_rotation);
+	m_boardState.SetViewState(m_scale, m_dx, m_dy, m_rotation, m_current_side);
 	m_boardState.SetSelection(selected, pinKey);
 }
 
@@ -1038,6 +1038,7 @@ void BoardView::RestoreViewState() {
 		m_dx       = m_boardState.viewState.dx;
 		m_dy       = m_boardState.viewState.dy;
 		m_rotation = m_boardState.viewState.rotation & 3;
+		m_current_side = m_boardState.viewState.side == kBoardSideBottom ? kBoardSideBottom : kBoardSideTop;
 		m_needsRedraw = true;
 	}
 

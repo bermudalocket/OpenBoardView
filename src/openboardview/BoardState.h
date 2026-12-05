@@ -131,7 +131,7 @@ public:
 	std::unordered_map<std::string, std::string> pinNets;
 
 	// last saved pan/zoom/rotation for this board
-	struct ViewState { bool valid = false; float scale = 1.f; float dx = 0.f; float dy = 0.f; int rotation = 0; };
+	struct ViewState { bool valid = false; float scale = 1.f; float dx = 0.f; float dy = 0.f; int rotation = 0; int side = 0; };
 	ViewState viewState;
 
 	// original component names highlighted at last close, and "comp_original:pin_original_number"
@@ -216,7 +216,7 @@ public:
 	bool SetPinNet(const std::string &comp_original, const std::string &pin_original, const std::string &net_name);
 	bool RemovePinNet(const std::string &comp_original, const std::string &pin_original);
 
-	bool SetViewState(float scale, float dx, float dy, int rotation);
+	bool SetViewState(float scale, float dx, float dy, int rotation, int side);
 	bool SetSelection(const std::unordered_set<std::string> &components, const std::string &pin);
 
 	bool AddUserComponent(const UserComponent &uc);

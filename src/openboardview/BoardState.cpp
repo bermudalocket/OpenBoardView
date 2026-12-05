@@ -37,7 +37,7 @@ bool BoardState::Init() {
 	const int schema = sqlite3_step(version) == SQLITE_ROW ? sqlite3_column_int(version, 0) : -1;
 	sqlite3_finalize(version);
 	if (schema < 0) return false;
-	if (schema >= 1) {
+	if (schema >= 2) {
 		initialized = true;
 		return true;
 	}
@@ -194,7 +194,7 @@ bool BoardState::Init() {
 	    "id INTEGER PRIMARY KEY CHECK(id = 1),"
 	    "pin TEXT NOT NULL);";
 
-	if (sqlite3_exec(sqldb, sql, nullptr, nullptr, nullptr) != SQLITE_OK) return rollback();
+	if (schema < 1 && sqlite3_exec(sqldb, sql, nullptr, nullptr, nullptr) != SQLITE_OK) return rollback();
 
 	static const struct { const char *table, *column, *definition; } columns[] = {
 	    {"component_offsets", "angle", "REAL NOT NULL DEFAULT 0"},
@@ -208,9 +208,12 @@ bool BoardState::Init() {
 	    {"transistor_subtypes", "r2", "TEXT NOT NULL DEFAULT ''"},
 	    {"component_empty", "state", "INTEGER NOT NULL DEFAULT 2"},
 	};
-	for (const auto &column : columns)
-		if (!EnsureColumn(sqldb, column.table, column.column, column.definition)) return rollback();
-	if (sqlite3_exec(sqldb, "PRAGMA user_version=1; RELEASE board_schema;", nullptr, nullptr, nullptr) != SQLITE_OK)
+	if (schema < 1) {
+		for (const auto &column : columns)
+			if (!EnsureColumn(sqldb, column.table, column.column, column.definition)) return rollback();
+	}
+	if (!EnsureColumn(sqldb, "view_state", "side", "INTEGER NOT NULL DEFAULT 0")) return rollback();
+	if (sqlite3_exec(sqldb, "PRAGMA user_version=2; RELEASE board_schema;", nullptr, nullptr, nullptr) != SQLITE_OK)
 		return rollback();
 	initialized = true;
 	return true;
@@ -778,7 +781,7 @@ bool BoardState::Load() {
 	}
 
 	{
-		static const char vssql[] = "SELECT scale, dx, dy, rotation FROM view_state WHERE id=1;";
+		static const char vssql[] = "SELECT scale, dx, dy, rotation, side FROM view_state WHERE id=1;";
 		sqlite3_stmt *vsstmt;
 		r = sqlite3_prepare_v2(sqldb, vssql, -1, &vsstmt, nullptr);
 		if (r == SQLITE_OK) {
@@ -789,6 +792,7 @@ bool BoardState::Load() {
 				viewState.dx       = (float)sqlite3_column_double(vsstmt, 1);
 				viewState.dy       = (float)sqlite3_column_double(vsstmt, 2);
 				viewState.rotation = sqlite3_column_int(vsstmt, 3);
+				viewState.side     = sqlite3_column_int(vsstmt, 4);
 			}
 			sqlite3_finalize(vsstmt);
 		}
@@ -1908,10 +1912,10 @@ bool BoardState::RemovePinNet(const std::string &comp_original, const std::strin
 	return false;
 }
 
-bool BoardState::SetViewState(float scale, float dx, float dy, int rotation) {
+bool BoardState::SetViewState(float scale, float dx, float dy, int rotation, int side) {
 	if (!sqldb && !Open(true)) return false;
 	if (!Init()) return false;
-	static const char sql[] = "INSERT OR REPLACE INTO view_state(id, scale, dx, dy, rotation) VALUES(1, ?, ?, ?, ?);";
+	static const char sql[] = "INSERT OR REPLACE INTO view_state(id, scale, dx, dy, rotation, side) VALUES(1, ?, ?, ?, ?, ?);";
 	sqlite3_stmt *stmt;
 	int r = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr);
 	if (r != SQLITE_OK) return false;
@@ -1919,10 +1923,11 @@ bool BoardState::SetViewState(float scale, float dx, float dy, int rotation) {
 	sqlite3_bind_double(stmt, 2, dx);
 	sqlite3_bind_double(stmt, 3, dy);
 	sqlite3_bind_int(stmt, 4, rotation);
+	sqlite3_bind_int(stmt, 5, side);
 	r = sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
 	if (r == SQLITE_DONE) {
-		viewState = {true, scale, dx, dy, rotation};
+		viewState = {true, scale, dx, dy, rotation, side};
 		return true;
 	}
 	return false;
