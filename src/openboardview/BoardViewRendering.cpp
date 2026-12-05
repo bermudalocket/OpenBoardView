@@ -1546,6 +1546,8 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 	ImVec2 spos = ImGui::GetMousePos();
 	ImVec2 pos  = ScreenToCoord(spos.x, spos.y);
 
+	currentlyHoveredPart.reset();
+	currentlyHoveredPin.reset();
 	if (!ImGui::IsWindowHovered()) return;
 
 	/*
@@ -1575,7 +1577,6 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 		}
 	}
 
-	currentlyHoveredPart = nullptr;
 	for (auto &part : m_board->Components()) {
 		if (!ComponentOutlineIsValid(*part)) continue;
 		if (ComponentOutlineContains(*part, pos)) {
@@ -1613,8 +1614,6 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 				const bool round = TestPadPackageOutline(*part) == BoardState::kTestPadOutlineCircle;
 				DrawPackageOutline(draw, outline, round, 0, m_colors.partHighlightedColor, 2);
 			}
-
-			draw->ChannelsSetCurrent(kChannelAnnotations);
 
 			if (currentlyHoveredPin)
 				draw->AddCircle(CoordToScreen(currentlyHoveredPin->position.x, currentlyHoveredPin->position.y),
@@ -1699,7 +1698,6 @@ static ImVec2 BoxEdgeToward(ImVec2 target, ImVec2 box_min, ImVec2 box_max) {
 
 inline void BoardView::DrawAnnotations(ImDrawList *draw) {
 	if (!config.showAnnotations) return;
-	draw->ChannelsSetCurrent(kChannelAnnotations);
 
 	ImFont  *font      = ImGui::GetIO().Fonts->Fonts[0];
 	float    font_size = ImGui::GetFontSize() * m_colors.annotationPopupTextSize;
@@ -1836,12 +1834,12 @@ int BoardView::AnnotationIsHovered(void) {
 	bool is_hovered = false;
 	int i           = 0;
 
-	if (!ImGui::IsWindowHovered()) return false;
+	const bool canvasHovered = ImGui::IsWindowHovered();
 	m_annotation_last_hovered = 0;
 
 	for (auto &ann : m_annotations.annotations) {
 		// Use box bounds cached by DrawAnnotations; skip if not yet rendered
-		bool hit = (ann.box_x0 != ann.box_x1)
+		bool hit = canvasHovered && ann.side == m_current_side && (ann.box_x0 != ann.box_x1)
 		    && mp.x >= ann.box_x0 && mp.x <= ann.box_x1
 		    && mp.y >= ann.box_y0 && mp.y <= ann.box_y1;
 		if (hit) {
@@ -1875,42 +1873,61 @@ void BoardView::DrawSelectedPins(ImDrawList *draw) {
 	}
 }
 
+static void AppendBoardGeometry(ImDrawList &target, const ImDrawList &source) {
+	static_assert(sizeof(ImDrawIdx) == 4, "Board geometry uses 32-bit ImGui indices");
+	if (source.IdxBuffer.empty()) return;
+	const unsigned int firstIndex = target.IdxBuffer.Size;
+	const unsigned int firstVertex = target.VtxBuffer.Size;
+
+	// Reserve an independent draw command, then append the cached output with
+	// indices relative to this frame's window background and image.
+	if (target.CmdBuffer.back().ElemCount) target.AddDrawCmd();
+	target.PrimReserve(source.IdxBuffer.Size, source.VtxBuffer.Size);
+	memcpy(target._VtxWritePtr, source.VtxBuffer.Data, source.VtxBuffer.Size * sizeof(ImDrawVert));
+	target._VtxWritePtr += source.VtxBuffer.Size;
+	for (ImDrawIdx index : source.IdxBuffer) *target._IdxWritePtr++ = firstVertex + index;
+	target._VtxCurrentIdx += source.VtxBuffer.Size;
+	target.CmdBuffer.pop_back();
+	for (auto command : source.CmdBuffer) {
+		if (!command.ElemCount) continue;
+		command.IdxOffset += firstIndex;
+		target.CmdBuffer.push_back(command);
+	}
+	target.AddDrawCmd();
+}
+
 void BoardView::DrawBoard() {
 	if (!m_file || !m_board) return;
 
-	ImDrawList *draw = ImGui::GetWindowDrawList();
-	if (!m_needsRedraw) {
-		// ImDrawList owns internal buffers; restore its cached header, then restore
-		// the command buffer separately below. Keep the raw copy explicit here.
-		memcpy(static_cast<void *>(draw), m_cachedDrawList, sizeof(ImDrawList));
-		memcpy(draw->CmdBuffer.Data, m_cachedDrawCommands.Data, m_cachedDrawCommands.Size);
-		return;
+	ImDrawList &window = *ImGui::GetWindowDrawList();
+	if (!m_cachedDrawList) m_cachedDrawList.reset(new ImDrawList(nullptr));
+	ImDrawList &geometry = *m_cachedDrawList;
+	const auto texture = window._CmdHeader.TexRef;
+	const auto clip = window._CmdHeader.ClipRect;
+	const auto cachedClip = geometry._CmdHeader.ClipRect;
+	const float fontSize = ImGui::GetFontSize();
+	if (m_needsRedraw || fontSize != m_cachedFontSize || geometry._CmdHeader.TexRef != texture ||
+	    clip.x != cachedClip.x || clip.y != cachedClip.y || clip.z != cachedClip.z || clip.w != cachedClip.w) {
+		geometry._SetDrawListSharedData(ImGui::GetDrawListSharedData());
+		geometry._ResetForNewFrame();
+		geometry.PushClipRect(ImVec2(clip.x, clip.y), ImVec2(clip.z, clip.w));
+		geometry.PushTexture(texture);
+		geometry.ChannelsSplit(NUM_DRAW_CHANNELS);
+		OutlineGenFillDraw(&geometry, config.boardFillSpacing, 1);
+		DrawOutline(&geometry);
+		DrawParts(&geometry);
+		DrawPins(&geometry);
+		geometry.ChannelsMerge();
+		// Only geometry generation needs the ImGui context.
+		geometry._SetDrawListSharedData(nullptr);
+		m_cachedFontSize = fontSize;
+		m_needsRedraw = false;
 	}
 
-	// Splitting channels, drawing onto those and merging back.
-	draw->ChannelsSplit(NUM_DRAW_CHANNELS);
-
-	// We draw the Parts before the Pins so that we can ascertain the needed pin
-	// size for the parts based on the part/pad geometry and spacing. -Inflex
-	// OutlineGenerateFill();
-	//	DrawFill(draw);
-	OutlineGenFillDraw(draw, config.boardFillSpacing, 1);
-	DrawOutline(draw);
-	DrawParts(draw);
-	//	DrawSelectedPins(draw);
-	DrawPins(draw);
-	// DrawPinTooltips(draw);
-	DrawPartTooltips(draw);
-	DrawAnnotations(draw);
-
-	draw->ChannelsMerge();
-
-	// Copy the new draw list and cmd buffer:
-	memcpy(m_cachedDrawList, static_cast<const void *>(draw), sizeof(ImDrawList));
-	int cmds_size = draw->CmdBuffer.size() * sizeof(ImDrawCmd);
-	m_cachedDrawCommands.resize(cmds_size);
-	memcpy(m_cachedDrawCommands.Data, draw->CmdBuffer.Data, cmds_size);
-	m_needsRedraw = false;
+	AppendBoardGeometry(window, geometry);
+	DrawPartTooltips(&window);
+	if (!m_showContextMenu && m_dragging_token != 2) AnnotationIsHovered();
+	DrawAnnotations(&window);
 }
 /** end of drawing region **/
 

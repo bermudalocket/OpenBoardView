@@ -547,11 +547,10 @@ void BoardView::Update() {
 	 * Drawing surface, where the actual PCB/board is plotted out
 	 */
 	ImGui::SetNextWindowPos(ImVec2(m_sidebar_width, m_menu_height));
-	if (io.DisplaySize.x != m_lastWidth || io.DisplaySize.y != m_lastHeight) {
-		//		m_lastWidth   = io.DisplaySize.x;
-		//		m_lastHeight  = io.DisplaySize.y;
-		m_lastWidth   = m_board_surface.x;
-		m_lastHeight  = m_board_surface.y;
+	const ImVec4 rect(m_sidebar_width, m_menu_height, m_board_surface.x, m_board_surface.y);
+	if (rect.x != m_lastBoardRect.x || rect.y != m_lastBoardRect.y ||
+	    rect.z != m_lastBoardRect.z || rect.w != m_lastBoardRect.w) {
+		m_lastBoardRect = rect;
 		m_needsRedraw = true;
 	}
 

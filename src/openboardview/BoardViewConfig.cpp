@@ -61,6 +61,7 @@ int BoardView::ConfigParse(void) {
 	backgroundImage.enabled = config.showBackgroundImage;
 
 	m_colors.readFromConfig(obvconfig);
+	m_needsRedraw = true;
 	keybindings.readFromConfig(obvconfig);
 
 	return 0;

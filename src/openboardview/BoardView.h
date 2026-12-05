@@ -442,7 +442,6 @@ struct BoardView {
 	float m_fineTuneGridRadius = 10.f; // mils, matches "Add Pad here" default
 	void FineTuneDialog(void);
 	int AnnotationIsHovered(void);
-	bool AnnotationWasHovered     = false;
 	bool m_annotationnew_retain   = false;
 	bool m_annotationedit_retain  = false;
 	int m_annotation_last_hovered = 0;
@@ -480,8 +479,8 @@ struct BoardView {
 	//	vector<Net *> m_netHiglighted;
 	SharedVector<Pin> m_pinHighlighted;
 	SharedVector<Component> m_partHighlighted;
-	char m_cachedDrawList[sizeof(ImDrawList)];
-	ImVector<char> m_cachedDrawCommands;
+	std::unique_ptr<ImDrawList> m_cachedDrawList;
+	float m_cachedFontSize = 0.f;
 	SharedVector<Net> m_nets;
 	int m_active_search_column = 0;
 	char m_search[3][128];
@@ -493,9 +492,7 @@ struct BoardView {
 	float m_my;
 	float m_scale       = 1.0f;
 	float m_scale_floor = 1.0f; // scale which displays the entire board
-	float m_lastWidth;          // previously checked on-screen window size; use to redraw
-	                            // when window is resized?
-	float m_lastHeight;
+	ImVec4 m_lastBoardRect{};
 	int m_rotation; // set to 0 for original orientation [0-4]
 	int m_current_side;
 	int m_boardWidth; // board size in what coordinates? thou?

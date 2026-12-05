@@ -535,16 +535,6 @@ void BoardView::HandleInput() {
 						} // if a pin wasn't selected
 					} // sticky set-type vs normal selection
 
-				} else {
-					if (!m_showContextMenu) {
-						if (AnnotationIsHovered()) {
-							m_needsRedraw        = true;
-							AnnotationWasHovered = true;
-						} else {
-							AnnotationWasHovered = false;
-							m_needsRedraw        = true;
-						}
-					}
 				}
 
 				m_draggingLastFrame = false;

@@ -426,6 +426,7 @@ int main(int argc, char **argv) {
 		if (app.reloadFonts) {
 			// Needs to happen after frame has been rendered (or before starting a new frame)
 			fonts.reload(app.config.fontName);
+			app.m_needsRedraw = true;
 			app.reloadFonts = false;
 		}
 
