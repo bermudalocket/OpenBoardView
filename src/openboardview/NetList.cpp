@@ -17,11 +17,11 @@ NetList::NetList(std::function<void(const Net &)> cbNetSelected,
 
 NetList::~NetList() {}
 
-void NetList::Draw(Board *board) {
+void NetList::Draw(Board *board, size_t boardVersion) {
 	ImGui::Columns(2, "net_infos");
-	static bool sortAscending = true;
-	if (ImGui::SmallButton(sortAscending ? "Name ^" : "Name v")) {
-		sortAscending = !sortAscending;
+	if (ImGui::SmallButton(ascending_ ? "Name ^" : "Name v")) {
+		ascending_ = !ascending_;
+		std::reverse(order_.begin(), order_.end());
 	}
 	ImGui::NextColumn();
 	ImGui::TextUnformatted("Voltage");
@@ -29,27 +29,24 @@ void NetList::Draw(Board *board) {
 	ImGui::NextColumn();
 	ImGui::Separator();
 
-	static int selected         = -1;
-
 	if (board) {
-		auto &nets = board->Nets();
-		std::vector<int> order(nets.size());
-		for (size_t i = 0; i < nets.size(); ++i) order[i] = static_cast<int>(i);
-		std::sort(order.begin(), order.end(), [&nets](int lhs, int rhs) {
-			return nets.at(lhs)->name < nets.at(rhs)->name;
-		});
-		if (!sortAscending) std::reverse(order.begin(), order.end());
+		if (rowsDirty_ || boardVersion_ != boardVersion) {
+			order_ = board->Nets();
+			std::sort(order_.begin(), order_.end(), [this](const std::shared_ptr<Net> &lhs, const std::shared_ptr<Net> &rhs) {
+				return ascending_ ? lhs->name < rhs->name : rhs->name < lhs->name;
+			});
+			boardVersion_ = boardVersion;
+			rowsDirty_ = false;
+		}
 
 		ImGuiListClipper clipper;
-		clipper.Begin(static_cast<int>(order.size()));
+		clipper.Begin(static_cast<int>(order_.size()));
 		while (clipper.Step()) {
 			for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++) {
-				int netIdx           = order.at(i);
-				auto &net            = nets.at(netIdx);
-				std::string net_name = net->name;
-
-				ImGui::PushID(netIdx);
-				bool sel = ImGui::Selectable(net_name.c_str(), selected == netIdx, ImGuiSelectableFlags_SpanAllColumns);
+				const auto &net = order_.at(i);
+				const auto &net_name = net->name;
+				ImGui::PushID(net->original_name.c_str());
+				bool sel = ImGui::Selectable(net_name.c_str(), selected_ == net->original_name, ImGuiSelectableFlags_SpanAllColumns);
 				if (ImGui::CalcTextSize(net_name.c_str()).x > ImGui::GetColumnWidth() - ImGui::GetStyle().ItemSpacing.x)
 					ImGui::SetItemTooltip("%s", net_name.c_str());
 
@@ -72,7 +69,7 @@ void NetList::Draw(Board *board) {
 				}
 
 				if (sel) {
-					selected = netIdx;
+					selected_ = net->original_name;
 					cbNetSelected_(*net);
 				}
 				ImGui::NextColumn();

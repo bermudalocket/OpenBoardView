@@ -881,6 +881,7 @@ bool BoardState::RemoveRevision(std::string revision) {
 	if (activeRevision == revision) activeRevision.clear();
 	revisions.erase(std::remove(revisions.begin(), revisions.end(), revision), revisions.end());
 	revisionComponentMeasurements.erase(revision);
+	++measurementVersion;
 	const std::string prefix = revision + "\x1f";
 	for (auto it = revisionComponentStates.begin(); it != revisionComponentStates.end();) {
 		if (it->first.compare(0, prefix.size(), prefix) == 0) it = revisionComponentStates.erase(it);
@@ -1068,6 +1069,7 @@ bool BoardState::SetComponentMeasurement(const std::string &original, const std:
 
 	if (r == SQLITE_DONE) {
 		componentMeasurements[original] = value;
+		++measurementVersion;
 		return true;
 	}
 	return false;
@@ -1084,6 +1086,7 @@ bool BoardState::RemoveComponentMeasurement(const std::string &original) {
 	sqlite3_finalize(stmt);
 	if (r == SQLITE_DONE) {
 		componentMeasurements.erase(original);
+		++measurementVersion;
 		return true;
 	}
 	return false;
@@ -1113,6 +1116,7 @@ bool BoardState::SetComponentMeasurement(const std::string &original, const std:
 	} else {
 		revisionComponentMeasurements[revision][original] = value;
 	}
+	++measurementVersion;
 	return true;
 }
 

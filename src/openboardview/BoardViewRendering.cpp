@@ -1075,7 +1075,10 @@ void BoardView::BuildComponentOutline(Component &part) {
 
 void BoardView::PrepareComponentGeometry(const std::shared_ptr<Component> &part) {
 	const bool needsOutline = !part->outline_done;
-	if (needsOutline && !part->pins.empty()) BuildComponentOutline(*part);
+	if (needsOutline && !part->pins.empty()) {
+		BuildComponentOutline(*part);
+		if (part->outline_done) m_sizeBucketsDirty = true;
+	}
 
 	// Saved sizes are applied after locating the part and building its base outline.
 	auto size = m_boardState.componentSizes.find(part->original_name);

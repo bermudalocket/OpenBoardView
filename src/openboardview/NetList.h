@@ -18,9 +18,16 @@ class NetList {
 	        TNetVoltageEdit cbEditVoltage);
 	~NetList();
 
-	void Draw(Board *board);
+	void Draw(Board *board, size_t boardVersion);
+	void ClearRows() { order_.clear(); selected_.clear(); rowsDirty_ = true; }
 
   private:
+	SharedVector<Net> order_;
+	std::string selected_;
+	size_t boardVersion_ = 0;
+	bool ascending_ = true;
+	bool rowsDirty_ = true;
+
 	std::function<void(const Net &)> cbNetSelected_;
 	TNetRename cbRename_;
 	TNetVoltageGetStr cbGetVoltage_;

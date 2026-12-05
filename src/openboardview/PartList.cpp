@@ -19,52 +19,55 @@ PartList::PartList(std::function<void(std::shared_ptr<Component>)> cbPartFocused
 
 PartList::~PartList() {}
 
-void PartList::Draw(Board *board, const BoardState &state) {
-	static int selected          = -1;
-	static int typeFilter = -1;
-	static int sortMode = 0;
-
+void PartList::Draw(Board *board, const BoardState &state, size_t boardVersion) {
 	if (board) {
 		auto &parts = board->Components();
 		const char *sortOptions[] = {"REFDES", "Value"};
 		ImGui::SetNextItemWidth(-1);
-		if (ImGui::BeginCombo("##component_type", typeFilter < 0 ? "All types" : GetTypeEntry((EComponentType)typeFilter).displayName)) {
-			if (ImGui::Selectable("All types", typeFilter < 0)) typeFilter = -1;
+		if (ImGui::BeginCombo("##component_type", typeFilter_ < 0 ? "All types" : GetTypeEntry((EComponentType)typeFilter_).displayName)) {
+			if (ImGui::Selectable("All types", typeFilter_ < 0)) { typeFilter_ = -1; rowsDirty_ = true; }
 			for (int t = 0; t < kComponentTypeCount; ++t) {
 				if (t == kComponentTypeDummy) continue;
 				const char *name = GetTypeEntry((EComponentType)t).displayName;
-				if (ImGui::Selectable(name, typeFilter == t)) typeFilter = t;
+				if (ImGui::Selectable(name, typeFilter_ == t)) { typeFilter_ = t; rowsDirty_ = true; }
 			}
 			ImGui::EndCombo();
 		}
 		ImGui::SetNextItemWidth(-1);
-		ImGui::Combo("##component_sort", &sortMode, sortOptions, 2);
+		if (ImGui::Combo("##component_sort", &sortMode_, sortOptions, 2)) rowsDirty_ = true;
 
-		std::vector<std::shared_ptr<Component>> visible;
-		for (auto &comp : parts) {
-			if (!comp || comp->is_dummy()) continue;
-			if (typeFilter >= 0 && comp->component_type != (EComponentType)typeFilter) continue;
-			visible.push_back(comp);
-		}
-		std::sort(visible.begin(), visible.end(), [&](const std::shared_ptr<Component> &a, const std::shared_ptr<Component> &b) {
-			if (sortMode == 1) {
-				const auto &av = state.GetComponentMeasurement(a->original_name);
-				const auto &bv = state.GetComponentMeasurement(b->original_name);
-				if (av != bv) return av < bv;
+		if (rowsDirty_ || boardVersion_ != boardVersion ||
+		    (sortMode_ == 1 && (measurementVersion_ != state.measurementVersion || revision_ != state.activeRevision))) {
+			visible_.clear();
+			for (auto &comp : parts) {
+				if (!comp || comp->is_dummy()) continue;
+				if (typeFilter_ >= 0 && comp->component_type != (EComponentType)typeFilter_) continue;
+				visible_.push_back(comp);
 			}
-			return a->name < b->name;
-		});
+			std::sort(visible_.begin(), visible_.end(), [&](const std::shared_ptr<Component> &a, const std::shared_ptr<Component> &b) {
+				if (sortMode_ == 1) {
+					const auto &av = state.GetComponentMeasurement(a->original_name);
+					const auto &bv = state.GetComponentMeasurement(b->original_name);
+					if (av != bv) return av < bv;
+				}
+				return a->name < b->name;
+			});
+			boardVersion_ = boardVersion;
+			measurementVersion_ = state.measurementVersion;
+			revision_ = state.activeRevision;
+			rowsDirty_ = false;
+		}
 		ImGui::Separator();
 
 		ImGuiListClipper clipper;
-		clipper.Begin((int)visible.size());
+		clipper.Begin((int)visible_.size());
 		while (clipper.Step()) {
 			for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++) {
-				auto &comp            = visible.at(i);
+				auto &comp            = visible_.at(i);
 				std::string part_name = comp->name;
 
-				ImGui::PushID(i);
-				bool sel = ImGui::Selectable(part_name.c_str(), selected == i, ImGuiSelectableFlags_SpanAllColumns);
+				ImGui::PushID(comp->original_name.c_str());
+				bool sel = ImGui::Selectable(part_name.c_str(), comp->visualmode == Component::CVMSelected, ImGuiSelectableFlags_SpanAllColumns);
 
 				if (ImGui::BeginPopupContextItem("part_ctx")) {
 					ImGui::TextUnformatted(part_name.c_str());
@@ -82,7 +85,6 @@ void PartList::Draw(Board *board, const BoardState &state) {
 				}
 
 				if (sel) {
-					selected = i;
 					if (cbPartFocused_) cbPartFocused_(comp);
 				}
 				const auto &meas = state.GetComponentMeasurement(comp->original_name);

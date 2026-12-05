@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Board.h"
+#include "NetList.h"
+#include "PartList.h"
 #include "Searcher.h"
 #include "SpellCorrector.h"
 #include "annotations.h"
@@ -463,6 +465,20 @@ struct BoardView {
 	};
 	ComponentInfoEditor m_componentInfo;
 	void ShowSidebar();
+	std::unique_ptr<PartList> m_partList;
+	std::unique_ptr<NetList> m_netList;
+	size_t m_partListVersion = 0;
+	size_t m_netListVersion = 0;
+	struct ComponentSizeBucket {
+		std::string label;
+		float width, height;
+		bool standard;
+		SharedVector<Component> components;
+	};
+	std::vector<ComponentSizeBucket> m_sizeBuckets;
+	std::vector<QuickResizeButton> m_sizeBucketPresets;
+	bool m_sizeBucketsDirty = true;
+	void RebuildSizeBuckets();
 	void ShowComponentsBySize();
 	enum class SidebarView { Parts, Nets, ComponentsBySize };
 	SidebarView m_sidebarView = SidebarView::Parts;

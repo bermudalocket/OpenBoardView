@@ -240,6 +240,7 @@ bool BoardView::ResizeComponentTo(const std::shared_ptr<Component> &comp, float 
 	}
 	comp->outline_done = true;
 	comp->saved_size_applied = true;
+	m_sizeBucketsDirty = true;
 	RestoreAlignedPins(*comp);
 	return true;
 }
@@ -368,7 +369,9 @@ std::shared_ptr<Net> BoardView::FindOrCreateNetByOriginalName(const std::string 
 void BoardView::DoSetPinNet(const std::string &comp_original, const std::string &pin_original, const std::string &net_original_name) {
 	if (!m_board) return;
 
+	const auto previousCount = m_board->Nets().size();
 	std::shared_ptr<Net> target_net = FindOrCreateNetByOriginalName(net_original_name);
+	if (m_board->Nets().size() != previousCount) RefreshNetSearch();
 
 	for (auto &pin : m_board->Pins()) {
 		if (!pin->GetComponent()) continue;
@@ -522,6 +525,7 @@ void BoardView::Undo() {
 	m_undoRedoInProgress = false;
 	m_undoRedoError = success ? std::string() : "Could not undo " + action.label + ". You can retry.";
 	(success ? m_redoStack : m_undoStack).push_back(std::move(action));
+	if (success) m_sizeBucketsDirty = true;
 	m_needsRedraw = true;
 }
 
@@ -534,6 +538,7 @@ void BoardView::Redo() {
 	m_undoRedoInProgress = false;
 	m_undoRedoError = success ? std::string() : "Could not redo " + action.label + ". You can retry.";
 	(success ? m_undoStack : m_redoStack).push_back(std::move(action));
+	if (success) m_sizeBucketsDirty = true;
 	m_needsRedraw = true;
 }
 
@@ -801,14 +806,8 @@ void BoardView::ApplyRenames() {
 		m_absorbedComponents[merge.second] = absorbed;
 	}
 
-	searcher.setNets(m_board->Nets());
-	searcher.setParts(m_board->Components());
-	std::vector<std::string> netnames;
-	for (auto &n : m_board->Nets()) netnames.push_back(n->name);
-	scnets.setDictionary(netnames);
-	std::vector<std::string> partnames;
-	for (auto &p : m_board->Components()) partnames.push_back(p->name);
-	scparts.setDictionary(partnames);
+	RefreshNetSearch();
+	RefreshComponentSearch();
 }
 
 void BoardView::InsertFootprint(const std::shared_ptr<Component> &component) {
@@ -839,6 +838,8 @@ void BoardView::RemoveFootprint(const std::shared_ptr<Component> &component) {
 }
 
 void BoardView::RefreshComponentSearch() {
+	++m_partListVersion;
+	m_sizeBucketsDirty = true;
 	searcher.setParts(m_board->Components());
 	std::vector<std::string> partnames;
 	for (auto &part : m_board->Components()) partnames.push_back(part->name);
@@ -1128,6 +1129,7 @@ bool BoardView::RenameNetWithUndo(const std::string &original, const std::string
 }
 
 void BoardView::RefreshNetSearch() {
+	++m_netListVersion;
 	searcher.setNets(m_board->Nets());
 	std::vector<std::string> netnames;
 	for (const auto &net : m_board->Nets()) netnames.push_back(net->name);
@@ -1148,10 +1150,7 @@ void BoardView::DoRenameComponent(const std::string &original, const std::string
 	} else {
 		m_boardState.SetComponentRename(original, alias);
 	}
-	searcher.setParts(m_board->Components());
-	std::vector<std::string> partnames;
-	for (auto &p : m_board->Components()) partnames.push_back(p->name);
-	scparts.setDictionary(partnames);
+	RefreshComponentSearch();
 }
 
 bool BoardView::DoSetComponentICDetails(const std::string &original, const BoardState::ICDetails &details) {
@@ -1199,6 +1198,8 @@ void BoardView::DoSetComponentType(const std::string &original, EComponentType t
 	for (auto &comp : m_board->Components()) {
 		if (comp->original_name == original) {
 			comp->component_type = type;
+			++m_partListVersion;
+			m_sizeBucketsDirty = true;
 			break;
 		}
 	}

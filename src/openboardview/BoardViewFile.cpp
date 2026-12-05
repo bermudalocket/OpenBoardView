@@ -155,6 +155,10 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 	currentlyHoveredPin.reset();
 	currentlyHoveredPart.reset();
 	ResetSearch();
+	if (m_partList) m_partList->ClearRows();
+	if (m_netList) m_netList->ClearRows();
+	m_sizeBuckets.clear();
+	m_sizeBucketsDirty = true;
 
 	m_annotations.Close();
 	m_annotations.annotations.clear();

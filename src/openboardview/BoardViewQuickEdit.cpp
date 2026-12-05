@@ -137,7 +137,11 @@ bool BoardView::ChangeQuickEditIdentity(const Component &component, const std::s
 			(*target)->name = nextName;
 			RefreshComponentSearch();
 		}
-		if (reclassify) (*target)->component_type = nextType;
+		if (reclassify) {
+			(*target)->component_type = nextType;
+			++m_partListVersion;
+			m_sizeBucketsDirty = true;
+		}
 		m_needsRedraw = true;
 		return true;
 	};

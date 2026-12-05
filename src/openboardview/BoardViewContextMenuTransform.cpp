@@ -140,6 +140,7 @@ bool BoardView::DoResizeComponents(const std::vector<std::shared_ptr<Component>>
 	};
 	PushCheckedUndo("Resize " + label, [apply]() { return apply(false); }, [apply]() { return apply(true); });
 	m_needsRedraw = true;
+	m_sizeBucketsDirty = true;
 	return true;
 }
 
@@ -167,6 +168,7 @@ bool BoardView::DoRepairComponentOutline(const std::shared_ptr<Component> &part,
 		    if (m_boardState.SetComponentSize(original, newSize)) RestoreGeometry(part, newGeometry);
 	    });
 	m_needsRedraw = true;
+	m_sizeBucketsDirty = true;
 	return true;
 }
 

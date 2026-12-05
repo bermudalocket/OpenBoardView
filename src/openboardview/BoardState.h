@@ -50,6 +50,7 @@ public:
 
 	// original component name -> measurement value (e.g. "10k", "100nF")
 	std::unordered_map<std::string, std::string> componentMeasurements;
+	size_t measurementVersion = 0;
 
 	struct TransistorDetails {
 		static const char kPreBiasedBJT[];

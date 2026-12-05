@@ -15,9 +15,18 @@ class PartList {
 	         std::function<void(const Component &)> cbClearMeasurement);
 	~PartList();
 
-	void Draw(Board *board, const BoardState &state);
+	void Draw(Board *board, const BoardState &state, size_t boardVersion);
+	void ClearRows() { visible_.clear(); rowsDirty_ = true; }
 
   private:
+	SharedVector<Component> visible_;
+	size_t boardVersion_ = 0;
+	size_t measurementVersion_ = 0;
+	std::string revision_;
+	int typeFilter_ = -1;
+	int sortMode_ = 0;
+	bool rowsDirty_ = true;
+
 	std::function<void(std::shared_ptr<Component>)> cbPartFocused_;
 	std::function<void(const Component &)> cbQuickEdit_;
 	std::function<void(const Component &)> cbRename_;

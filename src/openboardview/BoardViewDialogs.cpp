@@ -700,6 +700,7 @@ void BoardView::FineTuneDialog(void) {
 	ImGui::SameLine();
 	ImGui::BeginDisabled(m_fineTuneSelectedPins.empty());
 	if (ImGui::Button("Delete Selected##ftdeletesel")) {
+		m_sizeBucketsDirty = true;
 		std::unordered_set<std::string> removed;
 		for (const auto &num : m_fineTuneSelectedPins)
 			if (m_boardState.RemoveUserComponentPin(comp->original_name, num)) removed.insert(num);
@@ -721,6 +722,7 @@ void BoardView::FineTuneDialog(void) {
 	ImGui::EndDisabled();
 
 	auto persistPin = [&](std::shared_ptr<Pin> &p) {
+		m_sizeBucketsDirty = true;
 		BoardState::UserComponentPin ucp;
 		ucp.comp_name = comp->original_name;
 		ucp.number    = p->original_number;
@@ -835,6 +837,7 @@ void BoardView::FineTuneDialog(void) {
 		ImGui::DragFloat("Radius (mils)##ftgridradius", &m_fineTuneGridRadius, 0.5f, 1.f, 200.f, "%.1f");
 
 		if (ImGui::Button("Generate Grid##ftgengrid")) {
+			m_sizeBucketsDirty = true;
 			int rows = std::max(1, m_fineTuneGridRows);
 			int cols = std::max(1, m_fineTuneGridCols);
 

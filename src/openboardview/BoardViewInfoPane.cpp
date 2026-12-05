@@ -140,14 +140,6 @@ static std::pair<float, float> InfoPaneComponentSize(const std::shared_ptr<Compo
 	return minX == FLT_MAX ? std::make_pair(0.f, 0.f) : std::make_pair(maxX - minX, maxY - minY);
 }
 
-struct ComponentSizeBucket {
-	std::string label;
-	float width;
-	float height;
-	bool standard;
-	std::vector<std::shared_ptr<Component>> components;
-};
-
 static float ComponentSizeDifference(float a, float b) {
 	return std::fabs(a - b) / std::max(std::max(a, b), 1.f);
 }
@@ -163,8 +155,9 @@ static bool IsMetricPackagePreset(const std::string &label) {
 	return false;
 }
 
-void BoardView::ShowComponentsBySize() {
-	std::vector<ComponentSizeBucket> buckets;
+void BoardView::RebuildSizeBuckets() {
+	auto &buckets = m_sizeBuckets;
+	buckets.clear();
 	for (const auto &component : m_board->Components()) {
 		if (!component) continue;
 		auto size = InfoPaneComponentSize(component, ComponentDisplayOutline(*component));
@@ -222,10 +215,22 @@ void BoardView::ShowComponentsBySize() {
 		if (a.width != b.width) return a.width > b.width;
 		return a.label < b.label;
 	});
-	for (const auto &bucket : buckets) {
+}
+
+void BoardView::ShowComponentsBySize() {
+	const auto &presets = config.quickResizeButtons;
+	if (m_sizeBucketsDirty || !std::equal(presets.begin(), presets.end(), m_sizeBucketPresets.begin(), m_sizeBucketPresets.end(),
+	    [](const QuickResizeButton &a, const QuickResizeButton &b) {
+		    return a.label == b.label && a.width == b.width && a.height == b.height && a.pinCount == b.pinCount;
+	    })) {
+		RebuildSizeBuckets();
+		m_sizeBucketPresets = presets;
+		m_sizeBucketsDirty = false;
+	}
+	for (const auto &bucket : m_sizeBuckets) {
 		if (!bucket.standard) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.55f, 0.55f, 1.f));
 		char header[128];
-		snprintf(header, sizeof(header), "%s (%zu)", bucket.label.c_str(), bucket.components.size());
+		snprintf(header, sizeof(header), "%s (%zu)###%s", bucket.label.c_str(), bucket.components.size(), bucket.label.c_str());
 		bool open = ImGui::CollapsingHeader(header);
 		if (!bucket.standard) ImGui::PopStyleColor();
 		if (!open) continue;
@@ -252,29 +257,34 @@ void BoardView::ShowComponentsBySize() {
 				ImGui::PopID();
 			}
 		}
-		for (const auto &component : bucket.components) {
-			ImGui::PushID(component->original_name.c_str());
-			if (ImGui::SmallButton(component->name.c_str())) {
-				ClearAllHighlights();
-				m_partHighlighted.push_back(component);
-				component->visualmode = component->CVMSelected;
-				if (!BoardElementIsVisible(component)) FlipBoard();
-				if (component->centerpoint.x || component->centerpoint.y)
-					SetTarget(component->centerpoint.x, component->centerpoint.y);
-				else if (!component->pins.empty())
-					SetTarget(component->pins[0]->position.x, component->pins[0]->position.y);
-				m_needsRedraw = true;
+		ImGuiListClipper clipper;
+		clipper.Begin(static_cast<int>(bucket.components.size()));
+		while (clipper.Step()) {
+			for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+				const auto &component = bucket.components[row];
+				ImGui::PushID(component->original_name.c_str());
+				if (ImGui::SmallButton(component->name.c_str())) {
+					ClearAllHighlights();
+					m_partHighlighted.push_back(component);
+					component->visualmode = component->CVMSelected;
+					if (!BoardElementIsVisible(component)) FlipBoard();
+					if (component->centerpoint.x || component->centerpoint.y)
+						SetTarget(component->centerpoint.x, component->centerpoint.y);
+					else if (!component->pins.empty())
+						SetTarget(component->pins[0]->position.x, component->pins[0]->position.y);
+					m_needsRedraw = true;
+				}
+				auto currentSize = InfoPaneComponentSize(component, ComponentDisplayOutline(*component));
+				if (bucket.standard &&
+				    !ComponentSizeMatches(currentSize.first, currentSize.second, bucket.width, bucket.height, 0.003f)) {
+					ImGui::SameLine();
+					std::string resizeLabel = "Set " + bucket.label;
+					if (ImGui::SmallButton(resizeLabel.c_str())) {
+						DoResizeComponents({component}, bucket.width, bucket.height, "", component->name);
+				}
+				}
+				ImGui::PopID();
 			}
-			auto currentSize = InfoPaneComponentSize(component, ComponentDisplayOutline(*component));
-			if (bucket.standard &&
-			    !ComponentSizeMatches(currentSize.first, currentSize.second, bucket.width, bucket.height, 0.003f)) {
-				ImGui::SameLine();
-				std::string resizeLabel = "Set " + bucket.label;
-				if (ImGui::SmallButton(resizeLabel.c_str())) {
-					DoResizeComponents({component}, bucket.width, bucket.height, "", component->name);
-			}
-			}
-			ImGui::PopID();
 		}
 	}
 }

@@ -45,7 +45,7 @@ namespace {
 }
 
 void BoardView::ShowNetList() {
-	static NetList netList(
+	if (!m_netList) m_netList.reset(new NetList(
 	    [this](const Net &net) {
 		    ClearAllHighlights();
 		    m_pinHighlighted = net.pins;
@@ -89,12 +89,12 @@ void BoardView::ShowNetList() {
 			    m_voltageActualBuf[0]   = '\0';
 		    }
 		    m_showVoltageDialog = true;
-	    });
-	netList.Draw(m_board.get());
+	    }));
+	m_netList->Draw(m_board.get(), m_netListVersion);
 }
 
 void BoardView::ShowPartList() {
-	static PartList partList(
+	if (!m_partList) m_partList.reset(new PartList(
 	    [this](std::shared_ptr<Component> part) {
 		    ClearAllHighlights();
 		    m_partHighlighted.push_back(part);
@@ -128,8 +128,8 @@ void BoardView::ShowPartList() {
 	    [this](const Component &component) { OpenQuickEdit(component, QuickEditFocus::Value); },
 	    [this](const Component &component) {
 		    ChangeComponentValue(component, m_boardState.activeRevision, "");
-	    });
-	partList.Draw(m_board.get(), m_boardState);
+	    }));
+	m_partList->Draw(m_board.get(), m_boardState, m_partListVersion);
 }
 
 void BoardView::UpdateBoardSurface(const ImVec2 &displaySize) {

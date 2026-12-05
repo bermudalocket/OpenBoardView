@@ -429,7 +429,10 @@ void BoardView::Update() {
 		};
 
 		keyboardPreferences.render();
-		if (boardSettings.render()) m_needsRedraw = true;
+		if (boardSettings.render()) {
+			m_needsRedraw = true;
+			m_sizeBucketsDirty = true;
+		}
 
 		if (m_showSearch && m_file) {
 			ImGui::OpenPopup("Search for Component / Network");

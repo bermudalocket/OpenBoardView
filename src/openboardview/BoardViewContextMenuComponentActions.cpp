@@ -91,6 +91,7 @@ void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, con
 					pin->component       = compSP;
 					compSP->pins.push_back(pin);
 					m_board->Pins().push_back(pin);
+					m_sizeBucketsDirty = true;
 					PushUndo("Add pad " + newNum + " to " + compSP->name,
 					    [this, compSP, pin, oname, newNum]() {
 						    m_boardState.RemoveUserComponentPin(oname, newNum);

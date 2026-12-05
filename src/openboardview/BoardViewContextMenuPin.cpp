@@ -241,6 +241,7 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 						}
 						removedPin->net = nullptr;
 						m_boardState.SetPinDeleted(compOriginal, pinOriginal);
+						m_sizeBucketsDirty = true;
 						m_needsRedraw = true;
 					};
 					auto doRestore = [this, removedPin, ownerComp, ownerNet, compOriginal, pinOriginal]() {
@@ -302,6 +303,7 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 						    [&](const std::shared_ptr<Pin> &p) { return p.get() == s_ctxPin; }), cp.end());
 					}
 					m_boardState.RemoveUserComponentPin(s_ctxComp->original_name, pin_original_num);
+					m_sizeBucketsDirty = true;
 
 					if (removedPin && ownerComp) {
 						PushUndo("Remove pad " + pin_original_num + " from " + ownerComp->name,
