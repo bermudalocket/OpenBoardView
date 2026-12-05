@@ -811,6 +811,31 @@ void BoardView::ApplyRenames() {
 	scparts.setDictionary(partnames);
 }
 
+void BoardView::InsertFootprint(const std::shared_ptr<Component> &component) {
+	m_board->Components().push_back(component);
+	for (const auto &pin : component->pins) {
+		m_board->Pins().push_back(pin);
+		if (pin->net) pin->net->pins.push_back(pin);
+	}
+	RefreshComponentSearch();
+}
+
+void BoardView::RemoveFootprint(const std::shared_ptr<Component> &component) {
+	ClearAllHighlights();
+	for (const auto &pin : component->pins) {
+		if (!pin->net) continue;
+		auto &pins = pin->net->pins;
+		pins.erase(std::remove(pins.begin(), pins.end(), pin), pins.end());
+	}
+	auto &pins = m_board->Pins();
+	pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const std::shared_ptr<Pin> &pin) {
+		return pin->component == component;
+	}), pins.end());
+	auto &parts = m_board->Components();
+	parts.erase(std::remove(parts.begin(), parts.end(), component), parts.end());
+	RefreshComponentSearch();
+}
+
 void BoardView::RefreshComponentSearch() {
 	searcher.setParts(m_board->Components());
 	std::vector<std::string> partnames;

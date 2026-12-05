@@ -1031,35 +1031,21 @@ std::shared_ptr<Component> BoardView::DuplicateComponent(Component *src) {
 	auto newComp = MakeUserComponent(uc);
 	newComp->component_type = src->component_type;
 	for (const auto &pad : pads) MakeUserComponentPin(newComp, pad);
-	auto insert = [this, newComp]() {
-		m_board->Components().push_back(newComp);
-		auto &pins = m_board->Pins();
-		pins.insert(pins.end(), newComp->pins.begin(), newComp->pins.end());
-		RefreshComponentSearch();
-		m_needsRedraw = true;
-	};
-	insert();
+	InsertFootprint(newComp);
 	PushCheckedUndo("Duplicate " + newName,
 	    [this, newComp]() {
 		    if (!m_boardState.RemoveUserComponentWithPins(newComp->original_name)) return false;
-		    ClearAllHighlights();
-		    auto &pins = m_board->Pins();
-		    pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const std::shared_ptr<Pin> &pin) {
-			    return pin->component == newComp;
-		    }), pins.end());
-		    auto &parts = m_board->Components();
-		    parts.erase(std::remove(parts.begin(), parts.end(), newComp), parts.end());
-		    RefreshComponentSearch();
+		    RemoveFootprint(newComp);
 		    return true;
 	    },
-	    [this, uc, pads, newComp, insert]() {
+	    [this, uc, pads, newComp]() {
 		    if (ComponentNameInUse(uc.name)) return false;
 		    auto body = uc;
 		    const auto &revisions = m_boardState.revisions;
 		    if (std::find(revisions.begin(), revisions.end(), body.revision) == revisions.end()) body.revision.clear();
 		    if (!m_boardState.CreateUserComponent(body, pads, newComp->component_type)) return false;
 		    newComp->revision = body.revision;
-		    insert();
+		    InsertFootprint(newComp);
 		    return true;
 	    });
 	return newComp;

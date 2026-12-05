@@ -1977,62 +1977,6 @@ static void EraseUserComponent(std::vector<BoardState::UserComponent> &component
 static const char kDeleteUserComponent[] = "DELETE FROM user_components WHERE name=?;";
 static const char kDeleteUserPads[] = "DELETE FROM user_component_pins WHERE comp=?;";
 
-bool BoardState::RemoveUserComponent(const std::string &name) {
-	if (!DeleteNamedRows(sqldb, kDeleteUserComponent, name)) return false;
-	EraseUserComponent(userComponents, name);
-	return true;
-}
-
-bool BoardState::AddUserBGA(const UserBGA &bga) {
-	if (!sqldb && !Open(true)) return false;
-	if (!Init()) return false;
-	static const char sql[] =
-	    "INSERT OR REPLACE INTO user_bga(name, x, y, rows, cols, pitch, ball_d, side, padding, revision)"
-	    " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
-	sqlite3_stmt *stmt;
-	int r = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr);
-	if (r != SQLITE_OK) return false;
-	sqlite3_bind_text(stmt, 1, bga.name.c_str(), -1, SQLITE_TRANSIENT);
-	sqlite3_bind_double(stmt, 2, bga.x);
-	sqlite3_bind_double(stmt, 3, bga.y);
-	sqlite3_bind_int(stmt, 4, bga.rows);
-	sqlite3_bind_int(stmt, 5, bga.cols);
-	sqlite3_bind_double(stmt, 6, bga.pitch);
-	sqlite3_bind_double(stmt, 7, bga.ball_d);
-	sqlite3_bind_int(stmt, 8, bga.side);
-	sqlite3_bind_double(stmt, 9, bga.padding);
-	sqlite3_bind_text(stmt, 10, bga.revision.c_str(), -1, SQLITE_TRANSIENT);
-	r = sqlite3_step(stmt);
-	sqlite3_finalize(stmt);
-	if (r == SQLITE_DONE) {
-		auto it = std::find_if(userBGAs.begin(), userBGAs.end(),
-		                       [&](const UserBGA &b) { return b.name == bga.name; });
-		if (it != userBGAs.end()) *it = bga;
-		else userBGAs.push_back(bga);
-		return true;
-	}
-	return false;
-}
-
-bool BoardState::RemoveUserBGA(const std::string &name) {
-	if (!sqldb) return false;
-	static const char sql[] = "DELETE FROM user_bga WHERE name=?;";
-	sqlite3_stmt *stmt;
-	int r = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr);
-	if (r != SQLITE_OK) return false;
-	sqlite3_bind_text(stmt, 1, name.c_str(), -1, SQLITE_TRANSIENT);
-	r = sqlite3_step(stmt);
-	sqlite3_finalize(stmt);
-	if (r == SQLITE_DONE) {
-		userBGAs.erase(
-		    std::remove_if(userBGAs.begin(), userBGAs.end(),
-		                   [&](const UserBGA &b) { return b.name == name; }),
-		    userBGAs.end());
-		return true;
-	}
-	return false;
-}
-
 static bool WriteUserPad(sqlite3_stmt *stmt, const BoardState::UserComponentPin &p) {
 	sqlite3_reset(stmt);
 	sqlite3_bind_text(stmt, 1, p.comp_name.c_str(), -1, SQLITE_TRANSIENT);
@@ -2043,20 +1987,54 @@ static bool WriteUserPad(sqlite3_stmt *stmt, const BoardState::UserComponentPin 
 	return sqlite3_step(stmt) == SQLITE_DONE;
 }
 
+static bool InsertUserPads(sqlite3 *db, const std::string &name, const std::vector<BoardState::UserComponentPin> &pads) {
+	if (pads.empty()) return true;
+	sqlite3_stmt *stmt = nullptr;
+	const char *sql = "INSERT INTO user_component_pins(comp, number, x, y, diameter) VALUES(?, ?, ?, ?, ?);";
+	bool saved = sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK;
+	for (const auto &pad : pads) {
+		if (!saved) break;
+		saved = pad.comp_name == name && WriteUserPad(stmt, pad);
+	}
+	sqlite3_finalize(stmt);
+	return saved;
+}
+
+bool BoardState::CreateUserBGA(const UserBGA &bga, const std::vector<UserComponentPin> &pads) {
+	if ((!sqldb && !Open(true)) || !Init()) return false;
+	if (sqlite3_exec(sqldb, "SAVEPOINT user_footprint;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+	const char *sql = "INSERT INTO user_bga(name,x,y,rows,cols,pitch,ball_d,side,padding,revision) "
+	                  "VALUES(?,?,?,?,?,?,?,?,?,?);";
+	sqlite3_stmt *stmt = nullptr;
+	bool saved = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) == SQLITE_OK;
+	if (saved) {
+		sqlite3_bind_text(stmt, 1, bga.name.c_str(), -1, SQLITE_TRANSIENT);
+		sqlite3_bind_double(stmt, 2, bga.x);
+		sqlite3_bind_double(stmt, 3, bga.y);
+		sqlite3_bind_int(stmt, 4, bga.rows);
+		sqlite3_bind_int(stmt, 5, bga.cols);
+		sqlite3_bind_double(stmt, 6, bga.pitch);
+		sqlite3_bind_double(stmt, 7, bga.ball_d);
+		sqlite3_bind_int(stmt, 8, bga.side);
+		sqlite3_bind_double(stmt, 9, bga.padding);
+		sqlite3_bind_text(stmt, 10, bga.revision.c_str(), -1, SQLITE_TRANSIENT);
+		saved = sqlite3_step(stmt) == SQLITE_DONE;
+	}
+	sqlite3_finalize(stmt);
+	if (!saved || !InsertUserPads(sqldb, bga.name, pads) ||
+	    sqlite3_exec(sqldb, "RELEASE user_footprint;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+		sqlite3_exec(sqldb, "ROLLBACK TO user_footprint; RELEASE user_footprint;", nullptr, nullptr, nullptr);
+		return false;
+	}
+	userBGAs.push_back(bga);
+	userComponentPins.insert(userComponentPins.end(), pads.begin(), pads.end());
+	return true;
+}
+
 bool BoardState::CreateUserComponent(const UserComponent &uc, const std::vector<UserComponentPin> &pads, EComponentType type) {
 	if ((!sqldb && !Open(true)) || !Init()) return false;
 	if (sqlite3_exec(sqldb, "SAVEPOINT user_footprint;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
-	bool success = WriteUserComponent(sqldb, uc, false);
-	sqlite3_stmt *stmt = nullptr;
-	if (success && !pads.empty()) {
-		const char *sql = "INSERT INTO user_component_pins(comp, number, x, y, diameter) VALUES(?, ?, ?, ?, ?);";
-		success = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) == SQLITE_OK;
-		for (const auto &pad : pads) {
-			if (!success) break;
-			success = pad.comp_name == uc.name && WriteUserPad(stmt, pad);
-		}
-	}
-	sqlite3_finalize(stmt);
+	bool success = WriteUserComponent(sqldb, uc, false) && InsertUserPads(sqldb, uc.name, pads);
 	auto previous = componentTypes.find(uc.name);
 	const auto oldType = previous == componentTypes.end() ? kComponentTypeCount : previous->second;
 	if (success && type != kComponentTypeCount) success = SetComponentType(uc.name, type);
@@ -2133,15 +2111,21 @@ bool BoardState::RemoveAllUserComponentPins(const std::string &comp_name) {
 	return true;
 }
 
-bool BoardState::RemoveUserComponentWithPins(const std::string &name) {
+bool BoardState::RemoveUserComponentWithPins(const std::string &name, bool bga) {
 	if (!sqldb || sqlite3_exec(sqldb, "SAVEPOINT user_footprint;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
-	if (!DeleteNamedRows(sqldb, kDeleteUserComponent, name) || sqlite3_changes(sqldb) != 1 ||
+	if (!DeleteNamedRows(sqldb, bga ? "DELETE FROM user_bga WHERE name=?;" : kDeleteUserComponent, name) ||
+	    sqlite3_changes(sqldb) != 1 ||
 	    !DeleteNamedRows(sqldb, kDeleteUserPads, name) ||
 	    sqlite3_exec(sqldb, "RELEASE user_footprint;", nullptr, nullptr, nullptr) != SQLITE_OK) {
 		sqlite3_exec(sqldb, "ROLLBACK TO user_footprint; RELEASE user_footprint;", nullptr, nullptr, nullptr);
 		return false;
 	}
-	EraseUserComponent(userComponents, name);
+	if (bga) {
+		userBGAs.erase(std::remove_if(userBGAs.begin(), userBGAs.end(),
+		    [&](const UserBGA &entry) { return entry.name == name; }), userBGAs.end());
+	} else {
+		EraseUserComponent(userComponents, name);
+	}
 	EraseUserPads(userComponentPins, name);
 	return true;
 }

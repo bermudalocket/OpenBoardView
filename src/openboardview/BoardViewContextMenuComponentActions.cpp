@@ -144,77 +144,43 @@ void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, con
 			}
 		}
 
-		if (isUserComp || isUserBGA) {
-			std::string rlbl = "Remove from board";
-			if (ImGui::Button(rlbl.c_str())) {
-				std::shared_ptr<Component> removedComp;
-				for (auto &c : m_board->Components()) if (c->original_name == oname) { removedComp = c; break; }
-				std::vector<std::shared_ptr<Pin>> removedPins;
-				for (auto &p : m_board->Pins())
-					if (p->component && p->component->original_name == oname) removedPins.push_back(p);
-				BoardState::UserComponent ucSnapshot;
-				std::vector<BoardState::UserComponentPin> ucpSnapshot;
-				BoardState::UserBGA bgaSnapshot;
-				for (auto &p : m_boardState.userComponentPins) if (p.comp_name == oname) ucpSnapshot.push_back(p);
-				if (isUserComp) {
-					for (auto &uc : m_boardState.userComponents) if (uc.name == oname) { ucSnapshot = uc; break; }
-					m_boardState.RemoveUserComponent(oname);
-				}
-				if (isUserBGA) {
-					for (auto &b : m_boardState.userBGAs) if (b.name == oname) { bgaSnapshot = b; break; }
-					m_boardState.RemoveUserBGA(oname);
-				}
-				if (isUserComp || isUserBGA) {
-					m_boardState.RemoveAllUserComponentPins(oname);
-				}
-				if (isUserBGA || isUserComp) {
-					auto &pins = m_board->Pins();
-					pins.erase(std::remove_if(pins.begin(), pins.end(),
-					    [&](const std::shared_ptr<Pin> &p) {
-						    return p->component && p->component->original_name == oname;
-					    }), pins.end());
-				}
-				auto &comps = m_board->Components();
-				comps.erase(std::remove_if(comps.begin(), comps.end(),
-				    [&](const std::shared_ptr<Component> &c) { return c->original_name == oname; }), comps.end());
-				m_partHighlighted.erase(std::remove_if(m_partHighlighted.begin(), m_partHighlighted.end(),
-				    [&](const std::shared_ptr<Component> &c) { return c->original_name == oname; }), m_partHighlighted.end());
-				searcher.setParts(m_board->Components());
-				std::vector<std::string> pnames;
-				for (auto &p : m_board->Components()) pnames.push_back(p->name);
-				scparts.setDictionary(pnames);
-				if (removedComp) {
-					bool wasUserComp = isUserComp, wasUserBGA = isUserBGA;
-					PushUndo("Remove " + removedComp->name,
-					    [this, removedComp, removedPins, wasUserComp, wasUserBGA, ucSnapshot, ucpSnapshot, bgaSnapshot]() {
-						    if (wasUserComp) m_boardState.AddUserComponent(ucSnapshot);
-						    if (wasUserBGA)  m_boardState.AddUserBGA(bgaSnapshot);
-						    for (auto &p : ucpSnapshot) m_boardState.AddUserComponentPin(p);
-						    m_board->Components().push_back(removedComp);
-						    for (auto &p : removedPins) m_board->Pins().push_back(p);
-						    searcher.setParts(m_board->Components());
-						    std::vector<std::string> pn; for (auto &p : m_board->Components()) pn.push_back(p->name);
-						    scparts.setDictionary(pn);
-						    m_needsRedraw = true;
-					    },
-					    [this, oname, wasUserComp, wasUserBGA]() {
-						    if (wasUserComp) m_boardState.RemoveUserComponent(oname);
-						    if (wasUserBGA)  m_boardState.RemoveUserBGA(oname);
-						    if (wasUserComp || wasUserBGA) m_boardState.RemoveAllUserComponentPins(oname);
-						    auto &pins = m_board->Pins();
-						    pins.erase(std::remove_if(pins.begin(), pins.end(), [&](auto &p){ return p->component && p->component->original_name == oname; }), pins.end());
-						    auto &comps2 = m_board->Components();
-						    comps2.erase(std::remove_if(comps2.begin(), comps2.end(), [&](auto &c){ return c->original_name == oname; }), comps2.end());
-						    m_partHighlighted.erase(std::remove_if(m_partHighlighted.begin(), m_partHighlighted.end(), [&](auto &c){ return c->original_name == oname; }), m_partHighlighted.end());
-						    searcher.setParts(m_board->Components());
-						    std::vector<std::string> pn; for (auto &p : m_board->Components()) pn.push_back(p->name);
-						    scparts.setDictionary(pn);
-						    m_needsRedraw = true;
-					    });
-				}
-				m_needsRedraw = true; contextbufnew[0] = 0;
-				m_annotationnew_retain = false; m_annotationedit_retain = false;
+		if ((isUserComp || isUserBGA) && ImGui::Button("Remove from board")) {
+			auto &parts = m_board->Components();
+			auto found = std::find_if(parts.begin(), parts.end(),
+			    [&](const std::shared_ptr<Component> &part) { return part.get() == s_ctxComp; });
+			if (found == parts.end()) return;
+			const auto component = *found;
+			BoardState::UserComponent body;
+			BoardState::UserBGA bga;
+			std::vector<BoardState::UserComponentPin> pads;
+			for (const auto &entry : m_boardState.userComponents) if (entry.name == oname) body = entry;
+			for (const auto &entry : m_boardState.userBGAs) if (entry.name == oname) bga = entry;
+			for (const auto &entry : m_boardState.userComponentPins) if (entry.comp_name == oname) pads.push_back(entry);
+
+			auto remove = [this, component, isUserBGA]() {
+				if (!m_boardState.RemoveUserComponentWithPins(component->original_name, isUserBGA)) return false;
+				RemoveFootprint(component);
+				return true;
+			};
+			if (remove()) {
+				PushCheckedUndo("Remove " + component->name,
+				    [this, component, body, bga, pads, isUserBGA]() mutable {
+					    if (ComponentNameInUse(component->original_name)) return false;
+					    auto &revision = isUserBGA ? bga.revision : body.revision;
+					    const auto &revisions = m_boardState.revisions;
+					    if (std::find(revisions.begin(), revisions.end(), revision) == revisions.end()) revision.clear();
+					    if (isUserBGA ? !m_boardState.CreateUserBGA(bga, pads)
+					                  : !m_boardState.CreateUserComponent(body, pads)) return false;
+					    component->revision = revision;
+					    InsertFootprint(component);
+					    return true;
+				    }, remove);
+				contextbufnew[0] = 0;
+				m_annotationnew_retain = false;
+				m_annotationedit_retain = false;
 				ImGui::CloseCurrentPopup();
+			} else {
+				m_undoRedoError = "Could not remove " + component->name + ". You can retry.";
 			}
 		}
 	}

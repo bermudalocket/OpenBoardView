@@ -478,20 +478,7 @@ void BoardView::PlaceComponent(const ImVec2 &center) {
 
 	auto comp = MakeUserComponent(body);
 	for (const auto &pad : footprint.pads) MakeUserComponentPin(comp, pad);
-	auto refreshSearch = [this]() {
-		searcher.setParts(m_board->Components());
-		std::vector<std::string> names;
-		for (const auto &part : m_board->Components()) names.push_back(part->name);
-		scparts.setDictionary(names);
-		m_needsRedraw = true;
-	};
-	auto insert = [this, comp, refreshSearch]() {
-		m_board->Components().push_back(comp);
-		auto &pins = m_board->Pins();
-		pins.insert(pins.end(), comp->pins.begin(), comp->pins.end());
-		refreshSearch();
-	};
-	insert();
+	InsertFootprint(comp);
 
 	if (!body.revision.empty() && !m_boardState.activeRevision.empty() && body.revision != m_boardState.activeRevision)
 		m_boardState.SetActiveRevision(body.revision);
@@ -501,25 +488,19 @@ void BoardView::PlaceComponent(const ImVec2 &center) {
 		m_partHighlighted.push_back(comp);
 	}
 	PushCheckedUndo("Add " + body.name,
-	    [this, comp, refreshSearch]() {
+	    [this, comp]() {
 		    if (!m_boardState.RemoveUserComponentWithPins(comp->original_name)) return false;
-		    ClearAllHighlights();
-		    auto &pins = m_board->Pins();
-		    pins.erase(std::remove_if(pins.begin(), pins.end(),
-		        [&](const std::shared_ptr<Pin> &pin) { return pin->component == comp; }), pins.end());
-		    auto &parts = m_board->Components();
-		    parts.erase(std::remove(parts.begin(), parts.end(), comp), parts.end());
-		    refreshSearch();
+		    RemoveFootprint(comp);
 		    return true;
 	    },
-	    [this, footprint, comp, insert]() {
+	    [this, footprint, comp]() {
 		    auto body = footprint.body;
 		    if (ComponentNameInUse(body.name)) return false;
 		    const auto &revisions = m_boardState.revisions;
 		    if (std::find(revisions.begin(), revisions.end(), body.revision) == revisions.end()) body.revision.clear();
 		    if (!m_boardState.CreateUserComponent(body, footprint.pads)) return false;
 		    comp->revision = body.revision;
-		    insert();
+		    InsertFootprint(comp);
 		    return true;
 	    });
 	CancelComponentPlacement();

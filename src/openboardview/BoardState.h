@@ -217,7 +217,6 @@ public:
 	bool SetSelection(const std::unordered_set<std::string> &components, const std::string &pin);
 
 	bool AddUserComponent(const UserComponent &uc);
-	bool RemoveUserComponent(const std::string &name);
 
 	struct UserBGA {
 		std::string name;
@@ -230,8 +229,6 @@ public:
 		std::string revision; // empty means present on all revisions
 	};
 	std::vector<UserBGA> userBGAs;
-	bool AddUserBGA(const UserBGA &bga);
-	bool RemoveUserBGA(const std::string &name);
 
 	// Pads manually added to user-placed (non-BGA) components
 	struct UserComponentPin {
@@ -243,7 +240,8 @@ public:
 	std::vector<UserComponentPin> userComponentPins;
 	bool CreateUserComponent(const UserComponent &uc, const std::vector<UserComponentPin> &pads,
 	                         EComponentType type = kComponentTypeCount);
-	bool RemoveUserComponentWithPins(const std::string &name);
+	bool CreateUserBGA(const UserBGA &bga, const std::vector<UserComponentPin> &pads);
+	bool RemoveUserComponentWithPins(const std::string &name, bool bga = false);
 	bool AddUserComponentPin(const UserComponentPin &p);
 	bool RemoveUserComponentPin(const std::string &comp_name, const std::string &number);
 	bool RemoveAllUserComponentPins(const std::string &comp_name);

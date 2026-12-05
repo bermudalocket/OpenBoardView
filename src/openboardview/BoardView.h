@@ -408,6 +408,8 @@ struct BoardView {
 	// Duplicates any component (board-file or user-added) into a new rectangular
 	// user-component placed beside it, with unconnected pins.
 	std::shared_ptr<Component> DuplicateComponent(Component *src);
+	void InsertFootprint(const std::shared_ptr<Component> &component);
+	void RemoveFootprint(const std::shared_ptr<Component> &component);
 
 	bool m_showCxnExportDialog = false;
 	std::shared_ptr<Component> m_cxnExportRoot = nullptr;
