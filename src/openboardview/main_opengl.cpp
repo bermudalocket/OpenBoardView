@@ -27,9 +27,6 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <thread>
-#ifndef _MSC_VER
-#include <unistd.h>
-#endif
 
 // Rendering stuff
 #include "Renderers/Renderers.h"
@@ -212,7 +209,6 @@ void cleanupAndExit(int c) {
 }
 
 int main(int argc, char **argv) {
-	uint8_t sleepout;
 	std::string configDir;
 	globals g; // because some things we have to store *before* we load the config file in BoardView app.obvconf
 	BoardView app{};
@@ -377,26 +373,15 @@ int main(int argc, char **argv) {
 		preload_required = true;
 	}
 
-	/*
-	 * The sleepout var keeps track of how many iterations of the main loop
-	 * are left, without an event having happened before OBV will start to sleep
-	 * and continue without redrawing the page.
-	 *
-	 * The reason we don't just sleep immediately after a non-event is because
-	 * sometimes there are internal things that still need to be done on the next
-	 * render (such as responding to a mouse click
-	 *
-	 * For now we've got this set to 3 frames which seems to work okay with OBV.
-	 * If you find some things aren't working properly without you having to move
-	 * the mouse or 'waking up' OBV then increase to 5 or more.
-	 */
-	sleepout = 30;
+	// Allow follow-up frames to finish processing input before rendering goes idle.
+	constexpr unsigned int framesAfterEvent = 30;
+	unsigned int framesUntilIdle = framesAfterEvent;
 	float angleacc = 0.0;
 	while (!done) {
 
 		SDL_Event event;
 		while (SDL_PollEvent(&event)) {
-			sleepout = 30;
+			framesUntilIdle = framesAfterEvent;
 			Renderers::current->processEvent(event);
 
 			if (event.type == SDL_DROPFILE) {
@@ -446,19 +431,11 @@ int main(int argc, char **argv) {
 			app.reloadFonts = false;
 		}
 
-		if (!(sleepout--)) {
-			if (ImGui::GetIO().WantTextInput) {
-				sleepout = 1; // keep rendering to advance DeltaTime and animate cursor blink
-			} else {
-#ifdef _WIN32
-				Sleep(50);
-#else
-				usleep(50000);
-#endif
-				sleepout = 0;
-				continue;
-			}
-		} // puts OBV to sleep if nothing is happening.
+		if (framesUntilIdle == 0) {
+			SDL_Delay(50);
+			continue;
+		}
+		--framesUntilIdle;
 		// Prepare frame
 		Renderers::current->initFrame();
 		ImGui::NewFrame();
@@ -470,7 +447,11 @@ int main(int argc, char **argv) {
 			preload_required = false;
 		}
 
+		// Keep the caret visible in the frame that stays on screen during idle.
+		const bool blinkCaret = io.ConfigInputTextCursorBlink;
+		if (framesUntilIdle == 0) io.ConfigInputTextCursorBlink = false;
 		app.Update();
+		io.ConfigInputTextCursorBlink = blinkCaret;
 		if (app.m_wantsQuit) {
 			SDL_Event sdlevent;
 			sdlevent.type = SDL_QUIT;
