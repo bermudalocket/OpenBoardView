@@ -132,7 +132,7 @@ struct BoardView {
 	bool AnyItemVisible(void);
 	void ThemeSetStyle(const char *name);
 
-	void CenterZoomNet(std::string netname);
+	void CenterZoomNet(const Net &net, bool selectParts);
 
 	void CenterZoomSearchResults(void);
 	int EPCCheck(void);
@@ -461,7 +461,13 @@ struct BoardView {
 		ComponentPropertyEditors properties;
 	};
 	ComponentInfoEditor m_componentInfo;
+	void ShowSidebar();
 	void ShowComponentsBySize();
+	enum class SidebarView { Parts, Nets, ComponentsBySize };
+	SidebarView m_sidebarView = SidebarView::Parts;
+	float m_sidebar_width = 0.f;
+	void UpdateBoardSurface(const ImVec2 &displaySize);
+	ImVec2 BoardViewportCenter() const;
 
 	bool HighlightedPinIsHovered(void);
 	std::shared_ptr<Pin> m_pinHighlightedHovered    = nullptr;
@@ -524,8 +530,6 @@ struct BoardView {
 	bool m_showSearch;
 	bool m_searchComponents = true;
 	bool m_searchNets       = true;
-	bool m_showNetList;
-	bool m_showPartList;
 	bool m_showPreferences;
 	bool m_showColorPreferences;
 	bool m_firstFrame = true;
@@ -537,8 +541,8 @@ struct BoardView {
 
 	~BoardView();
 
-	void ShowNetList(bool *p_open);
-	void ShowPartList(bool *p_open);
+	void ShowNetList();
+	void ShowPartList();
 
 	void Update();
 	void HandleInput();

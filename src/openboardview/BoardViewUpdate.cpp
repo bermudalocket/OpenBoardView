@@ -63,6 +63,11 @@ void BoardView::Update() {
 		m_wantsQuit = true;
 	}
 
+	if (!io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+		if (keybindings.isPressed("PartList")) m_sidebarView = SidebarView::Parts;
+		else if (keybindings.isPressed("NetList")) m_sidebarView = SidebarView::Nets;
+	}
+
 	{
 		ImGuiStyle &ms = ImGui::GetStyle();
 		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ms.FramePadding.x, ms.FramePadding.y + 4.0f));
@@ -235,8 +240,12 @@ void BoardView::Update() {
 			if (MenuItemWithCheckbox("Info Panel", keybindings.getKeyNames("InfoPanel"), config.showInfoPanel)) {
 				obvconfig.WriteBool("showInfoPanel", config.showInfoPanel);
 			}
-			MenuItemWithCheckbox("Net List", keybindings.getKeyNames("NetList"), m_showNetList);
-			MenuItemWithCheckbox("Part List", keybindings.getKeyNames("PartList"), m_showPartList);
+			if (ImGui::MenuItem("Part List", keybindings.getKeyNames("PartList").c_str(), m_sidebarView == SidebarView::Parts))
+				m_sidebarView = SidebarView::Parts;
+			if (ImGui::MenuItem("Net List", keybindings.getKeyNames("NetList").c_str(), m_sidebarView == SidebarView::Nets))
+				m_sidebarView = SidebarView::Nets;
+			if (ImGui::MenuItem("Components By Size", nullptr, m_sidebarView == SidebarView::ComponentsBySize))
+				m_sidebarView = SidebarView::ComponentsBySize;
 
 
 			ImGui::EndMenu();
@@ -308,12 +317,14 @@ void BoardView::Update() {
 		ImGui::SameLine();
 		centerFrameItem();
 		if (ImGui::Button(" - ##zoom")) {
-			Zoom(m_board_surface.x / 2, m_board_surface.y / 2, -config.zoomFactor);
+			const ImVec2 center = BoardViewportCenter();
+			Zoom(center.x, center.y, -config.zoomFactor);
 		}
 		ImGui::SameLine();
 		centerFrameItem();
 		if (ImGui::Button(" + ##zoom")) {
-			Zoom(m_board_surface.x / 2, m_board_surface.y / 2, config.zoomFactor);
+			const ImVec2 center = BoardViewportCenter();
+			Zoom(center.x, center.y, config.zoomFactor);
 		}
 
 		// ── view ──────────────────────────────────────────────────────────
@@ -531,15 +542,11 @@ void BoardView::Update() {
 	ImGui::PopStyleVar();
 
 	m_menu_height += RenderComponentGeometryWarning();
-	if (!config.showInfoPanel) {
-		m_board_surface = ImVec2(io.DisplaySize.x, io.DisplaySize.y - (m_status_height + m_menu_height));
-	} else {
-		m_board_surface = ImVec2(io.DisplaySize.x - m_info_surface.x, io.DisplaySize.y - (m_status_height + m_menu_height));
-	}
+	UpdateBoardSurface(io.DisplaySize);
 	/*
 	 * Drawing surface, where the actual PCB/board is plotted out
 	 */
-	ImGui::SetNextWindowPos(ImVec2(0, m_menu_height));
+	ImGui::SetNextWindowPos(ImVec2(m_sidebar_width, m_menu_height));
 	if (io.DisplaySize.x != m_lastWidth || io.DisplaySize.y != m_lastHeight) {
 		//		m_lastWidth   = io.DisplaySize.x;
 		//		m_lastHeight  = io.DisplaySize.y;
@@ -633,7 +640,7 @@ void BoardView::Update() {
 		}
 		if (m_componentMoveActive && m_componentMoving) {
 			ImGui::SetNextWindowBgAlpha(0.75f);
-			ImGui::SetNextWindowPos(ImVec2(DPIF(20), DPIF(20) + m_menu_height));
+			ImGui::SetNextWindowPos(ImVec2(m_sidebar_width + DPIF(20), DPIF(20) + m_menu_height));
 			ImGui::Begin("##moveoverlay", nullptr,
 			    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
 			    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
@@ -679,7 +686,7 @@ void BoardView::Update() {
 		}
 		if (m_padMoveActive && m_padMoving && m_padMoveComp) {
 			ImGui::SetNextWindowBgAlpha(0.75f);
-			ImGui::SetNextWindowPos(ImVec2(DPIF(20), DPIF(20) + m_menu_height));
+			ImGui::SetNextWindowPos(ImVec2(m_sidebar_width + DPIF(20), DPIF(20) + m_menu_height));
 			ImGui::Begin("##padmoveoverlay", nullptr,
 			    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
 			    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |

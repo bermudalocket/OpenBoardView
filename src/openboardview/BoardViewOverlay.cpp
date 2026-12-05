@@ -9,16 +9,57 @@
 #include "imgui/imgui.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
-void BoardView::ShowNetList(bool *p_open) {
+namespace {
+	struct SidebarTab {
+		BoardView::SidebarView view;
+		const char *label;
+		const char *compactLabel;
+		const char *childId;
+	};
+
+	constexpr SidebarTab sidebarTabs[] = {
+	    {BoardView::SidebarView::Parts, "Part List###parts", "Part\nList###parts", "##partList"},
+	    {BoardView::SidebarView::Nets, "Net List###nets", "Net\nList###nets", "##netList"},
+	    {BoardView::SidebarView::ComponentsBySize, "Components By Size###sizes", "Components\nBy Size###sizes", "##componentsBySize"},
+	};
+	constexpr size_t sidebarTabCount = sizeof(sidebarTabs) / sizeof(sidebarTabs[0]);
+	constexpr float sidebarButtonSpacing = 1.f;
+
+	float SidebarButtonWidth(const char *label) {
+		return ImGui::CalcTextSize(label, nullptr, true).x + 2.f * ImGui::GetStyle().FramePadding.x;
+	}
+
+	float SidebarHeaderWidth(bool compact) {
+		float width = (sidebarTabCount - 1) * sidebarButtonSpacing;
+		for (const auto &tab : sidebarTabs)
+			width += SidebarButtonWidth(compact ? tab.compactLabel : tab.label);
+		return width;
+	}
+}
+
+void BoardView::ShowNetList() {
 	static NetList netList(
-	    keybindings,
-	    std::bind(&BoardView::FindNet, this, std::placeholders::_1),
+	    [this](const Net &net) {
+		    ClearAllHighlights();
+		    m_pinHighlighted = net.pins;
+
+		    const bool hasVisiblePin = std::any_of(net.pins.begin(), net.pins.end(),
+		        [this](const std::shared_ptr<Pin> &pin) { return pin && BoardElementIsVisible(pin); });
+		    if (!hasVisiblePin && std::any_of(net.pins.begin(), net.pins.end(), [this](const std::shared_ptr<Pin> &pin) {
+			        return pin && pin->board_side == (m_current_side ^ 1) &&
+			               ComponentIsPresentInActiveRevision(pin->component.get());
+		        }))
+			    FlipBoard(1);
+
+		    CenterZoomNet(net, false);
+	    },
 	    std::bind(&BoardView::DoRenameNet, this, std::placeholders::_1, std::placeholders::_2),
 	    [this](const std::string &original) -> std::string {
 		    auto it = m_boardState.netVoltages.find(original);
@@ -49,14 +90,15 @@ void BoardView::ShowNetList(bool *p_open) {
 		    }
 		    m_showVoltageDialog = true;
 	    });
-	netList.Draw("Net List", p_open, m_board);
+	netList.Draw(m_board);
 }
 
-void BoardView::ShowPartList(bool *p_open) {
+void BoardView::ShowPartList() {
 	static PartList partList(
-	    keybindings,
-	    std::bind(&BoardView::FindComponent, this, std::placeholders::_1),
 	    [this](std::shared_ptr<Component> part) {
+		    ClearAllHighlights();
+		    m_partHighlighted.push_back(part);
+		    part->visualmode = part->CVMSelected;
 		    if (!BoardElementIsVisible(part)) FlipBoard();
 		    if (part->centerpoint.x && part->centerpoint.y) {
 			    ImVec2 psz;
@@ -81,24 +123,78 @@ void BoardView::ShowPartList(bool *p_open) {
 		    }
 		    m_needsRedraw = 1;
 	    },
-	    std::bind(&BoardView::DoRenameComponent, this, std::placeholders::_1, std::placeholders::_2),
+	    [this](const Component &component) { OpenQuickEdit(component); },
+	    [this](const Component &component) { OpenQuickEdit(component, QuickEditFocus::Name); },
 	    [this](const Component &component) { OpenQuickEdit(component, QuickEditFocus::Value); },
 	    [this](const Component &component) {
 		    ChangeComponentValue(component, m_boardState.activeRevision, "");
 	    });
-	partList.Draw("Part List", p_open, m_board, m_boardState, m_menu_height);
+	partList.Draw(m_board, m_boardState);
+}
+
+void BoardView::UpdateBoardSurface(const ImVec2 &displaySize) {
+	m_sidebar_width = std::floor(std::min(DPIF(300.f), displaySize.x * 0.55f));
+	const float remainingWidth = displaySize.x - m_sidebar_width;
+	const float maxInfoWidth = std::min(displaySize.x * 0.34f, remainingWidth * 0.65f);
+	m_info_surface.x = config.showInfoPanel ?
+	    std::min(std::max(DPIF(100.f), DPIF(config.infoPanelWidth)), maxInfoWidth) : 0.f;
+	m_board_surface = ImVec2(std::max(1.f, remainingWidth - m_info_surface.x),
+	                         std::max(1.f, displaySize.y - m_menu_height - m_status_height));
+	m_info_surface.y = m_board_surface.y;
+}
+
+ImVec2 BoardView::BoardViewportCenter() const {
+	return ImVec2(m_sidebar_width + m_board_surface.x * 0.5f, m_menu_height + m_board_surface.y * 0.5f);
+}
+
+void BoardView::ShowSidebar() {
+	ImGui::SetNextWindowPos(ImVec2(0.f, m_menu_height));
+	ImGui::SetNextWindowSize(ImVec2(m_sidebar_width, m_board_surface.y));
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
+	const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+	    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoFocusOnAppearing;
+	if (ImGui::Begin("Lists", nullptr, flags)) {
+		const float spacingWidth = (sidebarTabCount - 1) * sidebarButtonSpacing;
+		const float available = ImGui::GetContentRegionAvail().x;
+		const bool compact = SidebarHeaderWidth(false) > available;
+		const float totalButtonWidth = SidebarHeaderWidth(compact) - spacingWidth;
+		const float height = ImGui::GetFrameHeight() + (compact ? ImGui::GetTextLineHeight() : 0.f);
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.f);
+		for (size_t i = 0; i < sidebarTabCount; ++i) {
+			const auto &tab = sidebarTabs[i];
+			if (i > 0) ImGui::SameLine(0.f, sidebarButtonSpacing);
+			const bool active = m_sidebarView == tab.view;
+			if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+			const char *label = compact ? tab.compactLabel : tab.label;
+			const float width = i + 1 < sidebarTabCount ? (available - spacingWidth) * SidebarButtonWidth(label) / totalButtonWidth :
+			                                             ImGui::GetContentRegionAvail().x;
+			if (ImGui::Button(label, ImVec2(std::max(1.f, width), height))) m_sidebarView = tab.view;
+			if (active) ImGui::PopStyleColor();
+		}
+		ImGui::PopStyleVar();
+		ImGui::Separator();
+
+		const char *childId = sidebarTabs[static_cast<size_t>(m_sidebarView)].childId;
+		if (ImGui::BeginChild(childId)) {
+			if (!m_board) {
+				ImGui::TextUnformatted("No board currently loaded.");
+			} else {
+				switch (m_sidebarView) {
+					case SidebarView::Parts: ShowPartList(); break;
+					case SidebarView::Nets: ShowNetList(); break;
+					case SidebarView::ComponentsBySize: ShowComponentsBySize(); break;
+				}
+			}
+		}
+		ImGui::EndChild();
+	}
+	ImGui::End();
+	ImGui::PopStyleVar();
 }
 
 void BoardView::RenderOverlay() {
-
 	ShowInfoPane();
-
-	if (m_showNetList) {
-		ShowNetList(&m_showNetList);
-	}
-	if (m_showPartList) {
-		ShowPartList(&m_showPartList);
-	}
+	ShowSidebar();
 }
 
 /** End overlay & windows region **/
@@ -110,63 +206,35 @@ void BoardView::RenderOverlay() {
  *
  */
 
-void BoardView::CenterZoomNet(std::string netname) {
-	ImVec2 view = m_board_surface;
-	ImVec2 min, max;
-	int i = 0;
-
-	if (!config.infoPanelCenterZoomNets) return;
-
-	min.x = min.y = FLT_MAX;
-	max.x = max.y = FLT_MIN;
-
-	for (auto &pin : m_board->Pins()) {
-		if (pin->net && pin->net->name == netname) {
-			auto p = pin->position;
-			if (p.x < min.x) min.x = p.x;
-			if (p.y < min.y) min.y = p.y;
-			if (p.x > max.x) max.x = p.x;
-			if (p.y > max.y) max.y = p.y;
-
-			if ((config.infoPanelSelectPartsOnNet) && (pin->type != Pin::kPinTypeTestPad)) {
-				if (!contains(pin->component, m_partHighlighted)) {
-					pin->component->visualmode = pin->component->CVMSelected;
-					m_partHighlighted.push_back(pin->component);
-				}
-			}
+void BoardView::CenterZoomNet(const Net &net, bool selectParts) {
+	ImVec2 min(FLT_MAX, FLT_MAX);
+	ImVec2 max(-FLT_MAX, -FLT_MAX);
+	for (const auto &pin : net.pins) {
+		if (!pin) continue;
+		if (selectParts && pin->component && pin->type != Pin::kPinTypeTestPad &&
+		    !contains(pin->component, m_partHighlighted)) {
+			pin->component->visualmode = pin->component->CVMSelected;
+			m_partHighlighted.push_back(pin->component);
 		}
+		if (!BoardElementIsVisible(pin)) continue;
+		min.x = std::min(min.x, pin->position.x);
+		min.y = std::min(min.y, pin->position.y);
+		max.x = std::max(max.x, pin->position.x);
+		max.y = std::max(max.y, pin->position.y);
 	}
+	if (min.x > max.x || min.y > max.y) return;
 
-	// Bounds check!
-	if ((min.x == FLT_MAX) || (min.y == FLT_MAX) || (max.x == FLT_MIN) || (max.y == FLT_MIN)) return;
-
-	if (debug) fprintf(stderr, "CenterzoomNet: bbox[%d]: %0.1f %0.1f - %0.1f %0.1f\n", i, min.x, min.y, max.x, max.y);
-
-	float dx = (max.x - min.x);
-	float dy = (max.y - min.y);
-	float sx = dx > 0 ? view.x / dx : FLT_MAX;
-	float sy = dy > 0 ? view.y / dy : FLT_MAX;
-
-	m_scale = sx < sy ? sx : sy;
-	if (m_scale == FLT_MAX) m_scale = m_scale_floor;
-	m_scale /= config.partZoomScaleOutFactor;
-	if (m_scale < m_scale_floor) m_scale = m_scale_floor;
-
-	/*
-	float dx = (max.x - min.x);
-	float dy = (max.y - min.y);
-	float sx = dx > 0 ? view.x / dx : 1.0f;
-	float sy = dy > 0 ? view.y / dy : 1.0f;
-
-	//  m_rotation = 0;
-	m_scale = sx < sy ? sx : sy;
-	m_scale /= config.partZoomScaleOutFactor;
-	if (m_scale < m_scale_floor) m_scale = m_scale_floor;
-	*/
-
-	m_dx = (max.x - min.x) / 2 + min.x;
-	m_dy = (max.y - min.y) / 2 + min.y;
-	SetTarget(m_dx, m_dy);
+	const float dx = max.x - min.x;
+	const float dy = max.y - min.y;
+	if (config.infoPanelCenterZoomNets && (dx > 0.f || dy > 0.f)) {
+		const ImVec2 view = (m_rotation & 1) ? ImVec2(m_board_surface.y, m_board_surface.x) : m_board_surface;
+		const float sx = dx > 0.f ? view.x / dx : FLT_MAX;
+		const float sy = dy > 0.f ? view.y / dy : FLT_MAX;
+		const float fitScale = std::min(sx, sy);
+		const float paddedScale = fitScale / std::max(1.f, config.partZoomScaleOutFactor);
+		m_scale = std::min(fitScale, std::max(m_scale_floor, paddedScale));
+	}
+	SetTarget(min.x + dx * 0.5f, min.y + dy * 0.5f);
 	m_needsRedraw = true;
 }
 

@@ -177,12 +177,12 @@ void BoardView::HandleInput() {
 	const ImGuiIO &io = ImGui::GetIO();
 
 	if (ImGui::IsWindowHovered()) {
-		if (!ImGui::IsWindowFocused()) {
-			// Set focus on boardview area hover to apply our key bindings instead of the currently active ImGui's keyboard navigation
-			// Using imgui_internal's FocusWindow with UnlessBelowModal instead of SetWindowFocus
-			// Otherwise PopupModal get closed right after opening when boardview area is hovered
-			// https://github.com/ocornut/imgui/issues/3595
-			// Warning: wouldn't work with regular Popup but we use only PopupModal
+		const ImVec2 click = io.MouseClickedPos[0];
+		const bool clickedOnBoard = click.x >= m_sidebar_width && click.x < m_sidebar_width + m_board_surface.x &&
+		    click.y >= m_menu_height && click.y < m_menu_height + m_board_surface.y;
+		const bool editingText = ImGui::GetInputTextState(ImGui::GetActiveID()) != nullptr;
+		if (!editingText && !ImGui::IsWindowFocused()) {
+			// Give board shortcuts priority on hover while preserving active text edits and modals.
 			ImGui::FocusWindow(nullptr, ImGuiFocusRequestFlags_UnlessBelowModal);
 		}
 
@@ -257,7 +257,7 @@ void BoardView::HandleInput() {
 		} else if (ImGui::IsMouseDragging(0)) {
 			// Claim a drag that starts on one of the selected component's axis handles.
 			if (m_dragging_token == 0 && m_partHighlighted.size() == 1 && m_partHighlighted[0] &&
-			    io.MouseClickedPos[0].x < m_board_surface.x) {
+			    clickedOnBoard) {
 				auto nearSegment = [](ImVec2 p, ImVec2 a, ImVec2 b) {
 					float dx = b.x - a.x, dy = b.y - a.y;
 					float len2 = dx * dx + dy * dy;
@@ -343,20 +343,19 @@ void BoardView::HandleInput() {
 				}
 			}
 			// Claim drag for annotation label if the click started over an annotation box
-			if (m_dragging_token == 0 && AnnotationIsHovered()) {
+			if (m_dragging_token == 0 && clickedOnBoard && AnnotationIsHovered()) {
 				m_annotationDragging = m_annotation_last_hovered;
 				m_dragging_token     = 4;
 			}
 			// While sticky set-type is active, a drag on the board draws a rectangular
 			// select box instead of panning -- everything inside it gets the sticky type.
-			if ((m_dragging_token == 0) && (m_stickyTypeIdx >= 0) && (io.MouseClickedPos[0].x < m_board_surface.x)) {
+			if (m_dragging_token == 0 && m_stickyTypeIdx >= 0 && clickedOnBoard) {
 				m_dragging_token     = 5;
 				m_stickyBoxSelecting = true;
 				m_stickyBoxStart     = io.MouseClickedPos[0];
 			}
-			if ((m_dragging_token == 0) && (io.MouseClickedPos[0].x < m_board_surface.x)) m_dragging_token = 1; // own it.
+			if (m_dragging_token == 0 && clickedOnBoard) m_dragging_token = 1;
 			if (m_dragging_token == 1) {
-				//		   if ((io.MouseClickedPos[0].x < m_info_surface.x)) {
 				ImVec2 delta = ImGui::GetMouseDragDelta();
 				if ((abs(delta.x) > 500) || (abs(delta.y) > 500)) {
 					delta.x = 0;
@@ -375,7 +374,7 @@ void BoardView::HandleInput() {
 				m_draggingLastFrame = true;
 				m_needsRedraw       = true;
 			}
-		} else if (m_dragging_token >= 0) {
+		} else if (m_dragging_token >= 0 && m_dragging_token != 2) {
 			m_dragging_token = 0;
 
 			if (m_stickyBoxSelecting) {
@@ -419,7 +418,8 @@ void BoardView::HandleInput() {
 					m_middleDraggingLastFrame = false;
 
 					// Else, click to select pin
-				} else if (!m_lastFileOpenWasInvalid && m_file && m_board && ImGui::IsMouseReleased(0) && !m_draggingLastFrame) {
+				} else if (!m_lastFileOpenWasInvalid && m_file && m_board && clickedOnBoard &&
+				           ImGui::IsMouseReleased(0) && !m_draggingLastFrame) {
 					ImVec2 spos = ImGui::GetMousePos();
 					ImVec2 pos  = ScreenToCoord(spos.x, spos.y);
 
@@ -576,10 +576,12 @@ void BoardView::HandleInput() {
 			Rotate(-1);
 
 		} else if (keybindings.isPressed("ZoomIn")) {
-			Zoom(m_board_surface.x / 2, m_board_surface.y / 2, config.zoomFactor);
+			const ImVec2 center = BoardViewportCenter();
+			Zoom(center.x, center.y, config.zoomFactor);
 
 		} else if (keybindings.isPressed("ZoomOut")) {
-			Zoom(m_board_surface.x / 2, m_board_surface.y / 2, -config.zoomFactor);
+			const ImVec2 center = BoardViewportCenter();
+			Zoom(center.x, center.y, -config.zoomFactor);
 
 		} else if (keybindings.isPressed("PanDown")) {
 			Pan(DIR_DOWN, DPI(config.panFactor));
@@ -604,14 +606,6 @@ void BoardView::HandleInput() {
 		} else if (keybindings.isPressed("InfoPanel")) {
 			config.showInfoPanel = !config.showInfoPanel;
 			obvconfig.WriteBool("showInfoPanel", config.showInfoPanel ? true : false);
-
-		} else if (keybindings.isPressed("NetList")) {
-			// Show Net List
-			m_showNetList = m_showNetList ? false : true;
-
-		} else if (keybindings.isPressed("PartList")) {
-			// Show Part List
-			m_showPartList = m_showPartList ? false : true;
 
 		} else if (keybindings.isPressed("Flip")) {
 			// Flip board

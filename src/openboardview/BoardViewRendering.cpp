@@ -1924,15 +1924,19 @@ ImVec2 BoardView::CoordToScreen(float x, float y, float w) {
 	float side = m_current_side ? -1.0f : 1.0f;
 	float tx   = side * m_scale * (x + w * (m_dx - m_mx));
 	float ty   = -1.0f * m_scale * (y + w * (m_dy - m_my));
+	// The sidebar moves the viewport center by half its width. Apply that
+	// translation to absolute points so saved pan offsets still center correctly.
+	const float offset = w * m_sidebar_width * 0.5f;
 	switch (m_rotation) {
-		case 0: return ImVec2(tx, ty);
-		case 1: return ImVec2(-ty, tx);
-		case 2: return ImVec2(-tx, -ty);
-		default: return ImVec2(ty, -tx);
+		case 0: return ImVec2(offset + tx, ty);
+		case 1: return ImVec2(offset - ty, tx);
+		case 2: return ImVec2(offset - tx, -ty);
+		default: return ImVec2(offset + ty, -tx);
 	}
 }
 
 ImVec2 BoardView::ScreenToCoord(float x, float y, float w) {
+	x -= w * m_sidebar_width * 0.5f;
 	float tx, ty;
 
 	switch (m_rotation) {
@@ -1980,6 +1984,6 @@ bool BoardView::BoardElementIsVisible(const std::shared_ptr<BoardElement> be) {
 }
 
 inline bool BoardView::IsVisibleScreen(float x, float y, float radius) {
-	if (x < -radius || y < -radius || x - radius > m_board_surface.x || y - radius > m_board_surface.y) return false;
-	return true;
+	return x + radius >= m_sidebar_width && x - radius <= m_sidebar_width + m_board_surface.x &&
+	       y + radius >= m_menu_height && y - radius <= m_menu_height + m_board_surface.y;
 }

@@ -5,12 +5,10 @@
 #include <cstring>
 #include <vector>
 
-NetList::NetList(KeyBindings &keyBindings,
-                 TcharStringCallback cbNetSelected,
+NetList::NetList(std::function<void(const Net &)> cbNetSelected,
                  TrenameCallback cbRename,
                  TNetVoltageGetStr cbGetVoltage,
-                 TNetVoltageEdit cbEditVoltage)
-    : keyBindings(keyBindings) {
+                 TNetVoltageEdit cbEditVoltage) {
 	cbNetSelected_ = cbNetSelected;
 	cbRename_      = cbRename;
 	cbGetVoltage_  = cbGetVoltage;
@@ -19,22 +17,15 @@ NetList::NetList(KeyBindings &keyBindings,
 
 NetList::~NetList() {}
 
-void NetList::Draw(const char *title, bool *p_open, Board *board) {
-	int width  = 500;
-	int height = 640;
-
-	ImGui::SetNextWindowSize(ImVec2(width, height));
-	ImGui::Begin(title, p_open);
-
+void NetList::Draw(Board *board) {
 	ImGui::Columns(2, "net_infos");
-	ImGui::SetColumnWidth(0, 220);
-	ImGui::Separator();
 	static bool sortAscending = true;
 	if (ImGui::SmallButton(sortAscending ? "Name ^" : "Name v")) {
 		sortAscending = !sortAscending;
 	}
 	ImGui::NextColumn();
-	ImGui::Text("Voltage (exp / actual)");
+	ImGui::TextUnformatted("Voltage");
+	ImGui::SetItemTooltip("Expected / actual");
 	ImGui::NextColumn();
 	ImGui::Separator();
 
@@ -61,8 +52,9 @@ void NetList::Draw(const char *title, bool *p_open, Board *board) {
 				std::string net_name = net->name;
 
 				ImGui::PushID(netIdx);
-				bool sel = ImGui::Selectable(
-				    net_name.c_str(), selected == netIdx, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick);
+				bool sel = ImGui::Selectable(net_name.c_str(), selected == netIdx, ImGuiSelectableFlags_SpanAllColumns);
+				if (ImGui::CalcTextSize(net_name.c_str()).x > ImGui::GetColumnWidth() - ImGui::GetStyle().ItemSpacing.x)
+					ImGui::SetItemTooltip("%s", net_name.c_str());
 
 				if (ImGui::BeginPopupContextItem("net_ctx")) {
 					ImGui::TextUnformatted(net_name.c_str());
@@ -94,9 +86,7 @@ void NetList::Draw(const char *title, bool *p_open, Board *board) {
 
 				if (sel) {
 					selected = netIdx;
-					if (ImGui::IsMouseDoubleClicked(0)) {
-						cbNetSelected_(net_name.c_str());
-					}
+					cbNetSelected_(*net);
 				}
 				ImGui::NextColumn();
 
@@ -151,11 +141,4 @@ void NetList::Draw(const char *title, bool *p_open, Board *board) {
 	}
 
 	ImGui::Columns(1);
-	ImGui::Separator();
-
-	if (ImGui::IsWindowHovered() && keyBindings.isPressed("CloseDialog")) {
-		*p_open = false;
-	}
-
-	ImGui::End();
 }

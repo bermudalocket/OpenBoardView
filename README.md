@@ -111,7 +111,7 @@ $ open ./openboardview.app
 
 ### Set component values by revision
 
-Right-click a component on the board and open **Quick Edit**.
+Right-click a component on the board or in the Parts list and open **Quick Edit**.
 The **Details** tab includes values, component type, and population status.
 The **Footprint** tab includes movement, rotation, and package sizes.
 Choose a revision under **Value for**. **Board default** supplies the value shown in the

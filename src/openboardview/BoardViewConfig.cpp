@@ -58,7 +58,6 @@ int BoardView::ConfigParse(void) {
 	style.WindowBorderSize  = 1.0f;
 	style.FrameBorderSize   = 0.0f;
 
-	m_info_surface.x = DPIF(config.infoPanelWidth); // Convert to DPI-dependent value
 	backgroundImage.enabled = config.showBackgroundImage;
 
 	m_colors.readFromConfig(obvconfig);

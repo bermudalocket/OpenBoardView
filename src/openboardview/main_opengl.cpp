@@ -349,9 +349,7 @@ int main(int argc, char **argv) {
 	app.ConfigParse();
 
 	// Preset some workable sizes
-	app.m_board_surface.x = g.width;
-	app.m_board_surface.y = g.height;
-	if (app.config.showInfoPanel) app.m_board_surface.x -= app.m_info_surface.x;
+	app.UpdateBoardSurface(ImVec2(g.width, g.height));
 
 	if (g.font_size > 0.0) app.config.fontSize = g.font_size;
 

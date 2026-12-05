@@ -18,7 +18,7 @@
 void BoardView::Rotate(int count) {
 	// too lazy to do math
 	while (count > 0) {
-		ImVec2 viewportCenter(m_board_surface.x / 2.0f, m_board_surface.y / 2.0f);
+		const ImVec2 viewportCenter = BoardViewportCenter();
 		ImVec2 boardCenter = ScreenToCoord(viewportCenter.x, viewportCenter.y);
 		m_rotation = (m_rotation + 1) & 3;
 		float dx   = m_dx;
@@ -37,7 +37,7 @@ void BoardView::Rotate(int count) {
 		m_needsRedraw = true;
 	}
 	while (count < 0) {
-		ImVec2 viewportCenter(m_board_surface.x / 2.0f, m_board_surface.y / 2.0f);
+		const ImVec2 viewportCenter = BoardViewportCenter();
 		ImVec2 boardCenter = ScreenToCoord(viewportCenter.x, viewportCenter.y);
 		m_rotation = (m_rotation - 1) & 3;
 		float dx   = m_dx;
@@ -102,9 +102,8 @@ void BoardView::Mirror(void) {
 }
 
 void BoardView::SetTarget(float x, float y) {
-	// ImVec2 view  = ImGui::GetIO().DisplaySize;
-	ImVec2 view  = m_board_surface;
-	ImVec2 coord = ScreenToCoord(view.x / 2.0f, view.y / 2.0f);
+	const ImVec2 center = BoardViewportCenter();
+	const ImVec2 coord = ScreenToCoord(center.x, center.y);
 	m_dx += coord.x - x;
 	m_dy += coord.y - y;
 }
@@ -201,8 +200,6 @@ void BoardView::SetLastFileOpenName(const std::string &name) {
 
 void BoardView::FlipBoard(int mode) {
 	ImVec2 mpos = ImGui::GetMousePos();
-	// ImVec2 view = ImGui::GetIO().DisplaySize;
-	ImVec2 view = m_board_surface;
 	ImVec2 bpos = ScreenToCoord(mpos.x, mpos.y);
 	auto io     = ImGui::GetIO();
 
@@ -217,8 +214,9 @@ void BoardView::FlipBoard(int mode) {
 		Rotate(2);
 		if (io.KeyShift ^ mode) {
 			SetTarget(bpos.x, bpos.y);
-			Pan(DIR_RIGHT, view.x / 2 - mpos.x);
-			Pan(DIR_DOWN, view.y / 2 - mpos.y);
+			const ImVec2 center = BoardViewportCenter();
+			Pan(DIR_RIGHT, center.x - mpos.x);
+			Pan(DIR_DOWN, center.y - mpos.y);
 		}
 	}
 	m_needsRedraw = true;

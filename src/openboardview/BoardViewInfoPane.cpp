@@ -280,27 +280,15 @@ void BoardView::ShowComponentsBySize() {
 }
 
 void BoardView::ShowInfoPane(void) {
-	ImGuiIO &io = ImGui::GetIO();
-	ImVec2 ds   = io.DisplaySize;
-
-	if (!config.showInfoPanel) return;
-
-	if (m_info_surface.x < DPIF(100)) {
-		//	fprintf(stderr,"Too small (%f), set to (%f)\n", width, DPIF(100));
-		m_info_surface.x  = DPIF(100) + 1;
-		m_board_surface.x = ds.x - m_info_surface.x;
+	if (!config.showInfoPanel) {
+		if (m_dragging_token == 2) m_dragging_token = 0;
+		return;
 	}
 
-	m_info_surface.y = m_board_surface.y;
-
-	/*
-	 * Originally the dialog was to follow the cursor but it proved to be an overkill
-	 * to try adjust things to keep it within the bounds of the window so as to not
-	 * lose the buttons.
-	 *
-	 * Now it's kept at a fixed point.
-	 */
-	ImGui::SetNextWindowPos(ImVec2(ds.x - m_info_surface.x, m_menu_height));
+	const ImGuiIO &io = ImGui::GetIO();
+	const float left = io.DisplaySize.x - m_info_surface.x;
+	const float bottom = m_menu_height + m_info_surface.y;
+	ImGui::SetNextWindowPos(ImVec2(left, m_menu_height));
 	ImGui::SetNextWindowSize(m_info_surface);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
 	ImGui::Begin("Info Panel",
@@ -308,39 +296,31 @@ void BoardView::ShowInfoPane(void) {
 	             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
 	                 ImGuiWindowFlags_NoSavedSettings);
 
-	if ((m_dragging_token == 0) && (io.MousePos.x > m_board_surface.x) && (io.MousePos.x < (m_board_surface.x + DPIF(12.0f)))) {
+	if (m_dragging_token == 0 && ImGui::IsWindowHovered() && io.MousePos.x < left + DPIF(12.f)) {
 		ImDrawList *draw = ImGui::GetWindowDrawList();
-		draw->AddRectFilled(ImVec2(m_board_surface.x, m_menu_height),
-		                    ImVec2(m_board_surface.x + DPIF(12.0f), m_board_surface.y + m_menu_height),
+		draw->AddRectFilled(ImVec2(left, m_menu_height),
+		                    ImVec2(left + DPIF(12.f), bottom),
 		                    ImColor(0x88888888));
-		//			DrawHex( draw, io.MousePos, DPIF(10.0f), ImColor(0xFF0000FF) );
+		ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 	}
 
 	if (ImGui::IsMouseDragging(0)) {
-		if ((m_dragging_token == 0) && (io.MouseClickedPos[0].x > m_board_surface.x) &&
-		    (io.MouseClickedPos[0].x < (m_board_surface.x + DPIF(20.0f))))
-			m_dragging_token = 2; // own it.
+		const ImVec2 start = io.MouseClickedPos[0];
+		if (m_dragging_token == 0 && start.x >= left && start.x < left + DPIF(12.f) &&
+		    start.y >= m_menu_height && start.y < bottom)
+			m_dragging_token = 2;
 		if (m_dragging_token == 2) {
-			ImVec2 delta = ImGui::GetMouseDragDelta();
-			if ((abs(delta.x) > 500) || (abs(delta.y) > 500)) {
-				delta.x = 0;
-				delta.y = 0;
-			} // If the delta values are crazy just drop them (happens when panning
-			// off screen). 500 arbritary chosen
+			const float delta = ImGui::GetMouseDragDelta().x;
 			ImGui::ResetMouseDragDelta();
-			m_board_surface.x += delta.x;
-			m_info_surface.x = ds.x - m_board_surface.x;
-			if (m_board_surface.x < ds.x * 0.66) {
-				m_board_surface.x = ds.x * 0.66;
-				m_info_surface.x  = ds.x - m_board_surface.x;
+			if (delta != 0.f && std::abs(delta) < 500.f) {
+				config.infoPanelWidth = static_cast<int>(std::round(IDPIF(m_info_surface.x - delta)));
+				m_needsRedraw = true;
 			}
-			if (delta.x > 0) m_needsRedraw = true;
+			ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 		}
-	} else {
-		if (m_dragging_token == 2) {
-			config.infoPanelWidth = IDPIF(m_info_surface.x); // Convert back to DPI-independant value
-			obvconfig.WriteInt("infoPanelWidth", m_info_surface.x);
-		}
+	} else if (!ImGui::IsMouseDown(0) && m_dragging_token == 2) {
+		config.infoPanelWidth = static_cast<int>(std::round(IDPIF(m_info_surface.x)));
+		obvconfig.WriteInt("infoPanelWidth", config.infoPanelWidth);
 		m_dragging_token = 0;
 	}
 
@@ -389,9 +369,6 @@ void BoardView::ShowInfoPane(void) {
 		if (ImGui::Checkbox("Select all parts on net", &config.infoPanelSelectPartsOnNet)) {
 			obvconfig.WriteBool("infoPanelSelectPartsOnNet", config.infoPanelSelectPartsOnNet);
 		}
-		ImGui::Separator();
-		ImGui::TextUnformatted("Components by size");
-		ShowComponentsBySize();
 	}
 
 	ImGui::End();
@@ -489,7 +466,7 @@ void BoardView::ShowComponentPins(const std::shared_ptr<Component> &part) {
 				    pin->type != Pin::kPinTypeUnkown) {
 					m_pinSelected = pin;
 					if (config.infoPanelCenterZoomNets)
-						CenterZoomNet(pin->net->name);
+						CenterZoomNet(*pin->net, config.infoPanelSelectPartsOnNet);
 				}
 			}
 			ImGui::PopID();

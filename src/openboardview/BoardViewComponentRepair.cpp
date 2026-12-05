@@ -129,9 +129,7 @@ void BoardView::FocusComponentForRepair(const std::shared_ptr<Component> &part) 
 	if (!BoardElementIsVisible(part)) FlipBoard(1);
 
 	const ImVec2 center = ComponentRepairPosition(*part);
-	const ImVec2 viewportCenter = ScreenToCoord(m_board_surface.x * 0.5f, m_menu_height + m_board_surface.y * 0.5f);
-	m_dx += viewportCenter.x - center.x;
-	m_dy += viewportCenter.y - center.y;
+	SetTarget(center.x, center.y);
 
 	const double angle = SavedAngleRadians(m_boardState, *part);
 	const double c = std::cos(angle), s = std::sin(angle);
