@@ -52,6 +52,14 @@ std::string BoardView::NormalizeMeasurement(const std::string &value, EComponent
 	return normalized;
 }
 
+void BoardView::OpenNetRename(const Net &net, const std::string &name) {
+	m_renameType = "net";
+	m_renameOriginal = net.original_name;
+	snprintf(m_renameBuf, sizeof(m_renameBuf), "%s", name.c_str());
+	m_showRenameDialog = true;
+	m_undoRedoError.clear();
+}
+
 void BoardView::RenameDialog() {
 	if (ImGui::BeginPopupModal("Rename##rendiag", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
 		if (m_renameType == "net") {
@@ -65,7 +73,7 @@ void BoardView::RenameDialog() {
 		ImGui::SetNextItemWidth(300);
 		if (ImGui::IsWindowAppearing()) {
 			bool already_renamed = (strcmp(m_renameBuf, m_renameOriginal.c_str()) != 0);
-			if (!already_renamed) {
+			if (m_renameType != "net" && !already_renamed) {
 				const char *clip = ImGui::GetClipboardText();
 				if (clip && clip[0]) {
 					strncpy(m_renameBuf, clip, sizeof(m_renameBuf) - 1);
@@ -80,58 +88,40 @@ void BoardView::RenameDialog() {
 
 		std::string renameType = m_renameType, original = m_renameOriginal, pinComp = m_renamePinCompOriginal;
 		auto doRename = [this, renameType, original, pinComp](const std::string &alias) {
-			if (renameType == "net")             DoRenameNet(original, alias);
-			else if (renameType == "pin")        DoRenamePin(pinComp, original, alias);
-			else                                 DoSetPinFunction(pinComp, original, alias);
+			if (renameType == "pin") DoRenamePin(pinComp, original, alias);
+			else DoSetPinFunction(pinComp, original, alias);
 		};
-		std::string oldAlias;
-		if (renameType == "net") {
-			auto it = m_boardState.netRenames.find(original);
-			oldAlias = (it != m_boardState.netRenames.end()) ? it->second : "";
-		} else if (renameType == "pin") {
-			auto it = m_boardState.pinRenames.find(pinComp + ":" + original);
-			oldAlias = (it != m_boardState.pinRenames.end()) ? it->second : "";
-		} else {
-			auto it = m_boardState.pinFunctions.find(pinComp + ":" + original);
-			oldAlias = (it != m_boardState.pinFunctions.end()) ? it->second : "";
-		}
-
-		if (ImGui::Button("Apply") || commit) {
-			std::string newAlias = m_renameBuf;
-			if (renameType == "net") {
-				auto absorbed = DoRenameNet(original, newAlias);
-				PushUndo("Rename " + original + " -> " + newAlias,
-				    [this, original, oldAlias, absorbed]() { UndoRenameNet(original, oldAlias, absorbed); },
-				    [this, original, newAlias]() { DoRenameNet(original, newAlias); });
+		const bool isNet = renameType == "net";
+		std::string newAlias = m_renameBuf;
+		if (isNet && newAlias.empty()) newAlias = original;
+		const bool merge = isNet && NetRenameWouldMerge(original, newAlias);
+		if (merge) ImGui::TextWrapped("This name is already in use. The two nets will be combined.");
+		if (isNet && !m_undoRedoError.empty()) ImGui::TextWrapped("%s", m_undoRedoError.c_str());
+		auto apply = [&](const std::string &alias) {
+			if (isNet) {
+				if (!RenameNetWithUndo(original, alias)) return;
 			} else {
-				doRename(newAlias);
-				PushUndo("Rename " + original + " -> " + newAlias,
+				const auto &values = renameType == "pin" ? m_boardState.pinRenames : m_boardState.pinFunctions;
+				auto it = values.find(pinComp + ":" + original);
+				const std::string oldAlias = it == values.end() ? "" : it->second;
+				doRename(alias);
+				PushUndo("Rename " + original + " to " + alias,
 				    [doRename, oldAlias]() { doRename(oldAlias); },
-				    [doRename, newAlias]() { doRename(newAlias); });
+				    [doRename, alias]() { doRename(alias); });
 			}
 			m_needsRedraw = true;
 			ImGui::CloseCurrentPopup();
-		}
+		};
+
+		if (ImGui::Button(merge ? "Merge and rename" : "Apply") || (commit && !merge)) apply(newAlias);
 		ImGui::SameLine();
 		if (ImGui::Button("Revert to Original")) {
-			if (renameType == "net") {
-				auto absorbed = DoRenameNet(original, "");
-				PushUndo("Revert " + original + " to original",
-				    [this, original, oldAlias, absorbed]() { UndoRenameNet(original, oldAlias, absorbed); },
-				    [this, original]() { DoRenameNet(original, ""); });
-			} else {
-				doRename("");
-				PushUndo("Revert " + original + " to original",
-				    [doRename, oldAlias]() { doRename(oldAlias); },
-				    [doRename]() { doRename(""); });
-			}
-			m_needsRedraw = true;
-			ImGui::CloseCurrentPopup();
+			if (isNet && NetRenameWouldMerge(original, original))
+				snprintf(m_renameBuf, sizeof(m_renameBuf), "%s", original.c_str());
+			else apply(isNet ? original : "");
 		}
 		ImGui::SameLine();
-		if (ImGui::Button("Cancel")) {
-			ImGui::CloseCurrentPopup();
-		}
+		if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
 		ImGui::EndPopup();
 	}
 }

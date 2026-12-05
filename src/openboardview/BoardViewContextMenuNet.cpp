@@ -33,11 +33,7 @@ void BoardView::RenderNetContextMenu(ContextMenuState &context) {
 
 		std::string lbl = "Rename Net";
 		if (ImGui::Button(lbl.c_str())) {
-			m_renameType     = "net";
-			m_renameOriginal = s_ctxNet->original_name;
-			strncpy(m_renameBuf, s_ctxNet->name.c_str(), sizeof(m_renameBuf) - 1);
-			m_renameBuf[sizeof(m_renameBuf) - 1] = '\0';
-			m_showRenameDialog = true;
+			OpenNetRename(*s_ctxNet, s_ctxNet->name);
 			contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
 			ImGui::CloseCurrentPopup();
 		}
@@ -47,13 +43,7 @@ void BoardView::RenderNetContextMenu(ContextMenuState &context) {
 				ImGui::SameLine();
 				std::string pblbl = std::string("\"") + cb + "\"##cbnet";
 				if (ImGui::SmallButton(pblbl.c_str())) {
-					std::string original = s_ctxNet->original_name;
-					std::string oldName = s_ctxNet->name;
-					std::string newName = cb;
-					auto absorbed = DoRenameNet(original, newName);
-					PushUndo("Rename net " + oldName + " -> " + newName,
-					    [this, original, oldName, absorbed]() { UndoRenameNet(original, oldName, absorbed); },
-					    [this, original, newName]() { DoRenameNet(original, newName); });
+					OpenNetRename(*s_ctxNet, cb);
 					m_needsRedraw = true; contextbufnew[0] = 0;
 					m_annotationnew_retain = false; m_annotationedit_retain = false;
 					ImGui::CloseCurrentPopup();

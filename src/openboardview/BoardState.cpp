@@ -19,6 +19,8 @@ bool BoardState::Init() {
 	    "original TEXT NOT NULL,"
 	    "alias TEXT NOT NULL,"
 	    "UNIQUE(type, original));"
+	    "CREATE TABLE IF NOT EXISTS net_merge_survivors("
+	    "absorbed TEXT PRIMARY KEY NOT NULL, survivor TEXT NOT NULL);"
 	    "CREATE TABLE IF NOT EXISTS measurements("
 	    "id INTEGER PRIMARY KEY AUTOINCREMENT,"
 	    "component TEXT NOT NULL UNIQUE,"
@@ -228,6 +230,16 @@ bool BoardState::Load() {
 			pinRenames[original] = alias;
 	}
 	sqlite3_finalize(stmt);
+
+	netMergeSurvivors.clear();
+	if (sqlite3_prepare_v2(sqldb, "SELECT absorbed, survivor FROM net_merge_survivors;", -1, &stmt, nullptr) != SQLITE_OK)
+		return false;
+	while ((r = sqlite3_step(stmt)) == SQLITE_ROW) {
+		netMergeSurvivors[reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0))] =
+		    reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
+	}
+	sqlite3_finalize(stmt);
+	if (r != SQLITE_DONE) return false;
 
 	transistorDetails.clear();
 	if (sqlite3_prepare_v2(sqldb, "SELECT component, subtype, r1, r2 FROM transistor_subtypes;", -1, &stmt, nullptr) == SQLITE_OK) {
@@ -883,6 +895,36 @@ bool BoardState::RemoveRevisionComponentState(const std::string &revision, const
 int BoardState::GetRevisionComponentState(const std::string &revision, const std::string &component) const {
 	auto it = revisionComponentStates.find(RevisionComponentKey(revision, component));
 	return it == revisionComponentStates.end() ? kRevisionDefault : it->second;
+}
+
+bool BoardState::SaveNetRename(const std::string &original, const std::string &alias, const NetMergeChanges &merges) {
+	if ((!sqldb && !Open(true)) || !Init()) return false;
+	if (sqlite3_exec(sqldb, "SAVEPOINT net_rename;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+	auto found = netRenames.find(original);
+	const std::string previous = found == netRenames.end() ? "" : found->second;
+	bool saved = alias.empty() ? RemoveNetRename(original) : SetNetRename(original, alias);
+	for (const auto &merge : merges) {
+		if (!saved) break;
+		const char *sql = merge.second.empty() ? "DELETE FROM net_merge_survivors WHERE absorbed=?;"
+		    : "INSERT OR REPLACE INTO net_merge_survivors(absorbed, survivor) VALUES(?, ?);";
+		sqlite3_stmt *stmt = nullptr;
+		saved = sqlite3_prepare_v2(sqldb, sql, -1, &stmt, nullptr) == SQLITE_OK &&
+		        sqlite3_bind_text(stmt, 1, merge.first.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+		        (merge.second.empty() || sqlite3_bind_text(stmt, 2, merge.second.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK) &&
+		        sqlite3_step(stmt) == SQLITE_DONE;
+		sqlite3_finalize(stmt);
+	}
+	if (!saved || sqlite3_exec(sqldb, "RELEASE net_rename;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+		sqlite3_exec(sqldb, "ROLLBACK TO net_rename; RELEASE net_rename;", nullptr, nullptr, nullptr);
+		if (previous.empty()) netRenames.erase(original);
+		else netRenames[original] = previous;
+		return false;
+	}
+	for (const auto &merge : merges) {
+		if (merge.second.empty()) netMergeSurvivors.erase(merge.first);
+		else netMergeSurvivors[merge.first] = merge.second;
+	}
+	return true;
 }
 
 bool BoardState::SetNetRename(const std::string &original, const std::string &alias) {

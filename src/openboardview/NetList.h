@@ -3,7 +3,7 @@
 #include "Board.h"
 #include <functional>
 
-typedef std::function<void(const std::string &, const std::string &)> TrenameCallback;
+using TNetRename = std::function<void(const Net &)>;
 
 // Returns formatted "expected / actual" voltage string for a net, or empty string if not set
 using TNetVoltageGetStr = std::function<std::string(const std::string &)>;
@@ -13,7 +13,7 @@ using TNetVoltageEdit = std::function<void(const std::string &, const std::strin
 class NetList {
   public:
 	NetList(std::function<void(const Net &)> cbNetSelected,
-	        TrenameCallback cbRename,
+	        TNetRename cbRename,
 	        TNetVoltageGetStr cbGetVoltage,
 	        TNetVoltageEdit cbEditVoltage);
 	~NetList();
@@ -22,7 +22,7 @@ class NetList {
 
   private:
 	std::function<void(const Net &)> cbNetSelected_;
-	TrenameCallback cbRename_;
+	TNetRename cbRename_;
 	TNetVoltageGetStr cbGetVoltage_;
 	TNetVoltageEdit cbEditVoltage_;
 };

@@ -60,7 +60,7 @@ void BoardView::ShowNetList() {
 
 		    CenterZoomNet(net, false);
 	    },
-	    std::bind(&BoardView::DoRenameNet, this, std::placeholders::_1, std::placeholders::_2),
+	    [this](const Net &net) { OpenNetRename(net, net.name); },
 	    [this](const std::string &original) -> std::string {
 		    auto it = m_boardState.netVoltages.find(original);
 		    if (it == m_boardState.netVoltages.end()) return "";

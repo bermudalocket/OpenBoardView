@@ -6,7 +6,7 @@
 #include <vector>
 
 NetList::NetList(std::function<void(const Net &)> cbNetSelected,
-                 TrenameCallback cbRename,
+                 TNetRename cbRename,
                  TNetVoltageGetStr cbGetVoltage,
                  TNetVoltageEdit cbEditVoltage) {
 	cbNetSelected_ = cbNetSelected;
@@ -30,9 +30,6 @@ void NetList::Draw(Board *board) {
 	ImGui::Separator();
 
 	static int selected         = -1;
-	static int renameIdx        = -1;
-	static char renameBuf[256]  = {};
-	static bool openRenameModal = false;
 
 	if (board) {
 		auto &nets = board->Nets();
@@ -62,17 +59,7 @@ void NetList::Draw(Board *board) {
 						ImGui::TextDisabled("(original: %s)", net->original_name.c_str());
 					}
 					ImGui::Separator();
-					if (ImGui::MenuItem("Rename...")) {
-						renameIdx = netIdx;
-						strncpy(renameBuf, net_name.c_str(), sizeof(renameBuf) - 1);
-						renameBuf[sizeof(renameBuf) - 1] = '\0';
-						openRenameModal                  = true;
-					}
-					if (!net->original_name.empty() && net->original_name != net->name) {
-						if (ImGui::MenuItem("Revert to original")) {
-							if (cbRename_) cbRename_(net->original_name, "");
-						}
-					}
+					if (ImGui::MenuItem("Rename...") && cbRename_) cbRename_(*net);
 					ImGui::Separator();
 					{
 						std::string vstr = cbGetVoltage_ ? cbGetVoltage_(net->original_name) : "";
@@ -101,43 +88,6 @@ void NetList::Draw(Board *board) {
 		}
 		clipper.End();
 
-		if (openRenameModal) {
-			ImGui::OpenPopup("Rename Net");
-			openRenameModal = false;
-		}
-
-		if (ImGui::BeginPopupModal("Rename Net", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-			if (renameIdx >= 0 && renameIdx < (int)nets.size()) {
-				auto &net = nets.at(renameIdx);
-				ImGui::Text("Original name: %s", net->original_name.c_str());
-				ImGui::SetNextItemWidth(300);
-				if (ImGui::IsWindowAppearing()) {
-					const char *clip = ImGui::GetClipboardText();
-					if (clip && clip[0]) {
-						strncpy(renameBuf, clip, sizeof(renameBuf) - 1);
-						renameBuf[sizeof(renameBuf) - 1] = '\0';
-					}
-					ImGui::SetKeyboardFocusHere();
-				}
-				bool rcommit = ImGui::InputText("New name##netinput", renameBuf, sizeof(renameBuf),
-				                                ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
-				ImGui::Spacing();
-				if (ImGui::Button("Apply") || rcommit) {
-					if (cbRename_) cbRename_(net->original_name, renameBuf);
-					ImGui::CloseCurrentPopup();
-				}
-				ImGui::SameLine();
-				if (ImGui::Button("Revert to Original")) {
-					if (cbRename_) cbRename_(net->original_name, "");
-					ImGui::CloseCurrentPopup();
-				}
-				ImGui::SameLine();
-				if (ImGui::Button("Cancel")) {
-					ImGui::CloseCurrentPopup();
-				}
-			}
-			ImGui::EndPopup();
-		}
 	}
 
 	ImGui::Columns(1);

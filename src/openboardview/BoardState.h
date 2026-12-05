@@ -37,6 +37,9 @@ private:
 public:
 	// original board file name -> user alias
 	std::unordered_map<std::string, std::string> netRenames;
+	using NetMergeChanges = std::vector<std::pair<std::string, std::string>>;
+	std::unordered_map<std::string, std::string> netMergeSurvivors; // absorbed original -> survivor original
+	bool SaveNetRename(const std::string &original, const std::string &alias, const NetMergeChanges &merges);
 	std::unordered_map<std::string, std::string> componentRenames;
 	struct ICDetails { std::string name; std::string topMark; };
 	std::unordered_map<std::string, ICDetails> componentICDetails;

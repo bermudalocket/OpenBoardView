@@ -547,8 +547,37 @@ void BoardView::ApplyRenames() {
 			ClassifyNetPowerGround(*net); // reclassify against the persisted alias, not the raw board name
 		}
 	}
+	std::unordered_set<std::string> savedSurvivors;
+	// Restore explicit groups before resolving legacy aliases.
+	if (!m_boardState.netMergeSurvivors.empty()) {
+		auto &nets = m_board->Nets();
+		std::unordered_map<std::string, std::shared_ptr<Net>> originals;
+		for (const auto &net : nets) originals.emplace(net->original_name, net);
+		for (const auto &entry : m_boardState.netMergeSurvivors) {
+			savedSurvivors.insert(entry.second);
+			auto survivor = originals.find(entry.second);
+			if (survivor == originals.end()) {
+				auto net = std::make_shared<Net>();
+				net->original_name = entry.second;
+				const auto alias = m_boardState.netRenames.find(entry.second);
+				net->name = alias == m_boardState.netRenames.end() ? entry.second : alias->second;
+				net->board_side = kBoardSideBoth;
+				ClassifyNetPowerGround(*net);
+				nets.push_back(net);
+				survivor = originals.emplace(entry.second, net).first;
+			}
+			const auto member = originals.find(entry.first);
+			if (member != originals.end() && member->second != survivor->second)
+				AbsorbNet(*survivor->second, *member->second);
+			else if (member == originals.end())
+				survivor->second->merged_original_names.push_back(entry.first);
+		}
+		nets.erase(std::remove_if(nets.begin(), nets.end(), [&](const std::shared_ptr<Net> &net) {
+			return m_boardState.netMergeSurvivors.count(net->original_name) != 0;
+		}), nets.end());
+	}
 	// A persisted rename can make two originally-distinct nets share a display name (same as
-	// the live-rename case in DoRenameNet); merge any such group here too, so ratsnest -- which
+	// older live renames); merge any such group here too, so ratsnest -- which
 	// groups by Net* pointer, not name -- still treats them as connected after a reload.
 	{
 		std::map<std::string, std::shared_ptr<Net>> byName;
@@ -561,7 +590,14 @@ void BoardView::ApplyRenames() {
 				continue;
 			}
 			auto &survivor = found->second;
-			AbsorbNet(*survivor, **it);
+			if (savedSurvivors.count((*it)->original_name) && !savedSurvivors.count(survivor->original_name)) {
+				auto previous = std::find(nets.begin(), it, survivor);
+				AbsorbNet(**it, *survivor);
+				std::swap(*previous, *it);
+				survivor = *previous;
+			} else {
+				AbsorbNet(*survivor, **it);
+			}
 			it = nets.erase(it);
 		}
 	}
@@ -991,73 +1027,85 @@ void BoardView::RestoreViewState() {
 	m_needsRedraw = true;
 }
 
-BoardView::NetMergeSnapshot BoardView::DoRenameNet(const std::string &original, const std::string &alias) {
-	NetMergeSnapshot absorbed;
-	if (!m_board) return absorbed;
-	std::shared_ptr<Net> net;
-	for (auto &n : m_board->Nets()) {
-		if (n->original_name == original) { net = n; break; }
-	}
-	if (!net) return absorbed;
-
-	net->name = (alias.empty() || alias == original) ? original : alias;
-	ClassifyNetPowerGround(*net); // renamed nets (e.g. "1V8") must reclassify, not keep the original name's flags
-	if (alias.empty() || alias == original) {
-		m_boardState.RemoveNetRename(original);
-	} else {
-		m_boardState.SetNetRename(original, alias);
-	}
-
-	// Ratsnest and pin-highlighting group pins strictly by Net* pointer (see p->net ==
-	// m_pinSelected->net elsewhere), not by display name. If this rename makes another,
-	// still-distinct net share our new name, absorb its pins into ours -- otherwise the two
-	// would look merged in the UI but never trace as connected. Snapshot what's absorbed
-	// (identity + its own pins list, captured before we touch it) so UndoRenameNet can split
-	// it back out untouched.
-	auto &nets = m_board->Nets();
-	for (auto it = nets.begin(); it != nets.end(); ) {
-		if (*it == net || (*it)->name != net->name) { ++it; continue; }
-		AbsorbNet(*net, **it);
-		absorbed.push_back(*it);
-		it = nets.erase(it);
-	}
-
-	searcher.setNets(m_board->Nets());
-	std::vector<std::string> netnames;
-	for (auto &n : m_board->Nets()) netnames.push_back(n->name);
-	scnets.setDictionary(netnames);
-	return absorbed;
+bool BoardView::NetRenameWouldMerge(const std::string &original, const std::string &name) {
+	const auto &nets = m_board->Nets();
+	return std::any_of(nets.begin(), nets.end(), [&](const std::shared_ptr<Net> &net) {
+		return net->original_name != original && net->name == name;
+	});
 }
 
-void BoardView::UndoRenameNet(const std::string &original, const std::string &priorAlias, const NetMergeSnapshot &absorbed) {
-	DoRenameNet(original, priorAlias);
-	if (absorbed.empty() || !m_board) return;
+bool BoardView::RenameNetWithUndo(const std::string &original, const std::string &name) {
+	auto &nets = m_board->Nets();
+	auto found = std::find_if(nets.begin(), nets.end(), [&](const std::shared_ptr<Net> &net) {
+		return net->original_name == original;
+	});
+	if (found == nets.end()) return false;
+	auto survivor = *found;
+	if (name == survivor->name) return true;
 
-	std::shared_ptr<Net> survivor;
-	for (auto &n : m_board->Nets()) {
-		if (n->original_name == original) { survivor = n; break; }
+	const std::string previous = survivor->name;
+	const auto previousMembers = survivor->merged_original_names;
+	std::vector<std::shared_ptr<Net>> absorbed;
+	BoardState::NetMergeChanges forward, backward;
+	auto rememberMember = [&](const std::string &member) {
+		auto old = m_boardState.netMergeSurvivors.find(member);
+		backward.emplace_back(member, old == m_boardState.netMergeSurvivors.end() ? "" : old->second);
+		forward.emplace_back(member, original);
+	};
+	for (const auto &member : previousMembers) rememberMember(member);
+	for (const auto &net : nets) {
+		if (net == survivor || net->name != name) continue;
+		absorbed.push_back(net);
+		rememberMember(net->original_name);
+		for (const auto &member : net->merged_original_names) rememberMember(member);
 	}
-	if (!survivor) return;
 
-	for (auto &restored : absorbed) {
-		auto &names = survivor->merged_original_names;
-		auto belongsToRestored = [&](const std::string &name) {
-			const auto &restoredNames = restored->merged_original_names;
-			return name == restored->original_name ||
-			       std::find(restoredNames.begin(), restoredNames.end(), name) != restoredNames.end();
-		};
-		names.erase(std::remove_if(names.begin(), names.end(), belongsToRestored), names.end());
-		for (auto &p : restored->pins) {
-			p->net = restored.get();
-			survivor->pins.erase(std::remove(survivor->pins.begin(), survivor->pins.end(), p), survivor->pins.end());
+	auto redo = [this, survivor, name, absorbed, forward]() {
+		if (!m_boardState.SaveNetRename(survivor->original_name, name == survivor->original_name ? "" : name, forward))
+			return false;
+		ClearAllHighlights();
+		survivor->name = name;
+		ClassifyNetPowerGround(*survivor);
+		auto &nets = m_board->Nets();
+		for (const auto &net : absorbed) {
+			AbsorbNet(*survivor, *net);
+			nets.erase(std::remove(nets.begin(), nets.end(), net), nets.end());
 		}
-		m_board->Nets().push_back(restored);
+		RefreshNetSearch();
+		return true;
+	};
+	auto undo = [this, survivor, previous, absorbed, backward, previousMembers]() {
+		if (!m_boardState.SaveNetRename(survivor->original_name, previous == survivor->original_name ? "" : previous, backward))
+			return false;
+		ClearAllHighlights();
+		survivor->name = previous;
+		ClassifyNetPowerGround(*survivor);
+		survivor->merged_original_names = previousMembers;
+		for (const auto &net : absorbed) {
+			for (const auto &pin : net->pins) pin->net = net.get();
+			m_board->Nets().push_back(net);
+		}
+		auto &pins = survivor->pins;
+		pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const std::shared_ptr<Pin> &pin) {
+			return pin->net != survivor.get();
+		}), pins.end());
+		RefreshNetSearch();
+		return true;
+	};
+	if (!redo()) {
+		m_undoRedoError = "Could not save the net rename. You can retry.";
+		return false;
 	}
+	PushCheckedUndo("Rename net " + previous + " to " + name, undo, redo);
+	return true;
+}
 
+void BoardView::RefreshNetSearch() {
 	searcher.setNets(m_board->Nets());
 	std::vector<std::string> netnames;
-	for (auto &n : m_board->Nets()) netnames.push_back(n->name);
+	for (const auto &net : m_board->Nets()) netnames.push_back(net->name);
 	scnets.setDictionary(netnames);
+	m_needsRedraw = true;
 }
 
 void BoardView::DoRenameComponent(const std::string &original, const std::string &alias) {

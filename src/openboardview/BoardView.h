@@ -234,12 +234,10 @@ struct BoardView {
 	BoardState::ICDetails m_quickEditICDetails;
 	bool m_quickEditICDetailsSaveFailed = false;
 	void VoltageDialog(void);
-	// Nets absorbed by a DoRenameNet call because the rename made them share a display name
-	// with the renamed net (empty if no collision occurred). Kept alive here so UndoRenameNet
-	// can splice them back onto the board exactly as they were.
-	using NetMergeSnapshot = std::vector<std::shared_ptr<Net>>;
-	NetMergeSnapshot DoRenameNet(const std::string &original, const std::string &alias);
-	void UndoRenameNet(const std::string &original, const std::string &priorAlias, const NetMergeSnapshot &absorbed);
+	void OpenNetRename(const Net &net, const std::string &name);
+	bool NetRenameWouldMerge(const std::string &original, const std::string &name);
+	bool RenameNetWithUndo(const std::string &original, const std::string &name);
+	void RefreshNetSearch();
 	void DoRenameComponent(const std::string &original, const std::string &alias);
 	bool DoSetComponentICDetails(const std::string &original, const BoardState::ICDetails &details);
 	bool ChangeComponentICDetails(const std::string &original, const BoardState::ICDetails &details);
