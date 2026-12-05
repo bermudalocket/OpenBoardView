@@ -514,8 +514,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 	for (auto &pin : m_board->Pins()) {
 		bool pin_is_test_pad = pin->type == Pin::kPinTypeTestPad || pin->component->component_type == kComponentTypeTestPad;
 		const float testPadSize = pin_is_test_pad ? DefaultTestPadOutlineSize(*pin->component) : 0.f;
-		const float testPadRadius = testPadSize * 0.5f * m_scale;
-		float psz           = testPadRadius > 0.f ? testPadRadius : pin->diameter * m_scale;
+		const float psz = (testPadSize > 0.f ? testPadSize * 0.5f : pin->diameter) * m_scale;
 		uint32_t fill_color = 0xFFFF8888; // fallback fill colour
 		uint32_t text_color = m_colors.pinDefaultTextColor;
 		float text_size_mult = m_colors.pinDefaultTextSize;
@@ -542,7 +541,6 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			 */
 			if (contains(pin, m_pinHighlighted)) {
 				text_size_mult = m_colors.pinSelectedTextSize;
-				if (psz < config.fontSize / 2 * text_size_mult) psz = config.fontSize / 2 * text_size_mult;
 				text_color = m_colors.pinSelectedTextColor;
 				fill_color = m_colors.pinSelectedFillColor;
 				color      = m_colors.pinSelectedColor;
@@ -604,7 +602,6 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			// pin is on the same net as selected pin: highlight > rest
 			if (m_pinSelected && pin->net == m_pinSelected->net) {
 				text_size_mult = m_colors.pinSameNetTextSize;
-				if (psz < config.fontSize / 2 * text_size_mult) psz = config.fontSize / 2 * text_size_mult;
 				color      = m_colors.pinSameNetColor;
 				text_color = m_colors.pinSameNetTextColor;
 				fill_color = m_colors.pinSameNetFillColor;
@@ -641,7 +638,6 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			// if (p_pin == m_pinSelected) {
 			if (pin == m_pinSelected) {
 				text_size_mult = m_colors.pinSelectedTextSize;
-				if (psz < config.fontSize / 2 * text_size_mult) psz = config.fontSize / 2 * text_size_mult;
 				color      = m_colors.pinSelectedColor;
 				text_color = m_colors.pinSelectedTextColor;
 				fill_color = m_colors.pinSelectedFillColor;
@@ -670,8 +666,6 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			// don't show text if it doesn't make sense
 			if (pin->component->pins.size() <= 1) show_text = false;
 			if (pin_is_test_pad) show_text = false;
-			if (testPadRadius > 0.f) psz = testPadRadius;
-
 		}
 
 		// DNP override: gray fill + no ring so the pin looks absent
@@ -701,13 +695,6 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			if (segments > 32) segments = 32;
 			if (segments < 8) segments = 8;
 			float h = psz / 2 + 0.5f;
-
-			/*
-			 * if we're going to be showing the text of a pin, then we really
-			 * should make sure that the drawn pin is at least as big as a single
-			 * character so it doesn't look messy
-			 */
-			if ((show_text) && (psz < config.fontSize / 2 * text_size_mult)) psz = config.fontSize / 2 * text_size_mult;
 
 			if (pin_is_test_pad) {
 				if (psz > threshold) {
@@ -751,6 +738,8 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 			// Show all pin names when config.showPinName is enabled and pin diameter is above threshold or show pin name only for selected part
 			if ((config.showPinName && psz > 3) || show_text) {
+				// Keep selected labels readable without inflating the pin shape.
+				const float labelRadius = show_text ? std::max<float>(psz, config.fontSize * 0.5f * text_size_mult) : psz;
 				std::string net_name = pin->net ? pin->net->name : "";
 				if (pin->net && pin->net->is_ground)
 					net_name = std::string(pin->net->is_analog_ground ? "[AGND] " : "[GND] ") + net_name;
@@ -772,10 +761,10 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 				ImFont *font = ImGui::GetIO().Fonts->Fonts[0]; // Default font
 				ImVec2 text_size_normalized = font->CalcTextSizeA(1.0f, FLT_MAX, 0.0f, text.c_str());
 
-				float maxfontwidth = psz * 2.125/ text_size_normalized.x; // Fit horizontally with 6.75% overflow (should still avoid colliding with neighbours)
+				float maxfontwidth = labelRadius * 2.125 / text_size_normalized.x; // Fit horizontally with 6.75% overflow (should still avoid colliding with neighbours)
 				maxfontwidth = std::min(Fonts::MAX_FONT_SIZE, maxfontwidth); // Clamp to try not to overflow texture size
 				float line_count = show_function ? 3.0f : 2.0f;
-				float maxfontheight = psz * (0.75f * line_count) / text_size_normalized.y; // same per-line height ratio as the 2-line case, extended to 3 lines
+				float maxfontheight = labelRadius * (0.75f * line_count) / text_size_normalized.y; // same per-line height ratio as the 2-line case, extended to 3 lines
 				maxfontheight = std::min(Fonts::MAX_FONT_SIZE, maxfontheight); // Clamp to try not to overflow texture size
 				float maxfontsize = std::min(maxfontwidth, maxfontheight);
 
