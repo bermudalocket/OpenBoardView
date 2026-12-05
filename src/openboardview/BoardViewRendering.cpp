@@ -344,11 +344,11 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 	float top = clipMin.y + inset, bottom = clipMax.y - inset;
 
 	for (auto &p : m_board->Pins()) {
-		if (p->component && !ComponentIsPresentInActiveRevision(p->component.get())) continue;
+		if (p->GetComponent() && !ComponentIsPresentInActiveRevision(p->GetComponent().get())) continue;
 
 		if (p->net == m_pinSelected->net) {
 			uint32_t col = m_colors.pinNetWebColor;
-			if (!BoardElementIsVisible(p->component)) {
+			if (!BoardElementIsVisible(p->GetComponent())) {
 				col = m_colors.pinNetWebOSColor;
 				draw->AddCircle(CoordToScreen(p->position.x, p->position.y), p->diameter * m_scale, col, 16);
 			}
@@ -366,7 +366,7 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 					ImVec2 point(src.x + dx * t, src.y + dy * t);
 					point.x = std::max(left, std::min(right, point.x));
 					point.y = std::max(top, std::min(bottom, point.y));
-					std::string label = p->component ? p->component->name : std::string("?");
+					std::string label = p->GetComponent() ? p->GetComponent()->name : std::string("?");
 					label += "." + (p->name.empty() ? p->number : p->name);
 					offscreenPins.push_back({point, ImVec2(dx, dy), label, m_colors.pinNetWebColor, edge});
 				}
@@ -375,11 +375,11 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 			// Test pad: either the pin itself is a probe/test-pad contact, or the whole
 			// part is a TP-prefixed test-pad component (ClassifyByRefdes -> kComponentTypeTestPad).
 			bool is_test_pad = (p->type == Pin::kPinTypeTestPad) ||
-			                   (p->component && p->component->component_type == kComponentTypeTestPad);
+			                   (p->GetComponent() && p->GetComponent()->component_type == kComponentTypeTestPad);
 			// DNP: marked at the whole-component level, or just this one pin.
-			bool is_dnp = p->component && ComponentIsEmpty(p->component->original_name);
+			bool is_dnp = p->GetComponent() && ComponentIsEmpty(p->GetComponent()->original_name);
 			if (!is_dnp && !m_boardState.pinEmpty.empty()) {
-				std::string pin_key = (p->original_component_name.empty() ? p->component->original_name : p->original_component_name) + ":" + p->original_number;
+				std::string pin_key = (p->original_component_name.empty() ? p->GetComponent()->original_name : p->original_component_name) + ":" + p->original_number;
 				is_dnp = m_boardState.pinEmpty.count(pin_key) > 0;
 			}
 
@@ -498,8 +498,8 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 	if (m_pinSelected) DrawNetWeb(draw);
 
 	for (auto &pin : m_board->Pins()) {
-		bool pin_is_test_pad = pin->type == Pin::kPinTypeTestPad || pin->component->component_type == kComponentTypeTestPad;
-		const float testPadSize = pin_is_test_pad ? DefaultTestPadOutlineSize(*pin->component) : 0.f;
+		bool pin_is_test_pad = pin->type == Pin::kPinTypeTestPad || pin->GetComponent()->component_type == kComponentTypeTestPad;
+		const float testPadSize = pin_is_test_pad ? DefaultTestPadOutlineSize(*pin->GetComponent()) : 0.f;
 		const float psz = (testPadSize > 0.f ? testPadSize * 0.5f : pin->diameter) * m_scale;
 		uint32_t fill_color = 0xFFFF8888; // fallback fill colour
 		uint32_t text_color = m_colors.pinDefaultTextColor;
@@ -541,7 +541,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			/*
 			 * If the part is selected, as part of search or otherwise
 			 */
-			if (PartIsHighlighted(pin->component)) {
+			if (PartIsHighlighted(pin->GetComponent())) {
 				color          = m_colors.pinDefaultColor;
 				text_color     = m_colors.pinDefaultTextColor;
 				text_size_mult = m_colors.pinDefaultTextSize;
@@ -553,7 +553,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 			// If the part itself is highlighted ( CVMShowPins )
 			// if (p_pin->component->visualmode == p_pin->component->CVMSelected) {
-			if (pin->component->visualmode == pin->component->CVMSelected) {
+			if (pin->GetComponent()->visualmode == pin->GetComponent()->CVMSelected) {
 				color          = m_colors.pinDefaultColor;
 				text_color     = m_colors.pinDefaultTextColor;
 				text_size_mult = m_colors.pinDefaultTextSize;
@@ -581,7 +581,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 
 			// Color by component type (lower priority than net-based coloring)
 			if (!pin_is_test_pad && (!pin->net || (!pin->net->is_ground && !pin->net->is_power))) {
-				if (m_colors.GetPinColors(pin->component->component_type, cmask, omask, color, fill_color))
+				if (m_colors.GetPinColors(pin->GetComponent()->component_type, cmask, omask, color, fill_color))
 					fill_pin = true;
 			}
 
@@ -642,7 +642,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			}
 
 			if ((pin->number == "1")) {
-				if (pin->component->pins.size() >= static_cast<unsigned int>(config.pinA1threshold)) { // config.pinA1threshold is never negative
+				if (pin->GetComponent()->pins.size() >= static_cast<unsigned int>(config.pinA1threshold)) { // config.pinA1threshold is never negative
 					color = fill_color = m_colors.pinA1PadColor;
 					fill_pin           = m_colors.pinA1PadColor;
 					draw_ring          = false;
@@ -650,14 +650,14 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			}
 
 			// don't show text if it doesn't make sense
-			if (pin->component->pins.size() <= 1) show_text = false;
+			if (pin->GetComponent()->pins.size() <= 1) show_text = false;
 			if (pin_is_test_pad) show_text = false;
 		}
 
 		// DNP override: gray fill + no ring so the pin looks absent
 		bool pin_is_dnp = false;
 		if (!m_boardState.pinEmpty.empty()) {
-			std::string pin_key = (pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name) + ":" + pin->original_number;
+			std::string pin_key = (pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name) + ":" + pin->original_number;
 			if (m_boardState.pinEmpty.count(pin_key)) {
 				pin_is_dnp = true;
 				if (pin != m_pinSelected) {
@@ -735,9 +735,9 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 				// IC (or one of its own pins) is actually selected, so boards aren't cluttered
 				// with annotations except when a rail like 3V3 fans out to several named balls.
 				std::string func_str;
-				if (pin->component && !pin->original_number.empty() &&
-				    (pin->component->visualmode == pin->component->CVMSelected || PartIsHighlighted(pin->component))) {
-					const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+				if (pin->GetComponent() && !pin->original_number.empty() &&
+				    (pin->GetComponent()->visualmode == pin->GetComponent()->CVMSelected || PartIsHighlighted(pin->GetComponent()))) {
+					const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
 					auto fit = m_boardState.pinFunctions.find(owner + ":" + pin->original_number);
 					if (fit != m_boardState.pinFunctions.end()) func_str = fit->second;
 			}
@@ -1661,7 +1661,7 @@ inline void BoardView::DrawPinTooltips(ImDrawList *draw) {
 
 	if (HighlightedPinIsHovered()) {
 		const std::string &owner = m_pinHighlightedHovered->original_component_name.empty()
-		                                ? m_pinHighlightedHovered->component->original_name
+		                                ? m_pinHighlightedHovered->GetComponent()->original_name
 		                                : m_pinHighlightedHovered->original_component_name;
 		auto description = m_boardState.datasheetPinDescriptions.find(owner + ":" + m_pinHighlightedHovered->original_number);
 		SetDatasheetTooltipWidth(description == m_boardState.datasheetPinDescriptions.end() ? nullptr : &description->second);
@@ -1670,7 +1670,7 @@ inline void BoardView::DrawPinTooltips(ImDrawList *draw) {
 		ImGui::PushStyleColor(ImGuiCol_PopupBg, m_colors.annotationPopupBackgroundColor);
 		ImGui::BeginTooltip();
 		ImGui::Text("%s[%s]\n%s",
-		            m_pinHighlightedHovered->component->name.c_str(),
+		            m_pinHighlightedHovered->GetComponent()->name.c_str(),
 		            m_pinHighlightedHovered->name.c_str(),
 		            m_pinHighlightedHovered->net ? m_pinHighlightedHovered->net->name.c_str() : "");
 		if (description != m_boardState.datasheetPinDescriptions.end() && !description->second.empty())
@@ -1989,7 +1989,7 @@ bool BoardView::BoardElementIsVisible(const std::shared_ptr<BoardElement> be) {
 	std::shared_ptr<Component> comp = std::dynamic_pointer_cast<Component>(be);
 	if (!comp) {
 		auto pin = std::dynamic_pointer_cast<Pin>(be);
-		if (pin) comp = pin->component;
+		if (pin) comp = pin->GetComponent();
 	}
 	if (comp && !ComponentIsPresentInActiveRevision(comp.get())) return false;
 

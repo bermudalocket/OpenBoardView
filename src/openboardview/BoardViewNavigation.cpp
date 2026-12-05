@@ -112,7 +112,7 @@ bool BoardView::PartIsHighlighted(const std::shared_ptr<Component> component) {
 	bool highlighted = contains(component, m_partHighlighted);
 
 	// is any pin of this part selected?
-	if (m_pinSelected) highlighted |= m_pinSelected->component == component;
+	if (m_pinSelected) highlighted |= m_pinSelected->GetComponent() == component;
 
 	return highlighted;
 }
@@ -129,7 +129,7 @@ bool BoardView::AnyItemVisible(void) {
 	if (!any_visible) {
 		if (m_searchNets) {
 			for (auto &p : m_pinHighlighted) {
-				any_visible |= BoardElementIsVisible(p->component);
+				any_visible |= BoardElementIsVisible(p->GetComponent());
 			}
 		}
 	}

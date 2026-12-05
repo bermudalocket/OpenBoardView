@@ -23,7 +23,7 @@
 
 void BoardView::ContextMenu(void) {
 	bool dummy                       = true;
-	static ContextMenuState context;
+	auto &context = m_contextMenu;
 	char (&contextbuf)[10240] = context.annotationBuffer;
 	std::string &pin = context.pin;
 	std::string &pin_num = context.pinNumber;
@@ -82,7 +82,7 @@ void BoardView::ContextMenu(void) {
 			min_dist *= min_dist; // all distance squared
 			Pin *selection = nullptr;
 			for (auto &pin : m_board->Pins()) {
-				if (BoardElementIsVisible(pin->component)) {
+				if (BoardElementIsVisible(pin->GetComponent())) {
 					float dx   = pin->position.x - pos.x;
 					float dy   = pin->position.y - pos.y;
 					float dist = dx * dx + dy * dy;
@@ -99,13 +99,13 @@ void BoardView::ContextMenu(void) {
 
 			if (selection != nullptr) {
 				s_ctxNet         = selection->net;
-				s_ctxComp        = selection->component.get();
+				s_ctxComp        = selection->GetComponent().get();
 				s_ctxPin         = selection;
 				pin              = selection->name;
 				pin_num          = selection->number;
 				pin_original_num = selection->original_number;
-				pin_owner_original = selection->original_component_name.empty() ? selection->component->original_name : selection->original_component_name;
-				partn            = selection->component->name;
+				pin_owner_original = selection->original_component_name.empty() ? selection->GetComponent()->original_name : selection->original_component_name;
+				partn            = selection->GetComponent()->name;
 				net              = selection->net ? selection->net->name : "";
 				has_pin_ctx      = true;
 			} else {

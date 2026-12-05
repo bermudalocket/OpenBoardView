@@ -56,18 +56,8 @@
 #endif
 
 BoardView::~BoardView() {
-	if (m_validBoard) {
-		m_board->Nets().clear();
-		m_board->Pins().clear();
-		m_board->Components().clear();
-		m_board->OutlinePoints().clear();
-		m_board->OutlineSegments().clear();
-		delete m_file;
-		delete m_board;
-		m_annotations.Close();
-		m_boardState.Close();
-		m_validBoard = false;
-	}
+	m_annotations.Close();
+	m_boardState.Close();
 }
 
 void BoardView::ClearAllHighlights(void) {
@@ -76,7 +66,7 @@ void BoardView::ClearAllHighlights(void) {
 	FindComponent("");
 	ResetSearch();
 	m_needsRedraw      = true;
-	if (m_board != NULL) {
+	if (m_board) {
 		for (auto part : m_board->Components()) part->visualmode = part->CVMNormal;
 	}
 	m_partHighlighted.clear();

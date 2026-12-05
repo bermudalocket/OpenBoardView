@@ -161,8 +161,8 @@ std::shared_ptr<Pin> BoardView::FindPinAt(const ImVec2 &pos) {
 		if (distance >= nearest) continue;
 
 		const float radius = std::min(pin->diameter, m_pinDiameter / 2.f);
-		const bool hitOutline = pin->component && DefaultTestPadOutlineSize(*pin->component) > 0.f &&
-		    ComponentOutlineContains(*pin->component, pos);
+		const bool hitOutline = pin->GetComponent() && DefaultTestPadOutlineSize(*pin->GetComponent()) > 0.f &&
+		    ComponentOutlineContains(*pin->GetComponent(), pos);
 		if (distance >= radius * radius && !hitOutline) continue;
 		selection = pin;
 		nearest = distance;
@@ -462,7 +462,7 @@ void BoardView::HandleInput() {
 					if (m_stickyTypeIdx >= 0) {
 						// Sticky set-type mode: stamp the type on click, never change selection.
 						if (selection) {
-							ApplyStickyType(selection->component);
+							ApplyStickyType(selection->GetComponent());
 						} else {
 							for (auto &part : m_board->Components()) {
 								if (!BoardElementIsVisible(part)) continue;
@@ -480,9 +480,9 @@ void BoardView::HandleInput() {
 								m_partHighlighted.resize(0);
 								m_pinHighlighted.resize(0);
 							}
-							m_pinSelected->component->visualmode = m_pinSelected->component->CVMSelected;
-							if (!contains(m_pinSelected->component, m_partHighlighted))
-								m_partHighlighted.push_back(m_pinSelected->component);
+							m_pinSelected->GetComponent()->visualmode = m_pinSelected->GetComponent()->CVMSelected;
+							if (!contains(m_pinSelected->GetComponent(), m_partHighlighted))
+								m_partHighlighted.push_back(m_pinSelected->GetComponent());
 						}
 
 						if (m_pinSelected == nullptr) {

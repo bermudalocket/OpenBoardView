@@ -33,6 +33,11 @@ namespace {
 }
 
 void BoardView::Update() {
+	if (m_closeBoardPopups) {
+		ImGui::ClosePopupsOverWindow(nullptr, false);
+		m_closeBoardPopups = false;
+	}
+
 	bool open_file = false;
 	char *preset_filename = NULL;
 	ImGuiIO &io           = ImGui::GetIO();
@@ -373,7 +378,7 @@ void BoardView::Update() {
 			ImGui::SameLine();
 			centerFrameItem();
 			if (ImGui::Button("Cxn Map")) {
-				auto part   = m_pinSelected ? m_pinSelected->component : m_partHighlighted[0];
+				auto part   = m_pinSelected ? m_pinSelected->GetComponent() : m_partHighlighted[0];
 				Net *focus  = m_pinSelected ? m_pinSelected->net : nullptr;
 				m_cxnExportRoot     = part;
 				m_cxnExportFocusNet = focus;
@@ -431,12 +436,9 @@ void BoardView::Update() {
 		}
 
 		if (ImGui::BeginPopupModal("Error opening file")) {
-			ImGui::Text("There was an error opening the file: %s", m_lastFileOpenName.c_str());
+			ImGui::Text("There was an error opening the file: %s", m_failedFileOpenName.c_str());
 			if (!m_error_msg.empty()) {
 				ImGui::Text("%s", m_error_msg.c_str());
-			}
-			if (m_file && !m_file->error_msg.empty()) {
-				ImGui::Text("%s", m_file->error_msg.c_str());
 			}
 			if (ImGui::Button("OK")) {
 				ImGui::CloseCurrentPopup();
@@ -497,16 +499,16 @@ void BoardView::Update() {
 		auto pin = m_pinSelected;
 		if (pin->net) {
 			ImGui::Text("Part: %s   Pin: %s   Net: %s   Probe: %d   (%s.)",
-			            pin->component->name.c_str(),
+			            pin->GetComponent()->name.c_str(),
 			            pin->name.c_str(),
 			            pin->net->name.c_str(),
 			            pin->net->number,
-			            pin->component->mount_type_str().c_str());
+			            pin->GetComponent()->mount_type_str().c_str());
 		} else {
 			ImGui::Text("Part: %s   Pin: %s   (%s.)",
-			            pin->component->name.c_str(),
+			            pin->GetComponent()->name.c_str(),
 			            pin->name.c_str(),
-			            pin->component->mount_type_str().c_str());
+			            pin->GetComponent()->mount_type_str().c_str());
 		}
 	} else {
 		ImVec2 spos = ImGui::GetMousePos();

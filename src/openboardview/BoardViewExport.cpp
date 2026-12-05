@@ -276,7 +276,7 @@ void BoardView::WriteBoardJSON(std::ostream &out) {
 	out << (keys.empty() ? "}," : "\n  },") << "\n  \"test_pads\": [";
 	separator = "\n";
 	for (const auto &pin : m_board->Pins()) {
-		if (pin->component && !pin->component->is_dummy()) continue;
+		if (pin->GetComponent() && !pin->GetComponent()->is_dummy()) continue;
 		out << separator << "    ";
 		WritePin(out, *pin, pin->original_component_name, state, nets);
 		separator = ",\n";

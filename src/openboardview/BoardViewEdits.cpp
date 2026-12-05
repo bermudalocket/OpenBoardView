@@ -68,7 +68,7 @@ namespace {
 	};
 
 	std::string OriginalPinKey(const Pin &pin) {
-		const std::string &owner = pin.original_component_name.empty() ? pin.component->original_name : pin.original_component_name;
+		const std::string &owner = pin.original_component_name.empty() ? pin.GetComponent()->original_name : pin.original_component_name;
 		return owner + ":" + pin.original_number;
 	}
 
@@ -311,8 +311,8 @@ void BoardView::RestoreAlignedPins(Component &comp) {
 void BoardView::DoRenamePin(const std::string &comp_original, const std::string &pin_original, const std::string &alias) {
 	if (!m_board) return;
 	for (auto &pin : m_board->Pins()) {
-		if (!pin->component) continue;
-		const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+		if (!pin->GetComponent()) continue;
+		const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
 		if (owner == comp_original && pin->original_number == pin_original) {
 			std::string effective = (alias.empty() || alias == pin_original) ? pin_original : alias;
 			const bool nameFollowsNumber = pin->original_name.empty() ? pin->name == pin->number :
@@ -371,8 +371,8 @@ void BoardView::DoSetPinNet(const std::string &comp_original, const std::string 
 	std::shared_ptr<Net> target_net = FindOrCreateNetByOriginalName(net_original_name);
 
 	for (auto &pin : m_board->Pins()) {
-		if (!pin->component) continue;
-		const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+		if (!pin->GetComponent()) continue;
+		const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
 		if (owner != comp_original) continue;
 		if (pin->original_number != pin_original) continue;
 
@@ -401,8 +401,8 @@ void BoardView::PushPinNetUndo(const std::string &comp_original, const std::stri
 	std::string oldNetOriginal;
 	bool hadNet = false;
 	for (auto &pin : m_board->Pins()) {
-		if (!pin->component) continue;
-		const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+		if (!pin->GetComponent()) continue;
+		const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
 		if (owner != comp_original) continue;
 		if (pin->original_number != pin_original) continue;
 		if (pin->net) { hadNet = true; oldNetOriginal = pin->net->original_name; }
@@ -417,8 +417,8 @@ void BoardView::PushPinNetUndo(const std::string &comp_original, const std::stri
 		    // No previous net to restore via DoSetPinNet (it has no "detach" path) --
 		    // replicate the detach steps inline instead.
 		    for (auto &pin : m_board->Pins()) {
-			    if (!pin->component) continue;
-			    const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+			    if (!pin->GetComponent()) continue;
+			    const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
 			    if (owner != comp_original) continue;
 			    if (pin->original_number != pin_original) continue;
 			    if (pin->net) {
@@ -691,8 +691,8 @@ void BoardView::ApplyRenames() {
 			comp->component_type = classified;
 	}
 	for (auto &pin : m_board->Pins()) {
-		if (!pin->component || pin->original_number.empty()) continue;
-		std::string key = pin->component->original_name + ":" + pin->original_number;
+		if (!pin->GetComponent() || pin->original_number.empty()) continue;
+		std::string key = pin->GetComponent()->original_name + ":" + pin->original_number;
 		auto it = m_boardState.pinRenames.find(key);
 		if (it != m_boardState.pinRenames.end()) {
 			if (pin->name == pin->original_number) pin->name = it->second;
@@ -701,8 +701,8 @@ void BoardView::ApplyRenames() {
 	}
 
 	for (auto &pin : m_board->Pins()) {
-		if (!pin->component || pin->original_number.empty()) continue;
-		std::string key = pin->component->original_name + ":" + pin->original_number;
+		if (!pin->GetComponent() || pin->original_number.empty()) continue;
+		std::string key = pin->GetComponent()->original_name + ":" + pin->original_number;
 		auto it = m_boardState.pinNets.find(key);
 		if (it == m_boardState.pinNets.end()) continue;
 		// The assigned net may not exist in the board file at all (e.g. "NC", or any other
@@ -723,8 +723,8 @@ void BoardView::ApplyRenames() {
 	// marked empty doesn't come back connected after a reload.
 	if (!m_boardState.pinEmpty.empty()) {
 		for (auto &pin : m_board->Pins()) {
-			if (!pin->component || pin->original_number.empty()) continue;
-			std::string key = pin->component->original_name + ":" + pin->original_number;
+			if (!pin->GetComponent() || pin->original_number.empty()) continue;
+			std::string key = pin->GetComponent()->original_name + ":" + pin->original_number;
 			if (!m_boardState.pinEmpty.count(key)) continue;
 			if (pin->net) {
 				auto &npins = pin->net->pins;
@@ -740,14 +740,14 @@ void BoardView::ApplyRenames() {
 		auto &boardPins = m_board->Pins();
 		boardPins.erase(std::remove_if(boardPins.begin(), boardPins.end(),
 		    [&](const std::shared_ptr<Pin> &pin) {
-			    if (!pin->component || pin->original_number.empty()) return false;
-			    std::string key = pin->component->original_name + ":" + pin->original_number;
+			    if (!pin->GetComponent() || pin->original_number.empty()) return false;
+			    std::string key = pin->GetComponent()->original_name + ":" + pin->original_number;
 			    if (!m_boardState.pinDeleted.count(key)) return false;
 			    if (pin->net) {
 				    auto &npins = pin->net->pins;
 				    npins.erase(std::remove(npins.begin(), npins.end(), pin), npins.end());
 			    }
-			    auto &cpins = pin->component->pins;
+			    auto &cpins = pin->GetComponent()->pins;
 			    cpins.erase(std::remove(cpins.begin(), cpins.end(), pin), cpins.end());
 			    return true;
 		    }), boardPins.end());
@@ -829,7 +829,7 @@ void BoardView::RemoveFootprint(const std::shared_ptr<Component> &component) {
 	}
 	auto &pins = m_board->Pins();
 	pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const std::shared_ptr<Pin> &pin) {
-		return pin->component == component;
+		return pin->GetComponent() == component;
 	}), pins.end());
 	auto &parts = m_board->Components();
 	parts.erase(std::remove(parts.begin(), parts.end(), component), parts.end());
@@ -906,7 +906,7 @@ bool BoardView::SplitTestPad(Component &component, const Pin *preferredPin) {
 	const auto kept = component.pins[0].get() == preferredPin ? component.pins[1] : component.pins[0];
 	const auto detachedPin = kept == component.pins[0] ? component.pins[1] : component.pins[0];
 	if (detachedPin->original_number.empty() || detachedPin->original_number == kept->original_number) return false;
-	const auto source = kept->component;
+	const auto source = kept->GetComponent();
 	std::string name;
 	for (int suffix = 2; ; ++suffix) {
 		name = original + "_" + std::to_string(suffix);
@@ -1013,8 +1013,8 @@ void BoardView::SaveViewState() {
 	for (auto &c : m_partHighlighted) selected.insert(c->original_name);
 
 	std::string pinKey;
-	if (m_pinSelected && m_pinSelected->component && !m_pinSelected->original_number.empty())
-		pinKey = (m_pinSelected->original_component_name.empty() ? m_pinSelected->component->original_name : m_pinSelected->original_component_name) + ":" + m_pinSelected->original_number;
+	if (m_pinSelected && m_pinSelected->GetComponent() && !m_pinSelected->original_number.empty())
+		pinKey = (m_pinSelected->original_component_name.empty() ? m_pinSelected->GetComponent()->original_name : m_pinSelected->original_component_name) + ":" + m_pinSelected->original_number;
 
 	m_boardState.SetViewState(m_scale, m_dx, m_dy, m_rotation);
 	m_boardState.SetSelection(selected, pinKey);
@@ -1041,8 +1041,8 @@ void BoardView::RestoreViewState() {
 	}
 	if (!m_boardState.selectedPin.empty()) {
 		for (auto &pin : m_board->Pins()) {
-			if (!pin->component || pin->original_number.empty()) continue;
-			const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+			if (!pin->GetComponent() || pin->original_number.empty()) continue;
+			const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
 			if (owner + ":" + pin->original_number == m_boardState.selectedPin) {
 				m_pinSelected = pin;
 				break;

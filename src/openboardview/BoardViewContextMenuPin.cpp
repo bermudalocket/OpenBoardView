@@ -126,8 +126,8 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 			auto detachPinNet = [this](const std::string &compOriginal, const std::string &pinOriginal) -> std::string {
 				std::string oldNetOriginal;
 				for (auto &pin : m_board->Pins()) {
-					if (!pin->component) continue;
-					const std::string &owner = pin->original_component_name.empty() ? pin->component->original_name : pin->original_component_name;
+					if (!pin->GetComponent()) continue;
+					const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
 					if (owner != compOriginal) continue;
 					if (pin->original_number != pinOriginal) continue;
 					if (pin->net) {

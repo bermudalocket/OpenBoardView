@@ -32,58 +32,7 @@ void BoardView::CenterView(void) {
 	m_needsRedraw = true;
 }
 
-void BoardView::LoadBoard(BRDFileBase *file) {
-	// Undo history references live Component/Pin objects owned by the current
-	// m_board; none of it survives past a reload.
-	m_undoStack.clear();
-	m_redoStack.clear();
-
-	delete m_board;
-
-	// Check board outline (format) point count.
-	//		If we don't have an outline, generate one
-	//
-	if (file->outline_segments.size() < 3 && file->format.size() < 3) {
-		auto pins = file->pins;
-		int minx, maxx, miny, maxy;
-		int margin = 200; // #define or leave this be? Rather arbritary.
-
-		minx = miny = INT_MAX;
-		maxx = maxy = INT_MIN;
-
-		for (auto a : pins) {
-			if (a.pos.x > maxx) maxx = a.pos.x;
-			if (a.pos.y > maxy) maxy = a.pos.y;
-			if (a.pos.x < minx) minx = a.pos.x;
-			if (a.pos.y < miny) miny = a.pos.y;
-		}
-
-		maxx += margin;
-		maxy += margin;
-		minx -= margin;
-		miny -= margin;
-
-		file->format.push_back({minx, miny});
-		file->format.push_back({maxx, miny});
-		file->format.push_back({maxx, maxy});
-		file->format.push_back({minx, maxy});
-		file->format.push_back({minx, miny});
-	}
-
-	m_board = new BRDBoard(file);
-	searcher.setParts(m_board->Components());
-	searcher.setNets(m_board->Nets());
-
-	std::vector<std::string> netnames;
-	for (auto &n : m_board->Nets()) netnames.push_back(n->name);
-	std::vector<std::string> partnames;
-	for (auto &p : m_board->Components()) netnames.push_back(p->name);
-
-	scnets.setDictionary(netnames);
-	scparts.setDictionary(partnames);
-
-	m_nets = m_board->Nets();
-
+void BoardView::InitializeBoardView() {
 	int min_x = INT_MAX, max_x = INT_MIN, min_y = INT_MAX, max_y = INT_MIN;
 	for (auto &pa : m_board->OutlinePoints()) {
 		if (pa->x < min_x) min_x = pa->x;

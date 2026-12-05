@@ -54,7 +54,7 @@ void BoardView::ShowNetList() {
 		        [this](const std::shared_ptr<Pin> &pin) { return pin && BoardElementIsVisible(pin); });
 		    if (!hasVisiblePin && std::any_of(net.pins.begin(), net.pins.end(), [this](const std::shared_ptr<Pin> &pin) {
 			        return pin && pin->board_side == (m_current_side ^ 1) &&
-			               ComponentIsPresentInActiveRevision(pin->component.get());
+			               ComponentIsPresentInActiveRevision(pin->GetComponent().get());
 		        }))
 			    FlipBoard(1);
 
@@ -90,7 +90,7 @@ void BoardView::ShowNetList() {
 		    }
 		    m_showVoltageDialog = true;
 	    });
-	netList.Draw(m_board);
+	netList.Draw(m_board.get());
 }
 
 void BoardView::ShowPartList() {
@@ -129,7 +129,7 @@ void BoardView::ShowPartList() {
 	    [this](const Component &component) {
 		    ChangeComponentValue(component, m_boardState.activeRevision, "");
 	    });
-	partList.Draw(m_board, m_boardState);
+	partList.Draw(m_board.get(), m_boardState);
 }
 
 void BoardView::UpdateBoardSurface(const ImVec2 &displaySize) {
@@ -211,10 +211,10 @@ void BoardView::CenterZoomNet(const Net &net, bool selectParts) {
 	ImVec2 max(-FLT_MAX, -FLT_MAX);
 	for (const auto &pin : net.pins) {
 		if (!pin) continue;
-		if (selectParts && pin->component && pin->type != Pin::kPinTypeTestPad &&
-		    !contains(pin->component, m_partHighlighted)) {
-			pin->component->visualmode = pin->component->CVMSelected;
-			m_partHighlighted.push_back(pin->component);
+		if (selectParts && pin->GetComponent() && pin->type != Pin::kPinTypeTestPad &&
+		    !contains(pin->GetComponent(), m_partHighlighted)) {
+			pin->GetComponent()->visualmode = pin->GetComponent()->CVMSelected;
+			m_partHighlighted.push_back(pin->GetComponent());
 		}
 		if (!BoardElementIsVisible(pin)) continue;
 		min.x = std::min(min.x, pin->position.x);

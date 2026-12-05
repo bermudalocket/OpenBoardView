@@ -238,14 +238,14 @@ std::string BoardView::BuildCxnJSON(std::shared_ptr<Component> root, Net *focusN
 		std::shared_ptr<Component> nextShunt;
 		int otherCount = 0;
 		for (auto &np : otherNet->pins) {
-			if (np->component == shunt) continue;
-			if (np->component->is_dummy()) continue;
-			if (ComponentIsEmpty(np->component->original_name)) continue;
+			if (np->GetComponent() == shunt) continue;
+			if (np->GetComponent()->is_dummy()) continue;
+			if (ComponentIsEmpty(np->GetComponent()->original_name)) continue;
 			bool seen = false;
-			for (auto *v : visited) if (v == np->component.get()) { seen = true; break; }
+			for (auto *v : visited) if (v == np->GetComponent().get()) { seen = true; break; }
 			if (seen) continue;
 			otherCount++;
-			if (IsPassiveShunt(np->component)) nextShunt = np->component;
+			if (IsPassiveShunt(np->GetComponent())) nextShunt = np->GetComponent();
 		}
 		if (otherCount == 1 && nextShunt) {
 			visited.push_back(shunt.get());
@@ -293,10 +293,10 @@ std::string BoardView::BuildCxnJSON(std::shared_ptr<Component> root, Net *focusN
 		} else {
 			std::vector<std::pair<std::shared_ptr<Component>, std::string>> peers;
 			for (auto &np : net->pins) {
-				if (np->component == root) continue;
-				if (np->component->is_dummy()) continue;
-				if (ComponentIsEmpty(np->component->original_name)) continue;
-				peers.push_back({np->component, np->name});
+				if (np->GetComponent() == root) continue;
+				if (np->GetComponent()->is_dummy()) continue;
+				if (ComponentIsEmpty(np->GetComponent()->original_name)) continue;
+				peers.push_back({np->GetComponent(), np->name});
 			}
 			if (peers.empty()) continue; // dead end -- nothing to report
 
@@ -384,13 +384,13 @@ void BoardView::CxnExportDialog(void) {
 					if (m_cxnExportFocusNet && d == 0 && pin->net != m_cxnExportFocusNet) continue;
 					for (auto &np : pin->net->pins) {
 						bool seen = false;
-						for (auto *v : visited) if (v == np->component.get()) { seen = true; break; }
+						for (auto *v : visited) if (v == np->GetComponent().get()) { seen = true; break; }
 						if (seen) continue;
-						if (np->component->is_dummy()) continue;
+						if (np->GetComponent()->is_dummy()) continue;
 						if (nextColRows >= kMaxPerCol) continue;
 						int newIdx = (int)nodes.size();
-						nodes.push_back({np->component.get(), np->component->name, d + 1, nextColRows++});
-						visited.push_back(np->component.get());
+						nodes.push_back({np->GetComponent().get(), np->GetComponent()->name, d + 1, nextColRows++});
+						visited.push_back(np->GetComponent().get());
 						std::string lbl = pin->name + " " + pin->net->name;
 						bool dup = false;
 						for (auto &e : edges) if (e.from == ni && e.to == newIdx) { e.label += "  " + lbl; dup = true; break; }
@@ -706,7 +706,7 @@ void BoardView::FineTuneDialog(void) {
 		    [&](const std::shared_ptr<Pin> &p) { return isSelected(p->original_number); }), pins.end());
 		auto &boardPins = m_board->Pins();
 		boardPins.erase(std::remove_if(boardPins.begin(), boardPins.end(),
-		    [&](const std::shared_ptr<Pin> &p) { return p->component == comp && isSelected(p->original_number); }), boardPins.end());
+		    [&](const std::shared_ptr<Pin> &p) { return p->GetComponent() == comp && isSelected(p->original_number); }), boardPins.end());
 		m_fineTuneSelectedPins.clear();
 		m_fineTuneDraggingPin.clear();
 		m_needsRedraw = true;

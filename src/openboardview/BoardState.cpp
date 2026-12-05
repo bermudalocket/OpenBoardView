@@ -1,3 +1,4 @@
+#include "platform.h" // Should be kept first
 #include "BoardState.h"
 
 #include <SDL.h>
@@ -215,12 +216,15 @@ bool BoardState::Init() {
 	return true;
 }
 
-bool BoardState::Open(bool create) {
+std::string BoardState::DatabaseFilename() const {
 	std::string sqlfn = filename;
 	auto pos          = sqlfn.rfind('.');
 	if (pos != std::string::npos) sqlfn[pos] = '_';
-	sqlfn += ".sqlite3";
+	return sqlfn + ".sqlite3";
+}
 
+bool BoardState::Open(bool create) {
+	const auto sqlfn = DatabaseFilename();
 	initialized = false;
 	sqldb = nullptr;
 	int flags = SQLITE_OPEN_READWRITE;
@@ -237,7 +241,12 @@ bool BoardState::Open(bool create) {
 }
 
 bool BoardState::Load() {
-	if (!Open(true)) return false;
+	// A board without a sidecar is readable even when the directory is read-only.
+	std::error_code error;
+	const bool exists = filesystem::exists(filesystem::u8path(DatabaseFilename()), error);
+	if (error) return false;
+	if (!exists) return true;
+	if (!Open(false)) return false;
 	if (!Init()) return false;
 
 	static const char sql[] = "SELECT type, original, alias FROM renames;";

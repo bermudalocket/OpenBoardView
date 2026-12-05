@@ -34,6 +34,7 @@ private:
 
 	bool Init();
 	bool Open(bool create);
+	std::string DatabaseFilename() const;
 
 public:
 	// original board file name -> user alias

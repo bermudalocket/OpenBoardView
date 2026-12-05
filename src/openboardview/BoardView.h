@@ -77,8 +77,8 @@ enum DrawChannel {
 enum FlipModes { flipModeVP = 0, flipModeMP = 1, NUM_FLIP_MODES };
 
 struct BoardView {
-	BRDFileBase *m_file;
-	Board *m_board;
+	std::unique_ptr<BRDFileBase> m_file;
+	std::unique_ptr<Board> m_board;
 	BackgroundImage backgroundImage{m_current_side};
 
 	Confparse obvconfig;
@@ -176,6 +176,7 @@ struct BoardView {
 		Pin *pinEntity = nullptr;
 	};
 	void ContextMenu(void);
+	ContextMenuState m_contextMenu;
 	void RenderComponentContextMenu(ContextMenuState &context, const ImVec2 &pos);
 	void RenderComponentProperties(const Component &component, ComponentPropertyEditors &editors, bool sidebar);
 	void RenderTransistorEditor(const Component &component, ComponentPropertyEditors &editors, bool sidebar);
@@ -481,7 +482,6 @@ struct BoardView {
 	SharedVector<Component> m_partHighlighted;
 	std::unique_ptr<ImDrawList> m_cachedDrawList;
 	float m_cachedFontSize = 0.f;
-	SharedVector<Net> m_nets;
 	int m_active_search_column = 0;
 	char m_search[3][128];
 	char m_netFilter[128];
@@ -534,6 +534,8 @@ struct BoardView {
 	bool m_validBoard = false;
 	bool m_wantsQuit;
 
+	bool m_closeBoardPopups = false;
+	std::string m_failedFileOpenName;
 	std::string m_error_msg;
 
 	~BoardView();
@@ -555,7 +557,7 @@ struct BoardView {
 	void DrawParts(ImDrawList *draw);
 	void DrawBoard();
 	void DrawNetWeb(ImDrawList *draw);
-	void LoadBoard(BRDFileBase *file);
+	void InitializeBoardView();
 	int LoadFile(const filesystem::path &filepath);
 	ImVec2 CoordToScreen(float x, float y, float w = 1.0f);
 	ImVec2 ScreenToCoord(float x, float y, float w = 1.0f);

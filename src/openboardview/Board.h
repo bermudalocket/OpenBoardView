@@ -151,8 +151,9 @@ struct Pin : BoardElement {
 	// Net this contact is connected to, nulltpr if no info available.
 	Net *net;
 
-	// Contact belonging to this component (pin), nullptr if nail.
-	std::shared_ptr<Component> component;
+	// The board owns the component. A retained pin must not extend its lifetime.
+	std::weak_ptr<Component> component;
+	std::shared_ptr<Component> GetComponent() const { return component.lock(); }
 
 	std::string UniqueId() const {
 		return kBoardPinPrefix + number;

@@ -461,7 +461,7 @@ void BoardView::ShowComponentPins(const std::shared_ptr<Component> &part) {
 			ImGui::PushID(pin.get());
 			if (ImGui::Selectable(label.c_str(), pin == m_pinSelected)) {
 				ClearAllHighlights();
-				m_partHighlighted.push_back(pin->component);
+				m_partHighlighted.push_back(pin->GetComponent());
 				if (pin->net && !pin->net->is_ground && pin->type != Pin::kPinTypeNotConnected &&
 				    pin->type != Pin::kPinTypeUnkown) {
 					m_pinSelected = pin;
@@ -475,7 +475,7 @@ void BoardView::ShowComponentPins(const std::shared_ptr<Component> &part) {
 		ImGui::EndListBox();
 	}
 
-	if (m_pinSelected && m_pinSelected->component == part && m_pinSelected->net) {
+	if (m_pinSelected && m_pinSelected->GetComponent() == part && m_pinSelected->net) {
 		const auto &net = *m_pinSelected->net;
 		const auto voltage = m_boardState.netVoltages.find(net.original_name);
 		if (voltage != m_boardState.netVoltages.end()) {
