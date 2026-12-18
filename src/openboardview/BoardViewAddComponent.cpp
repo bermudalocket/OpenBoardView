@@ -1,5 +1,6 @@
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
+#include "ComponentFootprint.h"
 #include "GUI/DPI.h"
 #include "LengthInputs.h"
 #include "imgui/imgui_internal.h"
@@ -7,95 +8,13 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
-#include <numeric>
 #include <utility>
 
 namespace {
-	enum class ComponentPadLayout { Horizontal, Vertical, TwoRows, FourSides, BallGrid };
-	struct ComponentDraft {
-		BoardState::UserComponent body;
-		ComponentPadLayout layout = ComponentPadLayout::Horizontal;
-		int pinCount = 2;
-		int rows = 4, cols = 4;
-		float pitch = 50.f;
-		float rowSpacing = 0.f; // Zero places two rows on the package edges.
-		std::array<int, 4> qfnSideCounts{{4, 4, 4, 4}}; // Left, bottom, right, top as viewed from the component side.
-		bool qfnOverrideSides = false;
-		bool qfnManualSize = false;
-		bool qfnExposedPad = false;
-		std::string qfnExposedPadLabel = "EP";
-		float ballPitchMm = 0.508f, ballDiameterMm = 0.254f, ballMarginMm = 0.508f;
-		bool explicitBgaSize = false;
-		float bgaWidthMm = 2.54f, bgaHeightMm = 2.54f;
-		int firstPosition = 0;
-		std::string firstLabel = "1";
-	};
-	struct ComponentFootprint {
-		BoardState::UserComponent body;
-		std::vector<BoardState::UserComponentPin> pads;
-	};
-
-	constexpr int kMaxPads = 256;
-	constexpr int kMaxBalls = 4096;
-	constexpr float kMilsPerMm = 1.f / LengthInputs::MmPerMil;
+	using namespace AddComponent;
 	const char *const kSides[] = {"Top", "Bottom"};
 	const char *const kCorners[] = {"Top left", "Top right", "Bottom right", "Bottom left"};
 	const char *const kLayouts[] = {"Horizontal row", "Vertical row", "Two rows", "QFN", "Ball grid (BGA)"};
-	constexpr int kFirstQfnEdge[] = {0, 3, 2, 1};
-	using PadLayout = ComponentPadLayout;
-
-	struct FootprintPreset {
-		const char *name;
-		PadLayout layout;
-		int count;
-		float width, height, pitch;
-	};
-	constexpr FootprintPreset kPresets[] = {
-		{"0201", ComponentPadLayout::Horizontal, 2, 20.f, 10.f, 0.f},
-		{"0402", ComponentPadLayout::Horizontal, 2, 40.f, 20.f, 0.f},
-		{"0603", ComponentPadLayout::Horizontal, 2, 60.f, 30.f, 0.f},
-		{"0805", ComponentPadLayout::Horizontal, 2, 80.f, 50.f, 0.f},
-		{"1206", ComponentPadLayout::Horizontal, 2, 120.f, 60.f, 0.f},
-		{"1210", ComponentPadLayout::Horizontal, 2, 120.f, 100.f, 0.f},
-		{"2010", ComponentPadLayout::Horizontal, 2, 200.f, 100.f, 0.f},
-		{"2512", ComponentPadLayout::Horizontal, 2, 250.f, 120.f, 0.f},
-		{"SOT-23", ComponentPadLayout::TwoRows, 3, 115.f, 52.f, 37.4f},
-		{"SOT-23-5", ComponentPadLayout::TwoRows, 5, 115.f, 64.f, 37.4f},
-		{"SOD-323", PadLayout::Horizontal, 2, 1.70f * kMilsPerMm, 1.25f * kMilsPerMm, 0.f},
-		{"SOT-23-6", PadLayout::TwoRows, 6, 2.90f * kMilsPerMm, 1.60f * kMilsPerMm, 0.95f * kMilsPerMm},
-		{"SOIC-8", PadLayout::TwoRows, 8, 4.90f * kMilsPerMm, 3.90f * kMilsPerMm, 1.27f * kMilsPerMm},
-	};
-
-	void ApplyPackagePreset(ComponentDraft &draft, const FootprintPreset &preset) {
-		draft.layout = preset.layout;
-		draft.pinCount = preset.count;
-		draft.body.w = preset.width;
-		draft.body.h = preset.height;
-		draft.pitch = preset.pitch;
-		draft.rowSpacing = 0.f;
-		draft.firstPosition = preset.layout == PadLayout::TwoRows ? 3 : 0;
-	}
-
-	void StartQfn(ComponentDraft &draft) {
-		draft.layout = PadLayout::FourSides;
-		draft.pinCount = 16;
-		draft.pitch = 0.5f * kMilsPerMm;
-		draft.body.w = draft.body.h = 3.f * kMilsPerMm;
-		draft.firstPosition = 0;
-		draft.firstLabel = "1";
-		draft.qfnOverrideSides = draft.qfnManualSize = draft.qfnExposedPad = false;
-		draft.qfnExposedPadLabel = "EP";
-	}
-
-	std::array<int, 4> DefaultQfnSideCounts(int count, int firstPosition) {
-		std::array<int, 4> counts;
-		counts.fill(count / 4);
-		const int extraEdges[] = {0, 2, 1}; // Favor matching counts on opposite edges.
-		for (int i = 0; i < count % 4; ++i)
-			++counts[(kFirstQfnEdge[firstPosition] + extraEdges[i]) % 4];
-		return counts;
-	}
 
 	void EditQfnPins(ComponentDraft &draft) {
 		ImGui::InputInt("Perimeter pins", &draft.pinCount, 0);
@@ -127,30 +46,6 @@ namespace {
 		}
 		ImGui::Checkbox("Exposed pad", &draft.qfnExposedPad);
 		if (draft.qfnExposedPad) ImGui::InputText("Exposed pad label", &draft.qfnExposedPadLabel);
-	}
-
-	std::string BallRowLabel(int row) {
-		const char letters[] = "ABCDEFGHJKLMNPRTUVWY";
-		const int count = sizeof(letters) - 1;
-		std::string result;
-		for (int index = row + 1; index > 0; index = (index - 1) / count)
-			result.insert(result.begin(), letters[(index - 1) % count]);
-		return result;
-	}
-
-	std::string TrimRefdes(const std::string &text) {
-		const auto first = text.find_first_not_of(" \t\r\n");
-		if (first == std::string::npos) return {};
-		return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
-	}
-
-	bool ValidIdentifier(const std::string &text) {
-		return text.find(':') == std::string::npos && std::none_of(text.begin(), text.end(),
-		    [](unsigned char c) { return c < 32 || c == 127; });
-	}
-
-	bool ValidLength(float length, float minimum = 0.1f) {
-		return length >= minimum && length <= 100000.f;
 	}
 
 	template <typename Project>
@@ -202,177 +97,6 @@ namespace {
 		});
 		draw.PopClipRect();
 	}
-	const char *BuildComponentFootprint(const ComponentDraft &draft, ComponentFootprint &footprint) {
-		footprint.body = draft.body;
-	footprint.body.name = TrimRefdes(draft.body.name);
-	footprint.pads.clear();
-
-	// Build in the view of the chosen side, then convert to board coordinates.
-	const float side = draft.body.side == kBoardSideBottom ? -1.f : 1.f;
-	auto addPad = [&](const std::string &label, float x, float y, float radius) {
-		BoardState::UserComponentPin pad;
-		pad.comp_name = footprint.body.name;
-		pad.number = label;
-		pad.x = x * side;
-		pad.y = -y;
-		pad.diameter = radius; // The board model stores a radius in this field.
-		footprint.pads.push_back(std::move(pad));
-	};
-	const bool startsRight = draft.firstPosition == 1 || draft.firstPosition == 2;
-	const bool startsBottom = draft.firstPosition >= 2;
-
-	if (draft.layout == ComponentPadLayout::BallGrid) {
-		if (draft.rows < 1 || draft.cols < 1 || draft.rows > kMaxPads || draft.cols > kMaxPads ||
-		    draft.rows * draft.cols > kMaxBalls)
-			return "Use 1–256 rows and columns, with at most 4,096 balls.";
-		const float pitch = draft.ballPitchMm * kMilsPerMm;
-		const float diameter = draft.ballDiameterMm * kMilsPerMm;
-		if (!ValidLength(pitch) || !ValidLength(diameter) || diameter > pitch)
-			return "Enter a positive ball diameter no larger than the pitch.";
-		const float halfGridWidth = (draft.cols - 1) * pitch * 0.5f;
-		const float halfGridHeight = (draft.rows - 1) * pitch * 0.5f;
-		if (draft.explicitBgaSize) {
-			footprint.body.w = draft.bgaWidthMm * kMilsPerMm;
-			footprint.body.h = draft.bgaHeightMm * kMilsPerMm;
-			if (!ValidLength(footprint.body.w) || !ValidLength(footprint.body.h))
-				return "Enter a valid package width and height in mm.";
-			if (footprint.body.w + 0.0001f < 2.f * halfGridWidth + diameter ||
-			    footprint.body.h + 0.0001f < 2.f * halfGridHeight + diameter)
-				return "Increase the package width or height so all balls fit.";
-		} else {
-			const float margin = draft.ballMarginMm * kMilsPerMm;
-			if (!ValidLength(margin, diameter * 0.5f))
-				return "Edge margin must be at least half the ball diameter.";
-			footprint.body.w = 2.f * (halfGridWidth + margin);
-			footprint.body.h = 2.f * (halfGridHeight + margin);
-		}
-		if (!ValidLength(footprint.body.w) || !ValidLength(footprint.body.h))
-			return "Reduce the pitch or edge margin to fit the footprint.";
-		footprint.pads.reserve(draft.rows * draft.cols);
-		for (int row = 0; row < draft.rows; ++row) {
-			const std::string rowLabel = BallRowLabel(row);
-			const float y = row * pitch - halfGridHeight;
-			for (int col = 0; col < draft.cols; ++col) {
-				const float x = col * pitch - halfGridWidth;
-				addPad(rowLabel + std::to_string(col + 1), startsRight ? -x : x, startsBottom ? -y : y,
-				    diameter * 0.5f);
-			}
-		}
-		return nullptr;
-	}
-
-	const int count = draft.pinCount;
-	const bool qfn = draft.layout == PadLayout::FourSides;
-	if (count < 1 || count > kMaxPads) return "Use 1–256 pads.";
-	if (draft.layout == ComponentPadLayout::TwoRows && count < 2) return "Two rows need at least two pads.";
-	if (draft.layout == PadLayout::TwoRows && draft.rowSpacing != 0.f && !ValidLength(draft.rowSpacing))
-		return "Enter a valid row spacing or use zero to fit the pads inside the body.";
-	if (qfn && count < 4) return "Use at least four perimeter pins for a QFN.";
-	const bool singleRow = draft.layout == PadLayout::Horizontal || draft.layout == PadLayout::Vertical;
-	const bool fitPitch = singleRow && draft.pitch == 0.f;
-	if (count > 1 && !fitPitch && !ValidLength(draft.pitch)) return "Enter a positive pad pitch.";
-
-	std::array<int, 4> qfnCounts{};
-	if (qfn) {
-		qfnCounts = draft.qfnOverrideSides ? draft.qfnSideCounts : DefaultQfnSideCounts(count, draft.firstPosition);
-		if (std::any_of(qfnCounts.begin(), qfnCounts.end(), [](int n) { return n < 0 || n > kMaxPads; }) ||
-		    std::accumulate(qfnCounts.begin(), qfnCounts.end(), 0) != count)
-			return "The side counts must add up to the perimeter pin count.";
-		if (!draft.qfnManualSize) {
-			// Keep a pitch of clearance between the end of a row and the adjacent edge.
-			const float minBody = 3.f * kMilsPerMm;
-			footprint.body.w = std::max(minBody, (std::max(qfnCounts[1], qfnCounts[3]) + 1) * draft.pitch);
-			footprint.body.h = std::max(minBody, (std::max(qfnCounts[0], qfnCounts[2]) + 1) * draft.pitch);
-		}
-	}
-	if (!ValidLength(footprint.body.w) || !ValidLength(footprint.body.h)) return "Enter a valid body width and height.";
-
-	const std::string firstLabel = TrimRefdes(draft.firstLabel);
-	if (firstLabel.empty() || !ValidIdentifier(firstLabel)) return "Enter a first pad label without colons or control characters.";
-	const size_t digits = firstLabel.find_last_not_of("0123456789") + 1;
-	const size_t digitCount = firstLabel.size() - digits;
-	if (count > 1 && (digitCount == 0 || digitCount > 9)) return "End the first pad label with 1–9 digits, such as 1 or P1.";
-	const std::string padPrefix = firstLabel.substr(0, digits);
-	const unsigned long startNumber = std::strtoul(firstLabel.c_str() + digits, nullptr, 10);
-	auto label = [&](int index) {
-		if (index == 0) return firstLabel;
-		const std::string number = std::to_string(startNumber + index);
-		return padPrefix + std::string(digitCount > number.size() ? digitCount - number.size() : 0, '0') + number;
-	};
-
-	const float halfWidth = footprint.body.w * 0.5f;
-	const float halfHeight = footprint.body.h * 0.5f;
-	float radius = std::min(footprint.body.w, footprint.body.h) * 0.15f;
-	float pitch = draft.pitch;
-	if (count > 1) {
-		if (fitPitch) {
-			const float length = draft.layout == PadLayout::Horizontal ? footprint.body.w : footprint.body.h;
-			radius = std::min(radius, length * 0.35f / (count - 1 + 0.70f));
-			pitch = (length - 2.f * radius) / (count - 1);
-		} else {
-			radius = std::min(radius, pitch * 0.35f);
-		}
-	}
-	footprint.pads.reserve(count + (qfn && draft.qfnExposedPad));
-
-	switch (draft.layout) {
-		case ComponentPadLayout::Horizontal:
-		case ComponentPadLayout::Vertical: {
-			const float direction = draft.firstPosition == 0 ? 1.f : -1.f;
-			const bool horizontal = draft.layout == ComponentPadLayout::Horizontal;
-			for (int index = 0; index < count; ++index) {
-				const float offset = count == 1 ? 0.f : (index - (count - 1) * 0.5f) * pitch * direction;
-				addPad(label(index), horizontal ? offset : 0.f, horizontal ? 0.f : offset, radius);
-			}
-			break;
-		}
-		case ComponentPadLayout::TwoRows: {
-			const int firstRowCount = (count + 1) / 2;
-			const float halfSpacing = draft.rowSpacing == 0.f ? halfHeight - radius : draft.rowSpacing * 0.5f;
-			for (int row = 0, index = 0; row < 2; ++row) {
-				const int rowCount = row == 0 ? firstRowCount : count - firstRowCount;
-				const float direction = (startsRight == (row == 0)) ? -1.f : 1.f;
-				const float y = (startsBottom == (row == 0)) ? halfSpacing : -halfSpacing;
-				for (int col = 0; col < rowCount; ++col, ++index)
-					addPad(label(index), (col - (rowCount - 1) * 0.5f) * draft.pitch * direction, y, radius);
-			}
-			break;
-		}
-		case ComponentPadLayout::FourSides: {
-			// Number counterclockwise as viewed from the component's side.
-			for (int offset = 0, index = 0; offset < 4; ++offset) {
-				const int edge = (kFirstQfnEdge[draft.firstPosition] + offset) % 4;
-				const int edgeCount = qfnCounts[edge];
-				const bool vertical = edge % 2 == 0;
-				const float span = (edgeCount - 1) * draft.pitch;
-				if (span + 2.f * radius > (vertical ? footprint.body.h : footprint.body.w))
-					return "Increase the body size or reduce the pitch so the pads fit.";
-				for (int pin = 0; pin < edgeCount; ++pin, ++index) {
-					const float position = pin * draft.pitch - span * 0.5f;
-					switch (edge) {
-						case 0: addPad(label(index), -halfWidth + radius, position, radius); break;
-						case 1: addPad(label(index), position, halfHeight - radius, radius); break;
-						case 2: addPad(label(index), halfWidth - radius, -position, radius); break;
-						case 3: addPad(label(index), -position, -halfHeight + radius, radius); break;
-					}
-				}
-			}
-			if (draft.qfnExposedPad) {
-				const auto exposedLabel = TrimRefdes(draft.qfnExposedPadLabel);
-				if (exposedLabel.empty() || !ValidIdentifier(exposedLabel))
-					return "Enter an exposed pad label without colons or control characters.";
-				if (std::any_of(footprint.pads.begin(), footprint.pads.end(), [&](const BoardState::UserComponentPin &pad) {
-					    return ImStricmp(pad.number.c_str(), exposedLabel.c_str()) == 0;
-				    }))
-					return "The exposed pad label must differ from the perimeter pin labels.";
-				addPad(exposedLabel, 0.f, 0.f, std::min(halfWidth, halfHeight) * 0.5f);
-			}
-			break;
-		}
-		case ComponentPadLayout::BallGrid: break;
-	}
-	return nullptr;
-}
 } // namespace
 
 struct BoardView::AddComponentState {
@@ -408,7 +132,7 @@ bool BoardView::ComponentNameInUse(const std::string &name) const {
 	};
 	return std::any_of(m_boardState.deletedComponents.begin(), m_boardState.deletedComponents.end(),
 	                   [&](const std::string &id) { return ImStricmp(id.c_str(), name.c_str()) == 0; }) ||
-	       std::any_of(m_board->Components().begin(), m_board->Components().end(), matches) ||
+	       (m_board && std::any_of(m_board->Components().begin(), m_board->Components().end(), matches)) ||
 	       std::any_of(m_absorbedComponents.begin(), m_absorbedComponents.end(),
 	           [&](const std::pair<const std::string, std::shared_ptr<Component>> &part) { return matches(part.second); });
 }
@@ -486,10 +210,7 @@ void BoardView::AddComponentDialog() {
 			if (ClassifyByRefdes(name) != ClassifyByRefdes(preset.prefix))
 				draft.body.name = NextComponentRefdes(preset.prefix);
 			if (preset.package) {
-				const auto *package = std::find_if(std::begin(kPresets), std::end(kPresets), [&](const FootprintPreset &entry) {
-					return ImStricmp(entry.name, preset.package) == 0;
-				});
-				if (package != std::end(kPresets)) ApplyPackagePreset(draft, *package);
+				if (const auto *package = FindPackagePreset(preset.package)) ApplyPackagePreset(draft, *package);
 				draft.firstLabel = "1";
 			} else {
 				StartQfn(draft);
@@ -547,7 +268,7 @@ void BoardView::AddComponentDialog() {
 			ImGui::InputText("First pad label", &draft.firstLabel);
 		} else {
 			if (ImGui::BeginCombo("Starting dimensions", "Choose a package preset")) {
-				for (const auto &preset : kPresets)
+				for (const auto &preset : PackagePresets())
 					if (ImGui::Selectable(preset.name)) ApplyPackagePreset(draft, preset);
 				ImGui::EndCombo();
 			}
@@ -579,12 +300,8 @@ void BoardView::AddComponentDialog() {
 	const char *error = BuildComponentFootprint(draft, footprint);
 	if (!error) {
 		DrawDialogPreview(footprint);
-		if (draft.layout == PadLayout::BallGrid || draft.layout == PadLayout::FourSides) {
-			ImGui::Text("%zu pads  |  %.3f × %.3f mm body", footprint.pads.size(),
-			            footprint.body.w / kMilsPerMm, footprint.body.h / kMilsPerMm);
-		} else {
-			ImGui::Text("%zu pads  |  %.3f × %.3f mm body", footprint.pads.size(), footprint.body.w / kMilsPerMm, footprint.body.h / kMilsPerMm);
-		}
+		ImGui::Text("%zu pads  |  %.3f × %.3f mm body", footprint.pads.size(),
+		            footprint.body.w * LengthInputs::MmPerMil, footprint.body.h * LengthInputs::MmPerMil);
 		ImGui::SameLine();
 		ImGui::TextColored(ImVec4(1.f, 0.72f, 0.30f, 1.f), "First pad %s", footprint.pads.front().number.c_str());
 		const auto &name = footprint.body.name;

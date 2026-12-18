@@ -2,6 +2,7 @@
 
 #include "Board.h"
 #include "BoardState.h"
+#include "ComponentFootprint.h"
 #include "ComponentTypes.h"
 #include "TransistorClassifier.h"
 #include "annotations.h"
@@ -413,6 +414,426 @@ void TestTransistorClassifier() {
 	}
 }
 
+void TestAddComponentFootprints() {
+	using namespace AddComponent;
+
+	// Helper invariants: TrimRefdes, ValidIdentifier, ValidLength, BallRowLabel, DefaultQfnSideCounts.
+	EXPECT(TrimRefdes("   \t\r\n ") == "");
+	EXPECT(TrimRefdes("  U12A \t\n") == "U12A");
+	EXPECT(TrimRefdes("U 12") == "U 12");
+
+	EXPECT(ValidIdentifier("U100_A"));
+	EXPECT(!ValidIdentifier("U1:1"));
+	EXPECT(!ValidIdentifier(std::string("U1\x01", 3)));
+	EXPECT(!ValidIdentifier(std::string("U1\x7f", 3)));
+
+	EXPECT(ValidLength(0.1f));
+	EXPECT(ValidLength(100000.f));
+	EXPECT(!ValidLength(0.09f));
+	EXPECT(!ValidLength(100000.1f));
+	EXPECT(!ValidLength(std::numeric_limits<float>::quiet_NaN()));
+	EXPECT(!ValidLength(std::numeric_limits<float>::infinity()));
+	EXPECT(!ValidLength(-10.f));
+
+	EXPECT(BallRowLabel(-1) == "");
+	EXPECT(BallRowLabel(0) == "A");
+	EXPECT(BallRowLabel(7) == "H");
+	EXPECT(BallRowLabel(8) == "J");  // skips I
+	EXPECT(BallRowLabel(12) == "N"); // skips O
+	EXPECT(BallRowLabel(13) == "P"); // skips Q
+	EXPECT(BallRowLabel(14) == "R"); // skips S
+	EXPECT(BallRowLabel(19) == "Y"); // skips X, Z
+	EXPECT(BallRowLabel(20) == "AA");
+	EXPECT(BallRowLabel(21) == "AB");
+	EXPECT(BallRowLabel(39) == "AY");
+	EXPECT(BallRowLabel(40) == "BA");
+
+	EXPECT((DefaultQfnSideCounts(-5, 0) == std::array<int, 4>{0, 0, 0, 0}));
+	EXPECT((DefaultQfnSideCounts(0, 0) == std::array<int, 4>{0, 0, 0, 0}));
+	for (int corner = 0; corner < 4; ++corner) {
+		for (int count = 4; count <= 19; ++count) {
+			const auto sides = DefaultQfnSideCounts(count, corner);
+			EXPECT(sides[0] + sides[1] + sides[2] + sides[3] == count);
+			EXPECT(std::abs(sides[0] - sides[2]) <= 1);
+			EXPECT(std::abs(sides[1] - sides[3]) <= 1);
+		}
+	}
+	EXPECT((DefaultQfnSideCounts(16, -1) == std::array<int, 4>{4, 4, 4, 4}));
+	EXPECT((DefaultQfnSideCounts(16, 99) == std::array<int, 4>{4, 4, 4, 4}));
+
+	auto verifyFootprintInvariants = [](const ComponentFootprint &fp, bool checkNonOverlap, bool checkInsideBody) {
+		EXPECT(!fp.pads.empty());
+		EXPECT(std::isfinite(fp.body.w) && fp.body.w > 0.f);
+		EXPECT(std::isfinite(fp.body.h) && fp.body.h > 0.f);
+		std::unordered_set<std::string> seen;
+		for (const auto &pad : fp.pads) {
+			EXPECT(pad.comp_name == fp.body.name);
+			EXPECT(!pad.number.empty());
+			EXPECT(seen.insert(pad.number).second);
+			EXPECT(std::isfinite(pad.x) && std::isfinite(pad.y));
+			EXPECT(std::isfinite(pad.diameter) && pad.diameter > 0.f);
+			if (checkInsideBody) {
+				EXPECT(std::abs(pad.x) + pad.diameter <= fp.body.w * 0.5f + 0.01f);
+				EXPECT(std::abs(pad.y) + pad.diameter <= fp.body.h * 0.5f + 0.01f);
+			}
+		}
+		if (checkNonOverlap) {
+			for (size_t i = 0; i < fp.pads.size(); ++i) {
+				for (size_t j = i + 1; j < fp.pads.size(); ++j) {
+					const float dx = fp.pads[i].x - fp.pads[j].x;
+					const float dy = fp.pads[i].y - fp.pads[j].y;
+					const float dist = std::hypot(dx, dy);
+					const float minDist = fp.pads[i].diameter + fp.pads[j].diameter;
+					EXPECT(dist + 1e-3f >= minDist);
+				}
+			}
+		}
+	};
+
+	// All 13 built-in package presets + lookup.
+	EXPECT(FindPackagePreset("soic-8") != nullptr);
+	EXPECT(FindPackagePreset("SOT-23-6") != nullptr);
+	EXPECT(FindPackagePreset("nonexistent") == nullptr);
+	EXPECT(FindPackagePreset(nullptr) == nullptr);
+	for (const auto &preset : PackagePresets()) {
+		ComponentDraft draft;
+		draft.body.name = "  U1  ";
+		ApplyPackagePreset(draft, preset);
+		ComponentFootprint fp;
+		const char *err = BuildComponentFootprint(draft, fp);
+		EXPECT(err == nullptr);
+		EXPECT(fp.body.name == "U1");
+		EXPECT(static_cast<int>(fp.pads.size()) == preset.count);
+		verifyFootprintInvariants(fp, true, true);
+	}
+
+	// Horizontal / Vertical layouts, auto-fit pitch, single non-numeric pad, bottom-side mirroring, invalid firstPosition.
+	{
+		ComponentDraft draft;
+		draft.body.name = "TP1";
+		draft.layout = PadLayout::Horizontal;
+		draft.pinCount = 1;
+		draft.firstLabel = "GND";
+		draft.pitch = -5.f; // ignored for 1 pad
+		ComponentFootprint fp;
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		EXPECT(fp.pads.size() == 1 && fp.pads[0].number == "GND");
+		EXPECT(fp.pads[0].x == 0.f && fp.pads[0].y == 0.f);
+
+		// Multi-pad requires numeric suffix.
+		draft.pinCount = 2;
+		draft.pitch = 0.f;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+
+		// Zero-padded rollover & invalid 10-digit suffix.
+		draft.pinCount = 4;
+		draft.firstLabel = "P08";
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		EXPECT(fp.pads[0].number == "P08" && fp.pads[1].number == "P09" &&
+		       fp.pads[2].number == "P10" && fp.pads[3].number == "P11");
+		EXPECT(fp.pads[0].x < fp.pads[3].x); // Left -> Right on top side
+		verifyFootprintInvariants(fp, true, true);
+
+		// Bottom side mirrors X only.
+		ComponentDraft bottomDraft = draft;
+		bottomDraft.body.side = kBoardSideBottom;
+		ComponentFootprint bottomFp;
+		EXPECT(BuildComponentFootprint(bottomDraft, bottomFp) == nullptr);
+		for (size_t i = 0; i < fp.pads.size(); ++i) {
+			EXPECT(std::abs(bottomFp.pads[i].x + fp.pads[i].x) < 1e-4f);
+			EXPECT(std::abs(bottomFp.pads[i].y - fp.pads[i].y) < 1e-4f);
+		}
+
+		// High 9-digit rollover works; 10 digits rejected.
+		draft.pinCount = 2;
+		draft.firstLabel = "P999999999";
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		EXPECT(fp.pads[0].number == "P999999999" && fp.pads[1].number == "P1000000000");
+		draft.firstLabel = "P1000000000";
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+
+		// Out-of-range firstPosition rejected on single-row layouts.
+		draft.firstLabel = "1";
+		draft.firstPosition = 2;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.firstPosition = -1;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+
+		// Vertical layout reverses with firstPosition = 1.
+		draft.layout = PadLayout::Vertical;
+		draft.pinCount = 3;
+		draft.firstPosition = 0;
+		ComponentFootprint v0, v1;
+		EXPECT(BuildComponentFootprint(draft, v0) == nullptr);
+		draft.firstPosition = 1;
+		EXPECT(BuildComponentFootprint(draft, v1) == nullptr);
+		EXPECT(v0.pads[0].y > v0.pads[2].y); // Top -> Bottom in board coords (+Y is up)
+		EXPECT(v1.pads[0].y < v1.pads[2].y); // Bottom -> Top
+		verifyFootprintInvariants(v0, true, true);
+
+		// Max-count (256) auto-fit single-row on a tiny body stays finite and non-overlapping.
+		draft.layout = PadLayout::Horizontal;
+		draft.pinCount = kMaxPads;
+		draft.body.w = 10.f;
+		draft.body.h = 5.f;
+		draft.pitch = 0.f;
+		draft.firstPosition = 0;
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		EXPECT(static_cast<int>(fp.pads.size()) == kMaxPads);
+		verifyFootprintInvariants(fp, false, true);
+		for (size_t i = 1; i < fp.pads.size(); ++i) {
+			EXPECT(fp.pads[i].x - fp.pads[i - 1].x + 1e-4f >= fp.pads[i].diameter + fp.pads[i - 1].diameter);
+		}
+		draft.pinCount = kMaxPads + 1;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+	}
+
+	// TwoRows layout: all 4 corners, odd count, explicit rowSpacing, validation errors.
+	{
+		ComponentDraft draft;
+		draft.body.name = "U2";
+		ApplyPackagePreset(draft, *FindPackagePreset("SOIC-8"));
+		// Corner 0 = Top-Left, 1 = Top-Right, 2 = Bottom-Right, 3 = Bottom-Left (board +Y is up).
+		const float expectedSignX[4] = {-1.f, 1.f, 1.f, -1.f};
+		const float expectedSignY[4] = {1.f, 1.f, -1.f, -1.f};
+		for (int corner = 0; corner < 4; ++corner) {
+			draft.firstPosition = corner;
+			ComponentFootprint fp;
+			EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+			EXPECT(fp.pads.size() == 8);
+			EXPECT(fp.pads[0].x * expectedSignX[corner] > 0.f);
+			EXPECT(fp.pads[0].y * expectedSignY[corner] > 0.f);
+			// Pin 8 sits on the opposite row directly across from Pin 1.
+			EXPECT(std::abs(fp.pads[7].x - fp.pads[0].x) < 1e-4f);
+			EXPECT(std::abs(fp.pads[7].y + fp.pads[0].y) < 1e-4f);
+			verifyFootprintInvariants(fp, true, true);
+		}
+	}
+	{
+		ComponentDraft draft;
+		draft.body.name = "U2";
+		ApplyPackagePreset(draft, *FindPackagePreset("SOIC-8"));
+		ComponentFootprint fp;
+		draft.pinCount = 1;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.pinCount = 8;
+		draft.rowSpacing = -1.f;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.rowSpacing = std::numeric_limits<float>::quiet_NaN();
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.rowSpacing = 5.4f * kMilsPerMm; // explicit gull-wing row spacing > body.h is allowed
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		EXPECT(std::abs(std::abs(fp.pads[0].y - fp.pads[7].y) - draft.rowSpacing) < 1e-3f);
+		draft.pitch = 0.f; // TwoRows does not support auto-fit pitch
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+	}
+
+	// QFN (FourSides): StartQfn, all 4 corners CCW winding, custom side counts with zero-pin edges, exposed pad clearance & collisions.
+	{
+		ComponentDraft draft;
+		draft.body.name = "U_QFN";
+		StartQfn(draft);
+		ComponentFootprint fp;
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		EXPECT(fp.pads.size() == 16);
+		verifyFootprintInvariants(fp, true, true);
+
+		// Verify CCW winding from each corner on top side:
+		// Corner 0 (TL): left edge top->bottom (y decreases in board coords).
+		// Corner 1 (TR): top edge right->left (x decreases).
+		// Corner 2 (BR): right edge bottom->top (y increases).
+		// Corner 3 (BL): bottom edge left->right (x increases).
+		for (int corner = 0; corner < 4; ++corner) {
+			draft.firstPosition = corner;
+			EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+			if (corner == 0) EXPECT(fp.pads[0].x < 0.f && fp.pads[0].y > fp.pads[3].y);
+			if (corner == 1) EXPECT(fp.pads[0].y > 0.f && fp.pads[0].x > fp.pads[3].x);
+			if (corner == 2) EXPECT(fp.pads[0].x > 0.f && fp.pads[0].y < fp.pads[3].y);
+			if (corner == 3) EXPECT(fp.pads[0].y < 0.f && fp.pads[0].x < fp.pads[3].x);
+		}
+
+		// Asymmetric & zero-count edges.
+		draft.firstPosition = 0;
+		draft.pinCount = 8;
+		draft.qfnOverrideSides = true;
+		draft.qfnSideCounts = {4, 0, 4, 0};
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		EXPECT(fp.pads.size() == 8);
+		verifyFootprintInvariants(fp, true, true);
+
+		// Side count sum mismatch & negative side count rejected.
+		draft.qfnSideCounts = {4, 1, 4, 0};
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.qfnSideCounts = {-1, 3, 3, 3};
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+
+		// Manual body too small rejected.
+		draft.qfnOverrideSides = false;
+		draft.pinCount = 16;
+		draft.qfnManualSize = true;
+		draft.body.w = 1.f * kMilsPerMm;
+		draft.body.h = 1.f * kMilsPerMm;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+
+		// Small 4-pin QFN with exposed pad (including microscopic manual body): exposed pad MUST NOT overlap perimeter pads!
+		StartQfn(draft);
+		draft.body.name = "U_QFN4";
+		draft.pinCount = 4;
+		draft.pitch = 1.5f * kMilsPerMm;
+		draft.qfnExposedPad = true;
+		draft.qfnExposedPadLabel = "EP";
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		EXPECT(fp.pads.size() == 5);
+		EXPECT(fp.pads.back().number == "EP");
+		verifyFootprintInvariants(fp, true, true);
+
+		draft.qfnManualSize = true;
+		draft.body.w = 0.2f;
+		draft.body.h = 0.2f;
+		draft.pitch = 0.1f;
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		verifyFootprintInvariants(fp, true, true);
+		draft.qfnManualSize = false;
+		draft.pitch = 1.5f * kMilsPerMm;
+
+		// Exposed pad label collision (case-insensitive) & invalid identifier rejected.
+		draft.firstLabel = "P1";
+		draft.qfnExposedPadLabel = "p1";
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.qfnExposedPadLabel = "EP:1";
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.qfnExposedPadLabel = "   ";
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+
+		// Less than 4 perimeter pins rejected for QFN.
+		draft.qfnExposedPad = false;
+		draft.pinCount = 3;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+	}
+
+	// BallGrid (BGA): corners, JEDEC labels, max 4096 balls, exact-minimum explicit size float32 tolerance, invalid inputs.
+	{
+		ComponentDraft draft;
+		draft.body.name = "U_BGA";
+		draft.layout = PadLayout::BallGrid;
+		draft.rows = 4;
+		draft.cols = 5;
+		draft.ballPitchMm = 0.8f;
+		draft.ballDiameterMm = 0.4f;
+		draft.ballMarginMm = 0.2f; // exact minimum margin == diameter / 2
+		ComponentFootprint fp;
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		EXPECT(fp.pads.size() == 20);
+		EXPECT(fp.pads.front().number == "A1" && fp.pads.back().number == "D5");
+		verifyFootprintInvariants(fp, true, true);
+
+		// Margin below diameter / 2 rejected.
+		draft.ballMarginMm = 0.19f;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.ballMarginMm = 0.4f;
+
+		// All 4 A1 corners.
+		const float signX[4] = {-1.f, 1.f, 1.f, -1.f};
+		const float signY[4] = {1.f, 1.f, -1.f, -1.f};
+		for (int corner = 0; corner < 4; ++corner) {
+			draft.firstPosition = corner;
+			EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+			EXPECT(fp.pads[0].number == "A1");
+			EXPECT(fp.pads[0].x * signX[corner] > 0.f);
+			EXPECT(fp.pads[0].y * signY[corner] > 0.f);
+		}
+		draft.firstPosition = 4;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.firstPosition = 0;
+
+		// Explicit BGA exact-minimum sizes across float32-tricky dimensions (including max 64x64 = 4096).
+		draft.explicitBgaSize = true;
+		const int gridSizes[] = {1, 16, 41, 64};
+		for (int n : gridSizes) {
+			draft.rows = n;
+			draft.cols = n;
+			draft.ballPitchMm = 0.8f;
+			draft.ballDiameterMm = 0.4f;
+			draft.bgaWidthMm = (n - 1) * draft.ballPitchMm + draft.ballDiameterMm;
+			draft.bgaHeightMm = draft.bgaWidthMm;
+			EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+			EXPECT(static_cast<int>(fp.pads.size()) == n * n);
+			verifyFootprintInvariants(fp, n <= 16, true);
+			// Slightly too small must be rejected.
+			draft.bgaWidthMm -= 0.05f;
+			EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		}
+
+		// Exceeding 4,096 balls or 256 rows/cols or diameter > pitch rejected.
+		draft.explicitBgaSize = false;
+		draft.rows = 256; draft.cols = 16; // max 4096 with 256 rows -> last label "MT16"
+		draft.ballPitchMm = 0.5f; draft.ballDiameterMm = 0.25f; draft.ballMarginMm = 0.25f;
+		EXPECT(BuildComponentFootprint(draft, fp) == nullptr);
+		EXPECT(fp.pads.size() == 4096 && fp.pads.back().number == "MT16");
+		draft.rows = 65; draft.cols = 65;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.rows = 257; draft.cols = 1;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.rows = 0; draft.cols = 4;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.rows = 4; draft.cols = 4;
+		draft.ballDiameterMm = 0.9f;
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.ballDiameterMm = std::numeric_limits<float>::quiet_NaN();
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+		draft.ballDiameterMm = 0.25f;
+		draft.ballMarginMm = std::numeric_limits<float>::infinity();
+		EXPECT(BuildComponentFootprint(draft, fp) != nullptr);
+	}
+
+	// End-to-end persistence round-trip: BuildComponentFootprint -> BoardState::CreateUserComponent -> Reload.
+	{
+		TempDir tmp("addcomp");
+		const std::string boardPath = (tmp.path / "addcomp.brd").string();
+
+		ComponentDraft qfnDraft;
+		qfnDraft.body.name = "  U_QFN16 ";
+		qfnDraft.body.side = kBoardSideBottom;
+		qfnDraft.body.revision = "RevB";
+		StartQfn(qfnDraft);
+		qfnDraft.qfnExposedPad = true;
+		qfnDraft.qfnExposedPadLabel = "EP";
+		ComponentFootprint qfnFp;
+		EXPECT(BuildComponentFootprint(qfnDraft, qfnFp) == nullptr);
+		const float cx = 1234.5f, cy = -567.25f;
+		qfnFp.body.x = cx;
+		qfnFp.body.y = cy;
+		for (auto &pad : qfnFp.pads) {
+			pad.x += cx;
+			pad.y += cy;
+		}
+
+		{
+			BoardState bs;
+			bs.SetFilename(boardPath);
+			EXPECT(bs.Load());
+			EXPECT(bs.AddRevision("RevB"));
+			EXPECT(bs.CreateUserComponent(qfnFp.body, qfnFp.pads, kComponentTypeIC, true));
+			EXPECT(bs.Close());
+		}
+		{
+			BoardState bs;
+			bs.SetFilename(boardPath);
+			EXPECT(bs.Load());
+			EXPECT(bs.userComponents.size() == 1);
+			if (!bs.userComponents.empty()) {
+				const auto &saved = bs.userComponents[0];
+				EXPECT(saved.name == "U_QFN16");
+				EXPECT(saved.side == kBoardSideBottom);
+				EXPECT(saved.revision == "RevB");
+				EXPECT(std::abs(saved.x - cx) < 1e-3f && std::abs(saved.y - cy) < 1e-3f);
+				EXPECT(std::abs(saved.w - qfnFp.body.w) < 1e-3f && std::abs(saved.h - qfnFp.body.h) < 1e-3f);
+			}
+			EXPECT(bs.userComponentPins.size() == 17);
+		}
+	}
+}
+
 } // namespace
 
 int main() {
@@ -423,6 +844,7 @@ int main() {
 	    {"Classification", TestClassification},
 	    {"VectorHulls", TestVectorHulls},
 	    {"TransistorClassifier", TestTransistorClassifier},
+	    {"AddComponentFootprints", TestAddComponentFootprints},
 	};
 	for (const auto &t : tests) {
 		const int before = g_failed;

@@ -61,6 +61,7 @@ endif()
 
 set(SOURCES
 	annotations.cpp
+	ComponentFootprint.cpp
 	ComponentTypes.cpp
 	confparse.cpp
 	vectorhulls.cpp
@@ -291,6 +292,7 @@ if(OBV_BUILD_TESTS)
 		BoardStateBOM.cpp
 		BoardStateSchema.cpp
 		BoardStateUserGeometry.cpp
+		ComponentFootprint.cpp
 		ComponentTypes.cpp
 		TransistorClassifier.cpp
 		annotations.cpp
