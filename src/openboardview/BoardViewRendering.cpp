@@ -14,6 +14,16 @@
 #include <cstdint>
 #include <memory>
 
+// Draw channels share a vertex buffer. Scaling the emitted alpha also covers
+// text, anti-aliased edges and package markings drawn in different channels.
+static void DimComponentVertices(ImDrawList *draw, int firstVertex) {
+	for (int i = firstVertex; i < draw->VtxBuffer.Size; ++i) {
+		ImU32 &color = draw->VtxBuffer[i].col;
+		const ImU32 alpha = (color & IM_COL32_A_MASK) >> IM_COL32_A_SHIFT;
+		color = (color & ~IM_COL32_A_MASK) | ((alpha / 5) << IM_COL32_A_SHIFT);
+	}
+}
+
 static void AddCenteredRotatedText(ImDrawList *draw, ImFont *font, float fontSize, ImVec2 center,
 	                              ImU32 color, const char *text, float angle) {
 	ImVec2 size = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
@@ -298,21 +308,260 @@ void BoardView::DrawOutline(ImDrawList *draw) {
 	DrawOutlinePoints(draw);
 }
 
-static void DrawDashedLine(ImDrawList *draw, ImVec2 a, ImVec2 b, ImU32 col, float thickness, float dash_len = 8.0f, float gap_len = 6.0f) {
-	float dx = b.x - a.x, dy = b.y - a.y;
-	float total = sqrtf(dx * dx + dy * dy);
-	if (total < 1.0f) return;
-	float nx = dx / total, ny = dy / total;
-	float t = 0.0f;
-	bool drawing = true;
-	while (t < total) {
-		float seg = drawing ? dash_len : gap_len;
-		float t2 = std::min(t + seg, total);
-		if (drawing)
-			draw->AddLine({a.x + nx * t, a.y + ny * t}, {a.x + nx * t2, a.y + ny * t2}, col, thickness);
-		t = t2;
-		drawing = !drawing;
+static void DrawDashedLine(ImDrawList *draw, ImVec2 a, ImVec2 b, ImU32 col, float thickness,
+                           float dash_len = 8.0f, float gap_len = 6.0f, double offset = 0.0) {
+	const double dx = double(b.x) - a.x, dy = double(b.y) - a.y;
+	const double total = std::hypot(dx, dy);
+	if (total < 1.0 || !std::isfinite(total)) return;
+	const double nx = dx / total, ny = dy / total;
+	// Limit emitted dashes to the visible span, keeping their phase anchored at a.
+	double begin = 0.0, end = total;
+	const auto clipAxis = [&](double start, double direction, double low, double high) {
+		if (direction == 0.0) return start >= low && start <= high;
+		double near = (low - start) / direction, far = (high - start) / direction;
+		if (far < near) std::swap(near, far);
+		begin = std::max(begin, near);
+		end = std::min(end, far);
+		return begin < end;
+	};
+	const auto low = draw->GetClipRectMin(), high = draw->GetClipRectMax();
+	const float margin = thickness + 2.f;
+	if (!clipAxis(a.x, nx, low.x - margin, high.x + margin) ||
+	    !clipAxis(a.y, ny, low.y - margin, high.y + margin)) return;
+	const double period = dash_len + gap_len;
+	const double phase = std::fmod(offset + begin, period);
+	const auto point = [&](double t) {
+		return ImVec2(float(a.x + nx * begin + nx * t), float(a.y + ny * begin + ny * t));
+	};
+	for (double dash = -phase, span = end - begin; dash < span; dash += period) {
+		const double first = std::max(0.0, dash), last = std::min(span, dash + dash_len);
+		if (last > first) draw->AddLine(point(first), point(last), col, thickness);
 	}
+}
+
+static constexpr ImU32 kPadConnectionColor = IM_COL32(72, 214, 220, 235);
+
+namespace {
+struct PadConnectionObstacle {
+	ImRect bounds;
+	const Component *component;
+	const Pin *pad;
+};
+
+std::vector<PadConnectionObstacle> CollectPadConnectionObstacles(BoardView &view, const ImDrawList &draw) {
+	ImRect visible(draw.GetClipRectMin(), draw.GetClipRectMax());
+	visible.Expand(DPIF(32.f));
+	const float clearance = DPIF(3.f);
+	std::vector<PadConnectionObstacle> obstacles;
+	for (const auto &part : view.m_board->Components()) {
+		if (!view.ComponentIsPresentInActiveRevision(part.get())) continue;
+		ImRect body(FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX);
+		if (!part->is_dummy() && (part->board_side == view.m_current_side || part->board_side == kBoardSideBoth ||
+		    view.PartIsHighlighted(part)) && view.ComponentOutlineIsValid(*part)) {
+			for (const auto &point : view.ComponentDisplayOutline(*part))
+				body.Add(view.CoordToScreen(point.x, point.y));
+			body.Expand(clearance);
+			if (body.Overlaps(visible)) obstacles.push_back({body, part.get(), nullptr});
+		}
+		const float testPadSize = view.DefaultTestPadOutlineSize(*part);
+		for (const auto &pad : part->pins) {
+			if (pad->board_side != view.m_current_side && pad->board_side != kBoardSideBoth) continue;
+			const float radius = (testPadSize > 0.f ? testPadSize * 0.5f : pad->diameter) * view.m_scale + clearance;
+			if (!(radius > 0.f) || !std::isfinite(radius)) continue;
+			const auto center = view.CoordToScreen(pad->position.x, pad->position.y);
+			const ImRect bounds(center.x - radius, center.y - radius, center.x + radius, center.y + radius);
+			if (bounds.Overlaps(visible) && !body.Contains(bounds)) obstacles.push_back({bounds, nullptr, pad.get()});
+		}
+	}
+	return obstacles;
+}
+
+// Find the first intersection with a padded footprint or pad along a segment.
+size_t FirstPadConnectionObstacle(const std::vector<PadConnectionObstacle> &obstacles,
+                                  const Component *source, const Component *target,
+                                  const Pin *first, const Pin *second, ImVec2 a, ImVec2 b, double &entry) {
+	const ImRect span(std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
+	const double dx = double(b.x) - a.x, dy = double(b.y) - a.y;
+	size_t hit = obstacles.size();
+	entry = 1.0;
+	for (size_t i = 0; i < obstacles.size(); ++i) {
+		const auto &obstacle = obstacles[i];
+		if (obstacle.component ? (obstacle.component == source || obstacle.component == target)
+		                       : (obstacle.pad == first || obstacle.pad == second)) continue;
+		const auto &box = obstacle.bounds;
+		if (span.Max.x < box.Min.x || span.Min.x > box.Max.x || span.Max.y < box.Min.y || span.Min.y > box.Max.y) continue;
+		double near = 0.0, far = entry;
+		const auto clip = [&](double start, double delta, double low, double high) {
+			if (delta == 0.0) return true; // The span test already checked this axis.
+			double enter = (low - start) / delta, leave = (high - start) / delta;
+			if (leave < enter) std::swap(enter, leave);
+			near = std::max(near, enter);
+			far = std::min(far, leave);
+			return near <= far;
+		};
+		if (clip(a.x, dx, box.Min.x, box.Max.x) && clip(a.y, dy, box.Min.y, box.Max.y)) {
+			entry = near;
+			hit = i;
+			if (entry == 0.0) break;
+		}
+	}
+	return hit;
+}
+
+struct PadRoutePoint {
+	ImVec2 position;
+	double remaining;
+	double distance = INFINITY;
+	size_t parent = 0;
+	size_t checked = 0;
+	PadRoutePoint(ImVec2 point, ImVec2 goal)
+	    : position(point), remaining(std::hypot(double(point.x) - goal.x, double(point.y) - goal.y)) {}
+};
+
+// Discover corners only when a candidate segment meets an obstacle. Keeping the
+// search bounded also limits the work while the preview follows the cursor.
+std::vector<ImVec2> FindPadConnectionRoute(const std::vector<PadConnectionObstacle> &obstacles,
+                                          const Pin *first, const Pin *second, ImVec2 start, ImVec2 goal) {
+	const auto source = first->GetComponent();
+	const auto target = second ? second->GetComponent() : nullptr;
+	const auto blocker = [&](ImVec2 a, ImVec2 b, double &entry) {
+		return FirstPadConnectionObstacle(obstacles, source.get(), target.get(), first, second, a, b, entry);
+	};
+	double entry;
+	if (blocker(start, goal, entry) == obstacles.size()) return {start, goal};
+	if (entry == 0.0) return {};
+	blocker(goal, start, entry);
+	if (entry == 0.0) return {};
+
+	constexpr size_t maxPoints = 98;
+	std::vector<PadRoutePoint> points;
+	points.reserve(maxPoints);
+	points.emplace_back(start, goal);
+	points.emplace_back(goal, goal);
+	points.front().distance = 0.0;
+	std::vector<bool> visited(obstacles.size());
+	for (size_t iteration = 0; iteration < maxPoints * 2; ++iteration) {
+		size_t next = points.size();
+		double best = INFINITY;
+		for (size_t i = 0; i < points.size(); ++i) {
+			const auto &point = points[i];
+			const double estimate = point.distance + point.remaining;
+			if ((i == 1 || point.checked < points.size()) && estimate < best) {
+				best = estimate;
+				next = i;
+			}
+		}
+		if (next == points.size()) break;
+		if (next == 1) {
+			std::vector<ImVec2> route;
+			for (size_t i = next; i != 0; i = points[i].parent) route.push_back(points[i].position);
+			route.push_back(start);
+			std::reverse(route.begin(), route.end());
+			return route;
+		}
+		auto &from = points[next];
+		while (from.checked < points.size()) {
+			const size_t candidate = from.checked++;
+			auto &to = points[candidate];
+			const double distance = from.distance + std::hypot(double(from.position.x) - to.position.x,
+			                                                   double(from.position.y) - to.position.y);
+			if (distance >= to.distance) continue;
+			const size_t hit = blocker(from.position, to.position, entry);
+			if (hit == obstacles.size()) {
+				to.distance = distance;
+				to.parent = next;
+				to.checked = 0;
+			} else if (!visited[hit] && points.size() + 4 <= maxPoints) {
+				visited[hit] = true;
+				auto box = obstacles[hit].bounds;
+				box.Expand(0.5f);
+				for (const auto &corner : {box.GetTL(), box.GetTR(), box.GetBR(), box.GetBL()})
+					points.emplace_back(corner, goal);
+			}
+		}
+	}
+	return {};
+}
+
+void DrawRoutedPadConnection(ImDrawList *draw, const std::vector<PadConnectionObstacle> &obstacles,
+                             const Pin *first, const Pin *second, ImVec2 a, ImVec2 b, ImU32 color) {
+	if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(b.x) || !std::isfinite(b.y)) return;
+	const float thickness = DPIF(1.5f), dash = DPIF(7.f), gap = DPIF(4.f);
+	const auto route = FindPadConnectionRoute(obstacles, first, second, a, b);
+	if (!route.empty()) {
+		double offset = 0.0;
+		for (size_t i = 1; i < route.size(); ++i) {
+			const auto &start = route[i - 1], &end = route[i];
+			DrawDashedLine(draw, start, end, color, thickness, dash, gap, offset);
+			offset += std::hypot(double(end.x) - start.x, double(end.y) - start.y);
+		}
+		return;
+	}
+
+	// Overlapping footprints can enclose an endpoint. Show only the unobstructed ends.
+	const auto source = first->GetComponent();
+	const auto target = second ? second->GetComponent() : nullptr;
+	const auto drawEnd = [&](ImVec2 start, ImVec2 end) {
+		double entry;
+		FirstPadConnectionObstacle(obstacles, source.get(), target.get(), first, second, start, end, entry);
+		const ImVec2 stop(float(start.x + (double(end.x) - start.x) * entry),
+		                  float(start.y + (double(end.y) - start.y) * entry));
+		DrawDashedLine(draw, start, stop, color, thickness, dash, gap);
+	};
+	drawEnd(a, b);
+	if (second) drawEnd(b, a);
+}
+} // namespace
+
+void BoardView::DrawPadConnections(ImDrawList *draw) {
+	if (m_boardState.padConnections.empty()) return;
+	std::map<BoardState::PadIdentity, const Pin *> endpoints;
+	for (const auto &connection : m_boardState.padConnections) {
+		endpoints.emplace(connection.first, nullptr);
+		endpoints.emplace(connection.second, nullptr);
+	}
+	// Look up live pads so moves, side changes and edit undo use current geometry.
+	for (const auto &pin : m_board->Pins()) {
+		const auto owner = pin->GetComponent();
+		if (!owner) continue;
+		const auto endpoint = endpoints.find(PadIdentityFor(*pin, *owner));
+		if (endpoint != endpoints.end() && ComponentIsPresentInActiveRevision(owner.get()))
+			endpoint->second = pin.get();
+	}
+	const auto obstacles = CollectPadConnectionObstacles(*this, *draw);
+	draw->ChannelsSetCurrent(kChannelPins);
+	for (const auto &connection : m_boardState.padConnections) {
+		const Pin *first = endpoints.at(connection.first);
+		const Pin *second = endpoints.at(connection.second);
+		if (!first || !second) continue;
+		const bool firstVisible = first->board_side == m_current_side || first->board_side == kBoardSideBoth;
+		const bool secondVisible = second->board_side == m_current_side || second->board_side == kBoardSideBoth;
+		if (!firstVisible && !secondVisible) continue;
+		const auto a = CoordToScreen(first->position.x, first->position.y);
+		const auto b = CoordToScreen(second->position.x, second->position.y);
+		const ImU32 farColor = IM_COL32(72, 214, 220, 135);
+		const float radius = DPIF(5.f);
+		DrawRoutedPadConnection(draw, obstacles, first, second, a, b,
+		                        firstVisible && secondVisible ? kPadConnectionColor : farColor);
+		if (IsVisibleScreen(a.x, a.y, radius))
+			draw->AddCircle(a, radius, firstVisible ? kPadConnectionColor : farColor, 0, DPIF(1.5f));
+		if (IsVisibleScreen(b.x, b.y, radius))
+			draw->AddCircle(b, radius, secondVisible ? kPadConnectionColor : farColor, 0, DPIF(1.5f));
+	}
+}
+
+void BoardView::DrawPadConnectionPreview(ImDrawList *draw) {
+	if (!m_padConnectionStart || !ImGui::IsWindowHovered()) return;
+	const auto &position = m_padConnectionStart->position;
+	const auto source = CoordToScreen(position.x, position.y);
+	const float radius = DPIF(5.f);
+	const auto cursor = ImGui::GetMousePos();
+	const auto targetPad = FindPinAt(ScreenToCoord(cursor.x, cursor.y));
+	const auto target = targetPad ? CoordToScreen(targetPad->position.x, targetPad->position.y) : cursor;
+	const auto obstacles = CollectPadConnectionObstacles(*this, *draw);
+	DrawRoutedPadConnection(draw, obstacles, m_padConnectionStart.get(), targetPad.get(), source, target, kPadConnectionColor);
+	if (IsVisibleScreen(source.x, source.y, radius))
+		draw->AddCircle(source, radius, kPadConnectionColor, 0, DPIF(1.5f));
 }
 
 void BoardView::DrawNetWeb(ImDrawList *draw) {
@@ -524,6 +773,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 		const bool pinHighlighted = !highlighted.empty() && highlighted.count(pin.get());
 		if (!m_pinSelected && !pinHighlighted && psz < threshold) continue;
 
+		const int firstVertex = draw->VtxBuffer.Size;
 		// color & text depending on app state & pin type
 
 		{
@@ -730,10 +980,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			if ((config.showPinName && psz > 3) || show_text) {
 				// Keep selected labels readable without inflating the pin shape.
 				const float labelRadius = show_text ? std::max<float>(psz, config.fontSize * 0.5f * text_size_mult) : psz;
-				std::string net_name = pin->net ? pin->net->name : "";
-				if (pin->net && pin->net->is_ground)
-					net_name = std::string(pin->net->is_analog_ground ? "[AGND] " : "[GND] ") + net_name;
-				const char *net_name_str = net_name.c_str();
+				const char *net_name_str = pin->net ? pin->net->name.c_str() : "";
 
 				// Ball/pin function label (e.g. "EN", "MODE") -- only surfaced while the owning
 				// IC (or one of its own pins) is actually selected, so boards aren't cluttered
@@ -787,10 +1034,13 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 				draw->ChannelsSetCurrent(kChannelPins);
 			}
 		}
+		if (m_boardState.IsComponentHidden(component->original_name)) DimComponentVertices(draw, firstVertex);
 	}
 }
 
 void BoardView::BuildComponentOutline(Component &part) {
+	part.resizeCenterOffset = {};
+	part.resizeWidthEdge = -1;
 	if (part.pins.empty()) {
 		const Point &a = part.p1;
 		const Point &b = part.p2;
@@ -849,91 +1099,47 @@ void BoardView::BuildComponentOutline(Component &part) {
 
 	float pin_radius = m_pinDiameter / 2.0f;
 
-	/*
-	 *
-	 * Determine the size of our part's pin radius based on the distance
-	 * between the extremes of the pin coordinates.
-	 *
-	 * All the figures below are determined empirically rather than any
-	 * specific formula.
-	 *
-	 */
-	if ((pincount < 4) && part.component_type != kComponentTypeIC && part.component_type != kComponentTypeTransistor) {
-
-		if ((distance > 52) && (distance < 57)) {
-			// 0603
-			pin_radius = 15;
-			for (auto &pin : part.pins) {
-				pin->diameter = pin_radius; // * 0.05;
+	// Keep calibrated two-pad packages and scale intermediate sizes with pitch.
+	// Pin::diameter is a radius in board units throughout geometry and picking.
+	const bool twoPadPassive = pincount == 2 && (part.component_type == kComponentTypeResistor ||
+	    part.component_type == kComponentTypeCapacitor || IsInductorType(part.component_type) ||
+	    IsDiodeType(part.component_type));
+	float outlinePadding = pin_radius;
+	if (pincount == 2 && distance > 0 && std::isfinite(distance) &&
+	    part.component_type != kComponentTypeIC && part.component_type != kComponentTypeTransistor) {
+		static const struct { float low, high, radius; } packages[] = {
+		    {18, 22, 5}, {28, 32, 10}, {52, 57, 15}, {64, 68, 25}, {101, 112, 30},
+		    {165, 169, 35}, {195, 199, 50}, {247, 253, 50}
+		};
+		if (twoPadPassive) pin_radius = float(distance * 0.28);
+		bool sizePads = twoPadPassive;
+		for (const auto &package : packages) {
+			if (distance > package.low && distance < package.high) {
+				pin_radius = package.radius;
+				sizePads = true;
+				break;
 			}
-
-		} else if ((distance > 247) && (distance < 253)) {
-			// SMC diode?
-			pin_radius = 50;
+		}
+		if (sizePads) for (auto &pin : part.pins) pin->diameter = pin_radius;
+		outlinePadding = pin_radius;
+	} else if (pincount >= 3 && !part.is_dummy() && distance > 0 && std::isfinite(distance)) {
+		const float pitch = MinimumPadPitch(pva, float(distance));
+		if (pitch > 0) {
+			// Keep sensible native pad sizes; bring outliers into proportion with
+			// the closest leads and leave clearance around the outer row.
+			float largest = 0.f;
 			for (auto &pin : part.pins) {
-				pin->diameter = pin_radius; // * 0.05;
+				pin->diameter = std::max(pitch * .20f, std::min(pin->diameter, pitch * .34f));
+				largest = std::max(largest, pin->diameter);
 			}
-
-		} else if ((distance > 195) && (distance < 199)) {
-			// Inductor?
-			pin_radius = 50;
-			for (auto &pin : part.pins) {
-				pin->diameter = pin_radius; // * 0.05;
-			}
-
-		} else if ((distance > 165) && (distance < 169)) {
-			// SMB diode?
-			pin_radius = 35;
-			for (auto &pin : part.pins) {
-				pin->diameter = pin_radius; // * 0.05;
-			}
-
-		} else if ((distance > 101) && (distance < 109)) {
-			// SMA diode / tant cap
-			pin_radius = 30;
-			for (auto &pin : part.pins) {
-				pin->diameter = pin_radius; // * 0.05;
-			}
-
-		} else if ((distance > 108) && (distance < 112)) {
-			// 1206
-			pin_radius = 30;
-			for (auto &pin : part.pins) {
-				pin->diameter = pin_radius; // * 0.05;
-			}
-
-		} else if ((distance > 64) && (distance < 68)) {
-			// 0805
-			pin_radius = 25;
-			for (auto &pin : part.pins) {
-				pin->diameter = pin_radius; // * 0.05;
-			}
-
-		} else if ((distance > 18) && (distance < 22)) {
-			// 0201 cap/resistor?
-			pin_radius = 5;
-			for (auto &pin : part.pins) {
-				pin->diameter = pin_radius; // * 0.05;
-			}
-		} else if ((distance > 28) && (distance < 32)) {
-			// 0402 cap/resistor
-			pin_radius = 10;
-			for (auto &pin : part.pins) {
-				pin->diameter = pin_radius; // * 0.05;
-			}
+			outlinePadding = largest * 1.35f;
 		}
 	}
 
-	// TODO: pin radius is stored in Pin object
-	//
-	//
-	//
-	min_x -= pin_radius;
-	max_x += pin_radius;
-	min_y -= pin_radius;
-	max_y += pin_radius;
-
-	const double aspect = (max_y - min_y) < 0.01 ? 0 : (max_x - min_x) / (max_y - min_y);
+	min_x -= outlinePadding;
+	max_x += outlinePadding;
+	min_y -= outlinePadding;
+	max_y += outlinePadding;
 
 	dbox[0].x = dbox[3].x = min_x;
 	dbox[1].x = dbox[2].x = max_x;
@@ -946,7 +1152,7 @@ void BoardView::BuildComponentOutline(Component &part) {
 	 * overhead but it keeps the code simpler and saves us replicating things.
 	 */
 
-	if ((pincount == 3) && (abs(aspect > 0.5)) &&
+	if ((pincount == 3) &&
 	    (IsDiodeType(part.component_type) || part.component_type == kComponentTypeTransistor)) {
 
 		part.outline = dbox;
@@ -960,11 +1166,7 @@ void BoardView::BuildComponentOutline(Component &part) {
 		/*
 		 * handle all other devices not specifically handled above
 		 */
-	} else if ((pincount > 1) && (pincount < 4) &&
-	           (part.component_type == kComponentTypeCapacitor ||
-	            part.component_type == kComponentTypeResistor  ||
-	            IsInductorType(part.component_type) ||
-	            IsDiodeType(part.component_type))) {
+	} else if (twoPadPassive) {
 		double dx, dy;
 		double tx, ty;
 		double armx, army;
@@ -974,7 +1176,7 @@ void BoardView::BuildComponentOutline(Component &part) {
 		const double angle = atan2(dy, dx);
 
 		if (IsInductorType(part.component_type) && (distance > 50)) {
-			pin_radius = 15;
+			pin_radius = std::max(float(distance * 0.10), std::min(15.f, float(distance * 0.28)));
 			for (auto &pin : part.pins) {
 				pin->diameter = pin_radius; // * 0.05;
 			}
@@ -983,7 +1185,7 @@ void BoardView::BuildComponentOutline(Component &part) {
 		} else if ((part.component_type == kComponentTypeCapacitor) && (distance > 90)) {
 			double mpx, mpy;
 
-			pin_radius = 15;
+			pin_radius = std::max(float(distance * 0.10), std::min(15.f, float(distance * 0.28)));
 			for (auto &pin : part.pins) {
 				pin->diameter = pin_radius; // * 0.05;
 			}
@@ -1053,7 +1255,7 @@ void BoardView::BuildComponentOutline(Component &part) {
 			if (hull.size() > 0) {
 				part.hull = hull;
 
-				std::array<ImVec2, 4> bbox = VHMBBCalculate(hull, pin_radius);
+				std::array<ImVec2, 4> bbox = VHMBBCalculate(hull, outlinePadding);
 				part.outline = bbox;
 				part.outline_done = true;
 
@@ -1084,6 +1286,22 @@ void BoardView::PrepareComponentGeometry(const std::shared_ptr<Component> &part)
 	auto size = m_boardState.componentSizes.find(part->original_name);
 	if (size != m_boardState.componentSizes.end()) {
 		const auto &saved = size->second;
+		if (saved.fixedPins) {
+			if (!part->saved_size_applied || needsOutline) {
+				if (saved.pinLayoutW > 0.f && saved.pinLayoutH > 0.f) {
+					if (saved.outlineOnly) {
+						const bool applyPinScale = !part->saved_size_applied;
+						if (RebuildComponentOutline(*part, saved.pinLayoutW, saved.pinLayoutH) && applyPinScale)
+							for (auto &pin : part->pins) pin->diameter *= saved.pinScale;
+					} else if (!part->saved_size_applied) {
+						ResizeComponentTo(part, saved.pinLayoutW, saved.pinLayoutH);
+					}
+				}
+				RestoreAlignedPins(*part);
+				ResizeComponentTo(part, saved.w, saved.h, false);
+			}
+			return;
+		}
 		if (saved.outlineOnly && (!part->saved_size_applied || needsOutline)) {
 			const bool applyPinScale = !part->saved_size_applied;
 			if (RebuildComponentOutline(*part, saved.w, saved.h)) {
@@ -1096,7 +1314,7 @@ void BoardView::PrepareComponentGeometry(const std::shared_ptr<Component> &part)
 			ResizeComponentTo(part, saved.w, saved.h);
 		}
 	}
-	if (m_firstFrame) RestoreAlignedPins(*part);
+	if (m_firstFrame || needsOutline) RestoreAlignedPins(*part);
 }
 
 BoardState::TestPadOutline BoardView::TestPadPackageOutline(const Component &part) const {
@@ -1226,6 +1444,50 @@ static void DrawPackageOutline(ImDrawList *draw, const std::array<ImVec2, 4> &ou
 	}
 }
 
+static void DrawFerriteBeadMark(ImDrawList *draw, const std::array<ImVec2, 4> &outline, ImU32 color) {
+	const auto &a = outline[0], &b = outline[1], &c = outline[2], &d = outline[3];
+	ImVec2 along(b.x - a.x, b.y - a.y), across(d.x - a.x, d.y - a.y);
+	float length = std::hypot(along.x, along.y), width = std::hypot(across.x, across.y);
+	if (width > length) {
+		std::swap(along, across);
+		std::swap(length, width);
+	}
+	const float size = std::min({length * 0.20f, width * 0.48f, DPIF(16.f)});
+	if (!(size >= DPIF(3.f))) return;
+
+	// A wire through a slanted ferrite sleeve, offset from the centered part name.
+	const ImVec2 center((a.x + c.x) * 0.5f - across.x * 0.32f, (a.y + c.y) * 0.5f - across.y * 0.32f);
+	auto point = [&](float x, float y) {
+		return ImVec2(center.x + along.x / length * x * size + across.x / width * y * size,
+		              center.y + along.y / length * x * size + across.y / width * y * size);
+	};
+	const float stroke = std::min(DPIF(1.5f), size * 0.20f);
+	draw->AddLine(point(-1.f, 0.f), point(1.f, 0.f), color, stroke);
+	draw->AddQuad(point(-0.27f, -0.30f), point(0.49f, -0.30f),
+	              point(0.27f, 0.30f), point(-0.49f, 0.30f), color, stroke);
+}
+
+static void DrawRevisionAsterisk(ImDrawList *draw, const std::array<ImVec2, 4> &outline, bool round, ImU32 color) {
+	ImVec2 corner = *std::min_element(outline.begin(), outline.end(), [](ImVec2 a, ImVec2 b) {
+		return a.x + a.y < b.x + b.y;
+	});
+	if (round) {
+		const ImVec2 center((outline[0].x + outline[2].x) * 0.5f, (outline[0].y + outline[2].y) * 0.5f);
+		corner = {center.x + (corner.x - center.x) * 0.70710678f, center.y + (corner.y - center.y) * 0.70710678f};
+	}
+	const float radius = DPIF(4.f);
+	const float offset = radius + DPIF(2.f);
+	const ImVec2 center(corner.x - offset, corner.y - offset);
+	const ImVec2 strokes[] = {{0.f, radius}, {0.8660254f * radius, radius * 0.5f},
+	                          {0.8660254f * radius, -radius * 0.5f}};
+	draw->ChannelsSetCurrent(kChannelAnnotations);
+	for (const auto &stroke : strokes) {
+		draw->AddLine({center.x - stroke.x, center.y - stroke.y}, {center.x + stroke.x, center.y + stroke.y},
+		              color, DPIF(1.5f));
+	}
+	draw->ChannelsSetCurrent(kChannelPolylines);
+}
+
 inline void BoardView::DrawParts(ImDrawList *draw) {
 	uint32_t color = m_colors.partOutlineColor;
 	draw->ChannelsSetCurrent(kChannelPolylines);
@@ -1256,6 +1518,7 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 		if (!BoardElementIsVisible(part) && !PartIsHighlighted(part)) continue;
 
 		if (part->outline_done) {
+			const int firstVertex = draw->VtxBuffer.Size;
 
 			/*
 			 * Draw the bounding box for the part
@@ -1271,13 +1534,9 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 				return masked ? (c & m_colors.selectedMaskParts) | m_colors.orMaskParts : c;
 			};
 
-			bool part_is_capacitor      = (part->component_type == kComponentTypeCapacitor);
-			bool part_is_diode          = IsDiodeType(part->component_type);
-			bool part_is_diode_reversed = false;
+			const bool part_is_capacitor = part->component_type == kComponentTypeCapacitor;
 			const auto &componentValue = m_boardState.GetComponentMeasurement(part->original_name);
-			if (part_is_diode) {
-				part_is_diode_reversed = SDL_strcasecmp(componentValue.c_str(), "diode") == 0;
-			}
+			const int anodeIndex = DiodeAnodeIndex(part->component_type, componentValue);
 
 			uint32_t part_outline_color, part_fill_color;
 			float    part_outline_thickness;
@@ -1346,19 +1605,24 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 				}
 			}
 
-			if (part_is_diode && !part_is_empty && part->pins.size() == 2) {
-				ImVec2 p0 = CoordToScreen(part->pins[0]->position.x, part->pins[0]->position.y);
-				ImVec2 p1 = CoordToScreen(part->pins[1]->position.x, part->pins[1]->position.y);
-				if (part_is_diode_reversed) std::swap(p0, p1);
+			if (part->component_type == kComponentTypeFerriteBead) {
+				DrawFerriteBeadMark(draw, outline, highlighted ? m_colors.partHighlightedColor : part_outline_color);
+			}
+
+			if (anodeIndex >= 0 && part->pins.size() == 2) {
+				const auto &anode = part->pins[anodeIndex]->position;
+				const auto &cathode = part->pins[1 - anodeIndex]->position;
+				ImVec2 p0 = CoordToScreen(anode.x, anode.y);
+				ImVec2 p1 = CoordToScreen(cathode.x, cathode.y);
 				float dx  = p1.x - p0.x, dy = p1.y - p0.y;
 				float len = sqrtf(dx * dx + dy * dy);
-				if (len >= 20.0f) {
+				if (len > 0.f && std::isfinite(len)) {
 					float dnx = dx / len, dny = dy / len; // unit vec toward cathode
 					float pnx = -dny,     pny = dnx;       // perpendicular
 					float mx  = (p0.x + p1.x) * 0.5f, my = (p0.y + p1.y) * 0.5f;
 					float sym_r = std::min(len * 0.22f, 18.0f);
-					uint32_t d_c = IM_COL32(0, 0, 0, 200);
-					float th     = 1.5f;
+					uint32_t d_c = masked_color(m_colors.partDiodeColor);
+					float th     = std::min(1.5f, sym_r);
 					// Anode base (flat side) and cathode apex
 					ImVec2 base_a = { mx - sym_r * dnx + sym_r * pnx, my - sym_r * dny + sym_r * pny };
 					ImVec2 base_b = { mx - sym_r * dnx - sym_r * pnx, my - sym_r * dny - sym_r * pny };
@@ -1368,10 +1632,13 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 					ImVec2 bar_b  = { apex.x - bar_w * pnx, apex.y - bar_w * pny };
 					// Connecting line through the symbol (pin to pin)
 					draw->AddLine(p0, p1, d_c, th);
+					// Keep polarity visible over the DNP cross, pads and component labels.
+					draw->ChannelsSetCurrent(kChannelAnnotations);
 					// Filled arrowhead triangle
 					draw->AddTriangleFilled(base_a, base_b, apex, d_c);
 					// Cathode bar (vertical line crossing the connecting line at the apex)
 					draw->AddLine(bar_a, bar_b, d_c, th);
+					draw->ChannelsSetCurrent(kChannelPolylines);
 				}
 			}
 
@@ -1388,7 +1655,7 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 				if (config.showPartName || *transistorLabel) {
 					ImFont *font = ImGui::GetIO().Fonts->Fonts[0];
 					std::string measurement;
-					if (config.showPartName && !part_is_diode_reversed && !componentValue.empty())
+					if (config.showPartName && SupportsComponentValue(part->component_type) && !componentValue.empty())
 						measurement = FormatMeasurement(componentValue);
 
 					float minx = std::min({a.x, b.x, c.x, d.x});
@@ -1544,6 +1811,11 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 					draw->ChannelsSetCurrent(kChannelPolylines);
 				}
 			}
+			if (m_boardState.IsComponentHidden(part->original_name)) {
+				DimComponentVertices(draw, firstVertex);
+			} else if (m_boardState.VisibleComponentIsRevisionOnly(part->original_name, part->revision)) {
+				DrawRevisionAsterisk(draw, outline, round, highlighted ? m_colors.partHighlightedColor : part_outline_color);
+			}
 		}
 	} // for each part
 	m_firstFrame = false;
@@ -1569,8 +1841,11 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 			float dist = dx * dx + dy * dy;
 			if ((dist < (pin->diameter * pin->diameter))) {
 				float pd = pin->diameter * m_scale;
+				const int firstVertex = draw->VtxBuffer.Size;
 
 				draw->AddCircle(CoordToScreen(pin->position.x, pin->position.y), pd, m_colors.pinHaloColor, 32, config.pinHaloThickness);
+				const auto owner = pin->GetComponent();
+				if (owner && m_boardState.IsComponentHidden(owner->original_name)) DimComponentVertices(draw, firstVertex);
 				ImGui::PushFont(nullptr, ImGui::GetFontSize() * m_colors.annotationPopupTextSize);
 				ImGui::PushStyleColor(ImGuiCol_Text, m_colors.annotationPopupTextColor);
 				ImGui::PushStyleColor(ImGuiCol_PopupBg, m_colors.annotationPopupBackgroundColor);
@@ -1590,8 +1865,7 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 			currentlyHoveredPart = part;
 			//			fprintf(stderr,"InPart: %s\n", currentlyHoveredPart->name.c_str());
 
-			float min_dist = m_pinDiameter / 2.0f;
-			min_dist *= min_dist; // all distance squared
+			float min_dist = FLT_MAX;
 			currentlyHoveredPin = nullptr;
 
 			for (auto &pin : currentlyHoveredPart->pins) {
@@ -1615,6 +1889,7 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 				continue;
 			}
 
+			const int firstVertex = draw->VtxBuffer.Size;
 			if (part->outline_done) {
 				auto outline = ComponentDisplayOutline(*part);
 				for (auto &point : outline) point = CoordToScreen(point.x, point.y);
@@ -1628,6 +1903,7 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 				                m_colors.pinHaloColor,
 				                32,
 				                config.pinHaloThickness);
+			if (m_boardState.IsComponentHidden(part->original_name)) DimComponentVertices(draw, firstVertex);
 			const std::string &owner = currentlyHoveredPin && currentlyHoveredPin->original_component_name.empty()
 			                                ? currentlyHoveredPart->original_name
 			                                : (currentlyHoveredPin ? currentlyHoveredPin->original_component_name : currentlyHoveredPart->original_name);
@@ -1653,8 +1929,10 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 			} else {
 				ImGui::Text("%s", currentlyHoveredPart->name.c_str());
 			}
-			const auto &value = m_boardState.GetComponentMeasurement(currentlyHoveredPart->original_name);
-			if (!value.empty()) ImGui::Text("%s", FormatMeasurement(value).c_str());
+			if (SupportsComponentValue(currentlyHoveredPart->component_type)) {
+				const auto &value = m_boardState.GetComponentMeasurement(currentlyHoveredPart->original_name);
+				if (!value.empty()) ImGui::Text("%s", FormatMeasurement(value).c_str());
+			}
 			ImGui::EndTooltip();
 			ImGui::PopStyleColor(2);
 			ImGui::PopFont();
@@ -1922,16 +2200,22 @@ void BoardView::DrawBoard() {
 		DrawOutline(&geometry);
 		DrawParts(&geometry);
 		DrawPins(&geometry);
+		DrawPadConnections(&geometry);
 		geometry.ChannelsMerge();
 		// Only geometry generation needs the ImGui context.
 		geometry._SetDrawListSharedData(nullptr);
 		m_cachedFontSize = fontSize;
-		m_needsRedraw = false;
+		// If the font atlas grew mid-draw, earlier commands still use the old
+		// texture and UVs. They are valid for this frame only.
+		m_needsRedraw = geometry._CmdHeader.TexRef != texture;
 	}
 
 	AppendBoardGeometry(window, geometry);
-	DrawPartTooltips(&window);
-	if (!m_showContextMenu && m_dragging_token != 2) AnnotationIsHovered();
+	DrawPadConnectionPreview(&window);
+	if (!m_drawingDaughterboardOutline && !m_transformingDaughterboardOutline) {
+		DrawPartTooltips(&window);
+		if (!m_showContextMenu && m_dragging_token != 2) AnnotationIsHovered();
+	}
 	DrawAnnotations(&window);
 }
 /** end of drawing region **/

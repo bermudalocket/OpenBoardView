@@ -1,9 +1,11 @@
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
+#include "BoardViewStickyTypes.h"
 #include "Board.h"
 #include "BoardState.h"
 #include "ComponentTypes.h"
 #include "utils.h"
+#include "vectorhulls.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +16,41 @@
 
 bool BoardView::ComponentIsEmpty(const std::string &original) const {
 	return m_boardState.GetComponentState(original, m_boardState.activeRevision) == BoardState::kRevisionEmpty;
+}
+
+bool BoardView::ChangeComponentVisibility(const Component &component, ComponentVisibilityAction action) {
+	const auto &current = m_boardState.activeRevision;
+	if (current.empty()) return false;
+	const std::string original = component.original_name;
+	std::map<std::string, bool> before, after;
+	std::string label;
+	if (action == ComponentVisibilityAction::ToggleCurrent) {
+		const bool hidden = m_boardState.IsComponentHidden(original);
+		before[current] = hidden;
+		after[current] = !hidden;
+		label = (hidden ? "Show " : "Hide ") + component.name + " on " + current;
+	} else {
+		if (!ComponentIsPresentInActiveRevision(&component)) return false;
+		for (const auto &revision : m_boardState.revisions) {
+			const bool hide = revision != current;
+			if (m_boardState.IsComponentHidden(original, revision) == hide) continue;
+			before[revision] = !hide;
+			after[revision] = hide;
+		}
+		if (after.empty()) return true;
+		label = "Hide " + component.name + " on all except " + current;
+	}
+	auto apply = [this, original](const std::map<std::string, bool> &changes) {
+		if (!m_boardState.SetComponentHidden(original, changes)) return false;
+		m_needsRedraw = true;
+		return true;
+	};
+	if (!apply(after)) {
+		m_undoRedoError = "Could not save visibility for " + component.name + ".";
+		return false;
+	}
+	PushCheckedUndo(label, [apply, before]() { return apply(before); }, [apply, after]() { return apply(after); });
+	return true;
 }
 
 bool BoardView::ChangeComponentState(const Component &component, const std::string &revision, int state) {
@@ -32,15 +69,12 @@ bool BoardView::ChangeComponentState(const Component &component, const std::stri
 	if (!apply(state)) return false;
 	std::string label = "Change " + component.name + " status";
 	if (!revision.empty()) label += " for " + revision;
-	PushUndo(label, [apply, previous]() { apply(previous); }, [apply, state]() { apply(state); });
+	PushCheckedUndo(label, [apply, previous]() { return apply(previous); }, [apply, state]() { return apply(state); });
 	return true;
 }
 
 bool BoardView::ComponentIsPresentInActiveRevision(const Component *component) const {
-	if (!component || m_boardState.activeRevision.empty()) return true;
-	if (!component->revision.empty() && component->revision != m_boardState.activeRevision) return false;
-	return m_boardState.GetRevisionComponentState(m_boardState.activeRevision, component->original_name) !=
-	       BoardState::kRevisionAbsent;
+	return !component || m_boardState.IsComponentPresentInActiveRevision(component->original_name, component->revision);
 }
 
 bool BoardView::ChangeComponentValue(const Component &component, const std::string &revision,
@@ -55,23 +89,13 @@ bool BoardView::ChangeComponentValue(const Component &component, const std::stri
 	};
 	if (!apply(value)) return false;
 	std::string label = (value.empty() ? "Clear value: " : "Set value: ") + component.name;
+	if (IsDiodeType(component.component_type)) label = "Set diode polarity: " + component.name;
 	if (!revision.empty()) label += " (" + revision + ")";
 	PushCheckedUndo(label, [apply, previous]() { return apply(previous); }, [apply, value]() { return apply(value); });
 	return true;
 }
 
 namespace {
-	struct StickyTypeEntry { const char *label; const char *prefix; };
-	constexpr StickyTypeEntry kStickyTypes[] = {
-		{"R", "R"}, {"C", "C"}, {"L", "L"}, {"D", "D"}, {"IC", "U"},
-		{"Q", "Q"}, {"Y", "Y"}, {"FL", "FL"}, {"TP", "TP"}, {"DNP", nullptr},
-	};
-
-	std::string OriginalPinKey(const Pin &pin) {
-		const std::string &owner = pin.original_component_name.empty() ? pin.GetComponent()->original_name : pin.original_component_name;
-		return owner + ":" + pin.original_number;
-	}
-
 	void AbsorbNet(Net &survivor, const Net &absorbed) {
 		survivor.merged_original_names.push_back(absorbed.original_name);
 		survivor.merged_original_names.insert(survivor.merged_original_names.end(),
@@ -82,34 +106,6 @@ namespace {
 		}
 	}
 
-	std::array<std::string, 2> TwoTerminalPinKeys(const Component &comp) {
-		std::array<std::string, 2> keys = {{OriginalPinKey(*comp.pins[0]), OriginalPinKey(*comp.pins[1])}};
-		if (keys[0] == keys[1]) keys[1] += ":2";
-		return keys;
-	}
-
-	Point EdgeMidpoint(const Component &comp, int edge) {
-		const ImVec2 &a = comp.outline[edge];
-		const ImVec2 &b = comp.outline[(edge + 1) % comp.outline.size()];
-		return Point(a.x * 0.5f + b.x * 0.5f, a.y * 0.5f + b.y * 0.5f);
-	}
-
-	std::array<Point, 2> AlignedPinPositions(const Component &comp, const std::array<int, 2> &edges) {
-		// Use the same inset at both ends and keep the existing pad sizes.
-		const float radius = std::max({0.f, comp.pins[0]->diameter, comp.pins[1]->diameter});
-		std::array<Point, 2> positions = {{comp.pins[0]->position, comp.pins[1]->position}};
-		for (size_t i = 0; i < positions.size(); ++i) {
-			if (edges[i] < 0) continue;
-			const Point end = EdgeMidpoint(comp, edges[i]);
-			const Point opposite = EdgeMidpoint(comp, (edges[i] + 2) % 4);
-			const double dx = double(opposite.x) - end.x;
-			const double dy = double(opposite.y) - end.y;
-			const double length = std::hypot(dx, dy);
-			const double inset = length > 0.0 ? std::min(double(radius) / length, 1.0 / 3.0) : 0.0;
-			positions[i] = Point(float(end.x + dx * inset), float(end.y + dy * inset));
-		}
-		return positions;
-	}
 }
 
 void BoardView::MoveComponentBy(std::shared_ptr<Component> comp, float dx, float dy, bool includePins) {
@@ -129,27 +125,30 @@ void BoardView::MoveComponentBy(std::shared_ptr<Component> comp, float dx, float
 	comp->p2.x += dx;   comp->p2.y += dy;
 }
 
-void BoardView::RotateComponentBy(std::shared_ptr<Component> comp, float angle_deg, bool includePins) {
+void BoardView::OrientComponent(const std::shared_ptr<Component> &comp, float angle_deg, bool mirrored, bool includePins) {
 	float cx   = comp->centerpoint.x;
 	float cy   = comp->centerpoint.y;
 	float rad  = angle_deg * (float)M_PI / 180.0f;
 	float cosA = cosf(rad);
 	float sinA = sinf(rad);
 
-	auto rot = [&](float &x, float &y) {
-		float dx = x - cx, dy = y - cy;
+	auto orient = [&](float &x, float &y) {
+		float dx = mirrored ? cx - x : x - cx, dy = y - cy;
 		x = cx + dx * cosA - dy * sinA;
 		y = cy + dx * sinA + dy * cosA;
 	};
 
 	if (includePins)
-		for (auto &pin : comp->pins) rot(pin->position.x, pin->position.y);
-	for (auto &pt  : comp->outline) rot(pt.x, pt.y);
-	for (auto &pt  : comp->hull)    rot(pt.x, pt.y);
-	rot(comp->p1.x, comp->p1.y);
-	rot(comp->p2.x, comp->p2.y);
+		for (auto &pin : comp->pins) orient(pin->position.x, pin->position.y);
+	for (auto &pt  : comp->outline) orient(pt.x, pt.y);
+	for (auto &pt  : comp->hull)    orient(pt.x, pt.y);
+	orient(comp->p1.x, comp->p1.y);
+	orient(comp->p2.x, comp->p2.y);
 
-	// Recalculate axis-aligned bounding box from rotated outline
+	if (mirrored) comp->resizeCenterOffset.x = -comp->resizeCenterOffset.x;
+	comp->resizeCenterOffset = VHRotateV(comp->resizeCenterOffset, rad);
+
+	// Recalculate axis-aligned bounding box from the transformed outline.
 	comp->omin = comp->omax = {comp->outline[0].x, comp->outline[0].y};
 	for (auto &pt : comp->outline) {
 		comp->omin.x = std::min(comp->omin.x, pt.x);
@@ -159,19 +158,15 @@ void BoardView::RotateComponentBy(std::shared_ptr<Component> comp, float angle_d
 	}
 }
 
-bool BoardView::ResizeComponentTo(const std::shared_ptr<Component> &comp, float target_w, float target_h) {
+bool BoardView::ResizeComponentTo(const std::shared_ptr<Component> &comp, float target_w, float target_h, bool resizePins) {
 	if (!comp->outline_done || !std::isfinite(target_w) || !std::isfinite(target_h) ||
 	    target_w <= 0.f || target_h <= 0.f) return false;
 	// Use the longer outline edge as the package width axis. Some outline builders
 	// start with a short edge (notably two-pad passives), so edge 0->1 is not reliable.
-	float axis_x = 0.f, axis_y = 0.f, axis_len = 0.f;
-	for (size_t i = 0; i < comp->outline.size(); ++i) {
-		const ImVec2 &a = comp->outline[i];
-		const ImVec2 &b = comp->outline[(i + 1) % comp->outline.size()];
-		float dx = b.x - a.x, dy = b.y - a.y;
-		float len = sqrtf(dx * dx + dy * dy);
-		if (len > axis_len) { axis_x = dx; axis_y = dy; axis_len = len; }
-	}
+	const int edge = comp->ResizeWidthEdge();
+	const auto &a = comp->outline[edge], &b = comp->outline[(edge + 1) % 4];
+	float axis_x = b.x - a.x, axis_y = b.y - a.y;
+	const float axis_len = std::hypot(axis_x, axis_y);
 	if (axis_len < 0.01f) return false;
 	axis_x /= axis_len;
 	axis_y /= axis_len;
@@ -203,33 +198,38 @@ bool BoardView::ResizeComponentTo(const std::shared_ptr<Component> &comp, float 
 
 	for (auto &pt : comp->outline) sc(pt.x, pt.y);
 	for (auto &pt : comp->hull)    sc(pt.x, pt.y);
-	for (auto &pin : comp->pins) sc(pin->position.x, pin->position.y);
-	// Use the shorter side of the footprint so the pad radius depends on the
-	// final package size even after a series of aspect ratio changes.
-	const float pad_scale = std::min(target_w, target_h) / std::min(cur_w, cur_h);
-	for (auto &pin : comp->pins) pin->diameter *= pad_scale;
-	if (comp->pins.size() == 2 &&
-	    (comp->component_type == kComponentTypeResistor || comp->component_type == kComponentTypeCapacitor ||
-	     IsInductorType(comp->component_type))) {
-		// Pin::diameter is rendered and hit-tested as a radius. Keep each pad circle
-		// fully inside the package body, with its outer edge tangent to the short end.
-		float pad_radius = std::min(target_h * 0.5f, target_w / 6.f);
-		float center_w = (min_w + max_w) * 0.5f;
-		float center_h = (min_h + max_h) * 0.5f;
-		float end_offset = std::max(0.f, target_w * 0.5f - pad_radius);
-		for (auto &pin : comp->pins) {
-			float w = pin->position.x * axis_x + pin->position.y * axis_y;
-			float side = (w < center_w) ? -1.f : 1.f;
-			pin->position.x = (center_w + side * end_offset) * axis_x + center_h * perp_x;
-			pin->position.y = (center_w + side * end_offset) * axis_y + center_h * perp_y;
-			pin->diameter = pad_radius;
+	if (resizePins) {
+		for (auto &pin : comp->pins) sc(pin->position.x, pin->position.y);
+		// Use the shorter side of the footprint so the pad radius depends on the
+		// final package size even after a series of aspect ratio changes.
+		const float pad_scale = std::min(target_w, target_h) / std::min(cur_w, cur_h);
+		for (auto &pin : comp->pins) pin->diameter *= pad_scale;
+		if (comp->pins.size() == 2 &&
+		    (comp->component_type == kComponentTypeResistor || comp->component_type == kComponentTypeCapacitor ||
+		     IsInductorType(comp->component_type))) {
+			// Pin::diameter is rendered and hit-tested as a radius. Keep each pad circle
+			// fully inside the package body, with its outer edge tangent to the short end.
+			float pad_radius = std::min(target_h * 0.5f, target_w / 6.f);
+			float center_w = (min_w + max_w) * 0.5f;
+			float center_h = (min_h + max_h) * 0.5f;
+			float end_offset = std::max(0.f, target_w * 0.5f - pad_radius);
+			for (auto &pin : comp->pins) {
+				float w = pin->position.x * axis_x + pin->position.y * axis_y;
+				float side = (w < center_w) ? -1.f : 1.f;
+				pin->position.x = (center_w + side * end_offset) * axis_x + center_h * perp_x;
+				pin->position.y = (center_w + side * end_offset) * axis_y + center_h * perp_y;
+				pin->diameter = pad_radius;
+			}
 		}
 	}
 	sc(comp->p1.x, comp->p1.y);
 	sc(comp->p2.x, comp->p2.y);
+	const auto previousCenter = comp->centerpoint;
 	comp->centerpoint = {
 	    ((min_w + max_w) * 0.5f) * axis_x + ((min_h + max_h) * 0.5f) * perp_x,
 	    ((min_w + max_w) * 0.5f) * axis_y + ((min_h + max_h) * 0.5f) * perp_y};
+	comp->resizeCenterOffset.x += comp->centerpoint.x - previousCenter.x;
+	comp->resizeCenterOffset.y += comp->centerpoint.y - previousCenter.y;
 
 	comp->omin = comp->omax = {comp->outline[0].x, comp->outline[0].y};
 	for (auto &pt : comp->outline) {
@@ -240,73 +240,10 @@ bool BoardView::ResizeComponentTo(const std::shared_ptr<Component> &comp, float 
 	}
 	comp->outline_done = true;
 	comp->saved_size_applied = true;
+	comp->resizeWidthEdge = edge;
 	m_sizeBucketsDirty = true;
-	RestoreAlignedPins(*comp);
+	if (resizePins) RestoreAlignedPins(*comp);
 	return true;
-}
-
-bool BoardView::AlignTwoTerminalPins(const std::shared_ptr<Component> &comp) {
-	if (!comp || comp->pins.size() != 2 || !ComponentOutlineIsValid(*comp)) return false;
-	const std::array<Point, 2> oldPositions = {{comp->pins[0]->position, comp->pins[1]->position}};
-	const double pinDx = double(oldPositions[1].x) - oldPositions[0].x;
-	const double pinDy = double(oldPositions[1].y) - oldPositions[0].y;
-
-	// Pick the long axis. On a square footprint, use the direction of the existing pin pair.
-	double length[2], direction[2];
-	for (int edge = 0; edge < 2; ++edge) {
-		const Point a = EdgeMidpoint(*comp, edge), b = EdgeMidpoint(*comp, edge + 2);
-		const double dx = double(b.x) - a.x, dy = double(b.y) - a.y;
-		length[edge] = std::hypot(dx, dy);
-		if (!(length[edge] > 0.0)) return false;
-		direction[edge] = (pinDx * dx + pinDy * dy) / length[edge];
-	}
-	int axis = length[1] > length[0] ? 1 : 0;
-	if (std::abs(length[0] - length[1]) < 0.001 * length[axis])
-		axis = std::abs(direction[1]) > std::abs(direction[0]) ? 1 : 0;
-	const int firstEdge = direction[axis] < 0.0 ? axis + 2 : axis;
-	const std::array<int, 2> edges = {{firstEdge, (firstEdge + 2) % 4}};
-	const auto positions = AlignedPinPositions(*comp, edges);
-	const std::array<std::shared_ptr<Pin>, 2> pins = {{comp->pins[0], comp->pins[1]}};
-	const auto keys = TwoTerminalPinKeys(*comp);
-	const auto saved = m_boardState.alignedPinEdges.find(comp->original_name);
-	std::array<int, 2> oldEdges = {{-1, -1}};
-	if (saved != m_boardState.alignedPinEdges.end()) {
-		for (size_t i = 0; i < keys.size(); ++i) {
-			auto edge = saved->second.find(keys[i]);
-			if (edge != saved->second.end()) oldEdges[i] = edge->second;
-		}
-	}
-	if (oldEdges == edges &&
-	    positions[0].x == oldPositions[0].x && positions[0].y == oldPositions[0].y &&
-	    positions[1].x == oldPositions[1].x && positions[1].y == oldPositions[1].y) return true;
-
-	const std::string original = comp->original_name;
-	auto apply = [this, original, keys, pins](const std::array<int, 2> &edgeValues,
-	                                        const std::array<Point, 2> &pinPositions) {
-		if (!m_boardState.SetAlignedPinEdges(original, keys, edgeValues)) return false;
-		for (size_t i = 0; i < pins.size(); ++i) pins[i]->position = pinPositions[i];
-		m_needsRedraw = true;
-		return true;
-	};
-	if (!apply(edges, positions)) return false;
-	PushUndo("Align pins: " + comp->name,
-	    [apply, oldEdges, oldPositions]() { apply(oldEdges, oldPositions); },
-	    [apply, edges, positions]() { apply(edges, positions); });
-	return true;
-}
-
-void BoardView::RestoreAlignedPins(Component &comp) {
-	if (comp.pins.size() != 2) return;
-	const auto saved = m_boardState.alignedPinEdges.find(comp.original_name);
-	if (saved == m_boardState.alignedPinEdges.end() || !ComponentOutlineIsValid(comp)) return;
-	const auto keys = TwoTerminalPinKeys(comp);
-	std::array<int, 2> edges = {{-1, -1}};
-	for (size_t i = 0; i < edges.size(); ++i) {
-		auto edge = saved->second.find(keys[i]);
-		if (edge != saved->second.end()) edges[i] = edge->second;
-	}
-	const auto positions = AlignedPinPositions(comp, edges);
-	for (size_t i = 0; i < positions.size(); ++i) comp.pins[i]->position = positions[i];
 }
 
 void BoardView::DoRenamePin(const std::string &comp_original, const std::string &pin_original, const std::string &alias) {
@@ -315,11 +252,7 @@ void BoardView::DoRenamePin(const std::string &comp_original, const std::string 
 		if (!pin->GetComponent()) continue;
 		const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
 		if (owner == comp_original && pin->original_number == pin_original) {
-			std::string effective = (alias.empty() || alias == pin_original) ? pin_original : alias;
-			const bool nameFollowsNumber = pin->original_name.empty() ? pin->name == pin->number :
-			    pin->original_name == pin->original_number;
-			if (nameFollowsNumber) pin->name = effective;
-			pin->number = effective;
+			pin->SetDisplayNumber(alias);
 			break;
 		}
 	}
@@ -337,6 +270,18 @@ void BoardView::DoSetPinFunction(const std::string &comp_original, const std::st
 		m_boardState.SetPinFunction(comp_original, pin_original, function);
 	}
 	m_needsRedraw = true;
+}
+
+std::string BoardView::NetOriginalNameForInput(const std::string &name) const {
+	// The editor shows aliases, which may also be original IDs of other nets.
+	for (const auto &net : m_board->Nets()) {
+		if (net->name == name) return net->original_name;
+	}
+	// A user-created net may need to be recreated from its saved alias.
+	for (const auto &rename : m_boardState.netRenames) {
+		if (rename.second == name) return rename.first;
+	}
+	return name;
 }
 
 std::shared_ptr<Net> BoardView::FindOrCreateNetByOriginalName(const std::string &net_original_name) {
@@ -366,29 +311,74 @@ std::shared_ptr<Net> BoardView::FindOrCreateNetByOriginalName(const std::string 
 	return target_net;
 }
 
+void BoardView::AssignPinNet(const std::shared_ptr<Pin> &pin, const std::string &netName) {
+	const auto target = netName.empty() ? nullptr : FindOrCreateNetByOriginalName(netName);
+	if (pin->net == target.get()) return;
+	if (pin->net) {
+		auto &pins = pin->net->pins;
+		pins.erase(std::remove(pins.begin(), pins.end(), pin), pins.end());
+	}
+	pin->net = target.get();
+	if (target) target->pins.push_back(pin);
+}
+
+void BoardView::RestoreBoardPinNet(const std::shared_ptr<Pin> &pin) {
+	if (!pin->has_revision_net) return;
+	AssignPinNet(pin, pin->board_net_before_revision);
+	pin->has_revision_net = false;
+	pin->board_net_before_revision.clear();
+}
+
+void BoardView::RefreshRevisionPinNets() {
+	if (!m_board) return;
+	const auto scope = m_boardState.revisionPinNets.find(m_boardState.activeRevision);
+	for (const auto &pin : m_board->Pins()) {
+		RestoreBoardPinNet(pin);
+		const auto part = pin->GetComponent();
+		if (scope == m_boardState.revisionPinNets.end() || !part || pin->original_number.empty()) continue;
+		const auto &owner = pin->original_component_name.empty() ? part->original_name : pin->original_component_name;
+		const auto key = owner + ":" + pin->original_number;
+		const auto net = scope->second.find(key);
+		if (net == scope->second.end() || m_boardState.pinEmpty.count(key)) continue;
+		pin->board_net_before_revision = pin->net ? pin->net->original_name : std::string{};
+		pin->has_revision_net = true;
+		AssignPinNet(pin, net->second);
+	}
+	RefreshNetSearch();
+}
+
+void BoardView::SetActiveBoardRevision(const std::string &revision) {
+	if (m_boardState.SetActiveRevision(revision)) RefreshRevisionPinNets();
+}
+
+bool BoardView::ChangeRevisionPinNet(const std::string &pinKey, const std::string &net) {
+	const auto revision = m_boardState.activeRevision;
+	const auto previous = m_boardState.GetRevisionPinNet(revision, pinKey);
+	if (net == previous) return true;
+	auto apply = [this, revision, pinKey](const std::string &value) {
+		if (!m_boardState.SetRevisionPinNet(revision, pinKey, value)) return false;
+		if (!value.empty()) FindOrCreateNetByOriginalName(value);
+		RefreshRevisionPinNets();
+		return true;
+	};
+	if (!apply(net)) return false;
+	PushCheckedUndo("Change pin net for " + revision, [apply, previous]() { return apply(previous); },
+	                [apply, net]() { return apply(net); });
+	return true;
+}
+
 void BoardView::DoSetPinNet(const std::string &comp_original, const std::string &pin_original, const std::string &net_original_name) {
 	if (!m_board) return;
-
-	const auto previousCount = m_board->Nets().size();
-	std::shared_ptr<Net> target_net = FindOrCreateNetByOriginalName(net_original_name);
-	if (m_board->Nets().size() != previousCount) RefreshNetSearch();
 
 	for (auto &pin : m_board->Pins()) {
 		if (!pin->GetComponent()) continue;
 		const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
-		if (owner != comp_original) continue;
-		if (pin->original_number != pin_original) continue;
+		if (owner != comp_original || pin->original_number != pin_original) continue;
 
-		if (pin->net) {
-			auto &old_pins = pin->net->pins;
-			old_pins.erase(std::remove(old_pins.begin(), old_pins.end(), pin), old_pins.end());
-		}
-		if (std::find(target_net->pins.begin(), target_net->pins.end(), pin) == target_net->pins.end())
-			target_net->pins.push_back(pin);
-		pin->net = target_net.get();
-
-		m_boardState.SetPinNet(comp_original, pin_original, net_original_name);
-		m_needsRedraw = true;
+		if (!m_boardState.SetPinNet(comp_original, pin_original, net_original_name)) return;
+		RestoreBoardPinNet(pin);
+		AssignPinNet(pin, net_original_name);
+		RefreshRevisionPinNets();
 		break;
 	}
 
@@ -408,7 +398,9 @@ void BoardView::PushPinNetUndo(const std::string &comp_original, const std::stri
 		const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
 		if (owner != comp_original) continue;
 		if (pin->original_number != pin_original) continue;
-		if (pin->net) { hadNet = true; oldNetOriginal = pin->net->original_name; }
+		if (pin->has_revision_net) oldNetOriginal = pin->board_net_before_revision;
+		else if (pin->net) oldNetOriginal = pin->net->original_name;
+		hadNet = !oldNetOriginal.empty();
 		break;
 	}
 	PushUndo("Set net for pin " + pin_original,
@@ -417,22 +409,16 @@ void BoardView::PushPinNetUndo(const std::string &comp_original, const std::stri
 			    DoSetPinNet(comp_original, pin_original, oldNetOriginal);
 			    return;
 		    }
-		    // No previous net to restore via DoSetPinNet (it has no "detach" path) --
-		    // replicate the detach steps inline instead.
+		    if (!m_boardState.RemovePinNet(comp_original, pin_original)) return;
 		    for (auto &pin : m_board->Pins()) {
 			    if (!pin->GetComponent()) continue;
-			    const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
-			    if (owner != comp_original) continue;
-			    if (pin->original_number != pin_original) continue;
-			    if (pin->net) {
-				    auto &npins = pin->net->pins;
-				    npins.erase(std::remove(npins.begin(), npins.end(), pin), npins.end());
-			    }
-			    pin->net = nullptr;
+			    const auto &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
+			    if (owner != comp_original || pin->original_number != pin_original) continue;
+			    RestoreBoardPinNet(pin);
+			    AssignPinNet(pin, "");
 			    break;
 		    }
-		    m_boardState.RemovePinNet(comp_original, pin_original);
-		    m_needsRedraw = true;
+		    RefreshRevisionPinNets();
 	    },
 	    [this, comp_original, pin_original, new_net_original]() {
 		    DoSetPinNet(comp_original, pin_original, new_net_original);
@@ -446,7 +432,8 @@ void BoardView::CommitComponentMove() {
 	const float angle = m_componentMoveRotation;
 	if (delta.x != 0.f || delta.y != 0.f || angle != 0.f) {
 		const ImVec2 pivot(comp->centerpoint.x - delta.x, comp->centerpoint.y - delta.y);
-		if (!SaveComponentTransform(*comp, delta.x, delta.y, angle, pivot)) {
+		const auto initialShift = VHRotateV(comp->resizeCenterOffset, -angle * M_PI / 180.0);
+		if (!SaveComponentTransform(*comp, delta.x, delta.y, angle, pivot, initialShift)) {
 			m_dragging_token = 0;
 			m_undoRedoError = "Could not save the move. You can retry.";
 			return;
@@ -457,6 +444,7 @@ void BoardView::CommitComponentMove() {
 	m_componentMoveRotation = 0.f;
 	m_componentMoveAxis     = 0;
 	m_componentMoveSnapTarget.reset();
+	m_componentPadSnapped = false;
 	m_componentMoveNeighbors.clear();
 	m_componentMoveEdgeSnaps.clear();
 	m_componentMoveSpacingCandidates.clear();
@@ -471,19 +459,56 @@ void BoardView::CommitComponentMove() {
 	m_needsRedraw           = true;
 }
 
-bool BoardView::SaveComponentTransform(const Component &comp, float dx, float dy, float angle, ImVec2 pivot) {
-	const auto saved = m_boardState.componentOffsets.find(comp.original_name);
-	auto next = saved != m_boardState.componentOffsets.end() ? saved->second : BoardState::ComponentOffset{};
-	next.dx += dx;
-	next.dy += dy;
+void BoardView::RestoreComponentTransform(const std::shared_ptr<Component> &comp, const BoardState::ComponentOffset &offset, bool includePins) {
+	MoveComponentBy(comp, offset.dx, offset.dy, includePins);
+	if (offset.angle != 0.f || offset.mirrored) OrientComponent(comp, offset.angle, offset.mirrored, includePins);
+}
+
+bool BoardView::FlipComponentWithUndo(const std::shared_ptr<Component> &comp, bool leftRight) {
+	if (!comp || !ComponentOutlineIsValid(*comp)) return false;
+	// Quarter turns swap the screen axes. A top-bottom flip is a left-right flip followed by 180 degrees.
+	const float angle = (leftRight != bool(m_rotation & 1)) ? 0.f : 180.f;
+	auto flip = [this, comp, angle]() {
+		auto next = m_boardState.GetFootprintOffset(comp->original_name);
+		next.mirrored = !next.mirrored;
+		next.angle = angle - next.angle;
+		const ImVec2 pivot(comp->centerpoint.x - comp->resizeCenterOffset.x,
+		                   comp->centerpoint.y - comp->resizeCenterOffset.y);
+		const ImVec2 packageCenter((comp->outline[0].x + comp->outline[2].x) * 0.5f,
+		                           (comp->outline[0].y + comp->outline[2].y) * 0.5f);
+		// Replay starts before resizing. Reflect about the same package center in both frames.
+		const bool flipX = angle == 0.f;
+		if (flipX) next.dx += 2.f * (packageCenter.x - pivot.x);
+		else next.dy += 2.f * (packageCenter.y - pivot.y);
+		if (!m_boardState.SetComponentOffset(comp->original_name, next, pivot.x, pivot.y)) return false;
+		const float dx = flipX ? 2.f * (packageCenter.x - comp->centerpoint.x) : 0.f;
+		const float dy = flipX ? 0.f : 2.f * (packageCenter.y - comp->centerpoint.y);
+		OrientComponent(comp, angle, true);
+		if (dx != 0.f || dy != 0.f) MoveComponentBy(comp, dx, dy);
+		m_needsRedraw = true;
+		return true;
+	};
+	if (!flip()) {
+		m_undoRedoError = "Could not save the component flip. You can retry.";
+		return false;
+	}
+	PushCheckedUndo("Flip " + comp->name + (leftRight ? " left–right" : " top–bottom"), flip, flip);
+	return true;
+}
+
+bool BoardView::SaveComponentTransform(const Component &comp, float dx, float dy, float angle, ImVec2 pivot, ImVec2 resizeShift) {
+	auto next = m_boardState.GetFootprintOffset(comp.original_name);
+	const ImVec2 rotatedShift = VHRotateV(resizeShift, angle * M_PI / 180.0);
+	next.dx += dx + resizeShift.x - rotatedShift.x;
+	next.dy += dy + resizeShift.y - rotatedShift.y;
 	next.angle += angle;
-	return m_boardState.SetComponentOffset(comp.original_name, next, pivot.x, pivot.y);
+	return m_boardState.SetComponentOffset(comp.original_name, next, pivot.x - resizeShift.x, pivot.y - resizeShift.y);
 }
 
 bool BoardView::DoTransformComponent(const std::shared_ptr<Component> &comp, float dx, float dy, float angle) {
-	if (!SaveComponentTransform(*comp, dx, dy, angle, comp->centerpoint)) return false;
+	if (!SaveComponentTransform(*comp, dx, dy, angle, comp->centerpoint, comp->resizeCenterOffset)) return false;
 	if (dx != 0.f || dy != 0.f) MoveComponentBy(comp, dx, dy);
-	if (angle != 0.f) RotateComponentBy(comp, angle);
+	if (angle != 0.f) OrientComponent(comp, angle, false);
 	m_needsRedraw = true;
 	return true;
 }
@@ -495,13 +520,14 @@ void BoardView::PushComponentTransformUndo(const std::shared_ptr<Component> &com
 	    [this, comp, dx, dy, angle]() { return DoTransformComponent(comp, dx, dy, angle); });
 }
 
-void BoardView::TransformComponentWithUndo(const std::shared_ptr<Component> &comp, float dx, float dy,
+bool BoardView::TransformComponentWithUndo(const std::shared_ptr<Component> &comp, float dx, float dy,
                                           float angle, const std::string &label) {
-	if (DoTransformComponent(comp, dx, dy, angle)) {
-		PushComponentTransformUndo(comp, dx, dy, angle, label);
-	} else {
+	if (!DoTransformComponent(comp, dx, dy, angle)) {
 		m_undoRedoError = "Could not save the component transform. You can retry.";
+		return false;
 	}
+	PushComponentTransformUndo(comp, dx, dy, angle, label);
+	return true;
 }
 
 void BoardView::PushUndo(const std::string &label, std::function<void()> undo, std::function<void()> redo) {
@@ -614,8 +640,10 @@ void BoardView::ApplyRenames() {
 		}
 	}
 	const size_t nativeComponentCount = m_board->Components().size();
-	// Start file-native pads at the default radius; custom pads already store their radius.
-	for (auto &pin : m_board->Pins()) pin->diameter = 7;
+	// BRDPin defaults to 0.5 when the reader has no radius. Use the viewer fallback in that case.
+	for (auto &pin : m_board->Pins())
+		if (!(pin->diameter > 0.f) || pin->diameter == BRDPin{}.radius || !std::isfinite(pin->diameter))
+			pin->diameter = 7.f;
 
 	// Reconstitute user-added components (skip any already present to avoid duplicates)
 	for (auto &uc : m_boardState.userComponents) {
@@ -637,8 +665,7 @@ void BoardView::ApplyRenames() {
 			// must only move the outline, not shift the pins a second time.
 			auto oit = m_boardState.componentOffsets.find(uc.name);
 			if (oit != m_boardState.componentOffsets.end()) {
-				MoveComponentBy(comp, oit->second.dx, oit->second.dy, /*includePins=*/false);
-				if (oit->second.angle != 0.f) RotateComponentBy(comp, oit->second.angle, /*includePins=*/false);
+				RestoreComponentTransform(comp, oit->second, false);
 			}
 		}
 	}
@@ -661,8 +688,7 @@ void BoardView::ApplyRenames() {
 			    [&](const BoardState::UserComponentPin &p) { return p.comp_name == bga.name; });
 			auto oit = m_boardState.componentOffsets.find(bga.name);
 			if (oit != m_boardState.componentOffsets.end()) {
-				MoveComponentBy(comp, oit->second.dx, oit->second.dy, !pinsAreAbsolute);
-				if (oit->second.angle != 0.f) RotateComponentBy(comp, oit->second.angle, !pinsAreAbsolute);
+				RestoreComponentTransform(comp, oit->second, !pinsAreAbsolute);
 			}
 		}
 	}
@@ -702,14 +728,8 @@ void BoardView::ApplyRenames() {
 		if (classified != kComponentTypeUnknown && classified != comp->component_type)
 			comp->component_type = classified;
 	}
-	for (auto &pin : m_board->Pins()) {
-		if (!pin->GetComponent() || pin->original_number.empty()) continue;
-		std::string key = pin->GetComponent()->original_name + ":" + pin->original_number;
-		auto it = m_boardState.pinRenames.find(key);
-		if (it != m_boardState.pinRenames.end()) {
-			if (pin->name == pin->original_number) pin->name = it->second;
-			pin->number = it->second;
-		}
+	if (!m_boardState.pinRenames.empty()) {
+		for (const auto &part : m_board->Components()) RestorePinNumbers(*part);
 	}
 
 	for (auto &pin : m_board->Pins()) {
@@ -746,25 +766,6 @@ void BoardView::ApplyRenames() {
 		}
 	}
 
-	// Strip pins the user has permanently deleted (any component, board-file or user-added).
-	// Runs last so it applies regardless of which reconstruction path produced the pin.
-	if (!m_boardState.pinDeleted.empty()) {
-		auto &boardPins = m_board->Pins();
-		boardPins.erase(std::remove_if(boardPins.begin(), boardPins.end(),
-		    [&](const std::shared_ptr<Pin> &pin) {
-			    if (!pin->GetComponent() || pin->original_number.empty()) return false;
-			    std::string key = pin->GetComponent()->original_name + ":" + pin->original_number;
-			    if (!m_boardState.pinDeleted.count(key)) return false;
-			    if (pin->net) {
-				    auto &npins = pin->net->pins;
-				    npins.erase(std::remove(npins.begin(), npins.end(), pin), npins.end());
-			    }
-			    auto &cpins = pin->GetComponent()->pins;
-			    cpins.erase(std::remove(cpins.begin(), cpins.end(), pin), cpins.end());
-			    return true;
-		    }), boardPins.end());
-	}
-
 	for (size_t i = 0; i < nativeComponentCount; ++i) {
 		const auto &comp = m_board->Components()[i];
 		if (comp->is_dummy()) continue;
@@ -774,9 +775,7 @@ void BoardView::ApplyRenames() {
 		if (comp->pins.empty() || offset != m_boardState.componentOffsets.end())
 			BuildComponentOutline(*comp);
 		if (offset != m_boardState.componentOffsets.end()) {
-			const auto &saved = offset->second;
-			MoveComponentBy(comp, saved.dx, saved.dy);
-			if (saved.angle != 0.f) RotateComponentBy(comp, saved.angle);
+			RestoreComponentTransform(comp, offset->second, true);
 		}
 	}
 	for (const auto &entry : m_boardState.testPadSplits) {
@@ -811,9 +810,52 @@ void BoardView::ApplyRenames() {
 		auto &components = m_board->Components();
 		components.erase(std::remove(components.begin(), components.end(), absorbed), components.end());
 		m_absorbedComponents[merge.second] = absorbed;
+		const auto pose = m_boardState.GetFootprintOffset(survivor->original_name);
+		if (!pose.IsIdentity()) {
+			BuildComponentOutline(*survivor);
+			RestoreComponentTransform(survivor, pose, true);
+		}
 	}
 
-	RefreshNetSearch();
+	// Strip pins the user has permanently deleted (any component, board-file or user-added).
+	// Replay splits and merges first so deleting one pin preserves its footprint.
+	if (!m_boardState.pinDeleted.empty()) {
+		auto &boardPins = m_board->Pins();
+		boardPins.erase(std::remove_if(boardPins.begin(), boardPins.end(),
+		    [&](const std::shared_ptr<Pin> &pin) {
+			    const auto component = pin->GetComponent();
+			    if (!component || pin->original_number.empty()) return false;
+			    const auto &owner = pin->original_component_name.empty() ? component->original_name : pin->original_component_name;
+			    const std::string key = owner + ":" + pin->original_number;
+			    if (!m_boardState.pinDeleted.count(key)) return false;
+			    if (pin->net) {
+				    auto &npins = pin->net->pins;
+				    npins.erase(std::remove(npins.begin(), npins.end(), pin), npins.end());
+			    }
+			    auto &cpins = pin->GetComponent()->pins;
+			    cpins.erase(std::remove(cpins.begin(), cpins.end(), pin), cpins.end());
+			    return true;
+		    }), boardPins.end());
+	}
+
+	// Splits and merges above establish which pins belong to the deleted footprint.
+	if (!m_boardState.deletedComponents.empty()) {
+		auto deleted = [&](const std::shared_ptr<Component> &part) {
+			return part && m_boardState.deletedComponents.count(part->original_name);
+		};
+		auto removePins = [&](SharedVector<Pin> &pins) {
+			pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const std::shared_ptr<Pin> &pin) {
+				return deleted(pin->GetComponent());
+			}), pins.end());
+		};
+		for (auto &net : m_board->Nets()) removePins(net->pins);
+		removePins(m_board->Pins());
+		auto &parts = m_board->Components();
+		parts.erase(std::remove_if(parts.begin(), parts.end(), deleted), parts.end());
+	}
+	for (const auto &revision : m_boardState.revisionPinNets)
+		for (const auto &entry : revision.second) FindOrCreateNetByOriginalName(entry.second);
+	RefreshRevisionPinNets();
 	RefreshComponentSearch();
 }
 
@@ -823,13 +865,252 @@ void BoardView::InsertFootprint(const std::shared_ptr<Component> &component) {
 		m_board->Pins().push_back(pin);
 		if (pin->net) pin->net->pins.push_back(pin);
 	}
+	if (!m_boardState.revisionPinNets.empty()) RefreshRevisionPinNets();
 	RefreshComponentSearch();
 }
 
+BoardState::PadIdentity BoardView::PadIdentityFor(const Pin &pin, const Component &owner) {
+	return {pin.original_component_name.empty() ? owner.original_name : pin.original_component_name,
+	        pin.original_number};
+}
+
+bool BoardView::ChangePadConnection(BoardState::PadConnection connection, bool enabled) {
+	if (connection.second < connection.first) std::swap(connection.first, connection.second);
+	const auto resolved = m_boardState.resolvedPadConnections.find(connection);
+	const std::string net = resolved == m_boardState.resolvedPadConnections.end() ? "" : resolved->second;
+	if ((!net.empty() || m_boardState.padConnections.count(connection)) == enabled) {
+		m_undoRedoError.clear();
+		return true;
+	}
+	auto apply = [this, connection, net](bool present) {
+		if (!m_boardState.SetPadConnection(connection, present, net)) return false;
+		m_needsRedraw = true;
+		return true;
+	};
+	if (!apply(enabled)) {
+		m_undoRedoError = "Could not save the pad connection. You can retry.";
+		return false;
+	}
+	PushCheckedUndo(enabled ? "add pad connection" : "remove pad connection",
+	                [apply, enabled]() { return apply(!enabled); },
+	                [apply, enabled]() { return apply(enabled); });
+	return true;
+}
+
+bool BoardView::ResolvePadConnection(BoardState::PadConnection connection, std::string name, std::string &error) {
+	error.clear();
+	const auto start = name.find_first_not_of(" \t\r\n");
+	if (start == std::string::npos) {
+		error = "Enter a net name.";
+		return false;
+	}
+	name = name.substr(start, name.find_last_not_of(" \t\r\n") - start + 1);
+	name = NetOriginalNameForInput(name);
+	if (connection.second < connection.first) std::swap(connection.first, connection.second);
+	const auto findPads = [this, connection]() {
+		std::array<std::shared_ptr<Pin>, 2> pads;
+		for (const auto &pin : m_board->Pins()) {
+			const auto owner = pin->GetComponent();
+			if (!owner) continue;
+			const auto id = PadIdentityFor(*pin, *owner);
+			if (id != connection.first && id != connection.second) continue;
+			auto &pad = pads[id == connection.first ? 0 : 1];
+			if (pad) return std::array<std::shared_ptr<Pin>, 2>{}; // ambiguous identifier
+			pad = pin;
+		}
+		return pads;
+	};
+	const auto pads = findPads();
+	std::array<std::string, 2> previousNets, previousOverrides;
+	for (size_t i = 0; i < pads.size(); ++i) {
+		const auto &pin = pads[i];
+		if (!pin || !ComponentIsPresentInActiveRevision(pin->GetComponent().get())) {
+			error = "Both pads must be available on this revision.";
+			return false;
+		}
+		const auto &id = i == 0 ? connection.first : connection.second;
+		const auto key = id.first + ":" + id.second;
+		if (m_boardState.pinEmpty.count(key)) {
+			error = "Unmark empty pads before resolving the connection.";
+			return false;
+		}
+		const auto saved = m_boardState.pinNets.find(key);
+		if (saved != m_boardState.pinNets.end()) previousOverrides[i] = saved->second;
+		previousNets[i] = pin->has_revision_net ? pin->board_net_before_revision :
+		                  (pin->net ? pin->net->original_name : "");
+	}
+	const auto apply = [this, connection, findPads, previousNets, previousOverrides](
+	    const std::string &net, const std::shared_ptr<Net> &created) {
+		const auto targets = findPads();
+		if (!targets[0] || !targets[1] || !m_boardState.SetPadResolution(connection, net, previousOverrides))
+			return false;
+		// Keep the same object on redo. Later edits such as a rename can retain this net.
+		auto &nets = m_board->Nets();
+		if (created && !net.empty() && !contains(created, nets)) nets.push_back(created);
+		for (size_t i = 0; i < targets.size(); ++i) {
+			RestoreBoardPinNet(targets[i]);
+			AssignPinNet(targets[i], net.empty() ? previousNets[i] : net);
+		}
+		if (created && net.empty() && created->pins.empty())
+			nets.erase(std::remove(nets.begin(), nets.end(), created), nets.end());
+		RefreshRevisionPinNets();
+		return true;
+	};
+	const auto &nets = m_board->Nets();
+	const auto count = nets.size();
+	if (!apply(name, nullptr)) {
+		error = "Could not save the connection. You can retry.";
+		return false;
+	}
+	const auto created = nets.size() > count ? nets.back() : nullptr;
+	PushCheckedUndo("resolve pad connection", [apply, created]() { return apply("", created); },
+	                [apply, name, created]() { return apply(name, created); });
+	return true;
+}
+
+bool BoardView::CanQuickResolve(const Pin &pin) {
+	const auto *net = pin.net;
+	return net && !net->name.empty() && net->original_name != "UNCONNECTED" &&
+	       SDL_strcasecmp(net->name.c_str(), "NC") != 0;
+}
+
+void BoardView::QuickResolvePadConnections(const std::shared_ptr<Pin> &pin) {
+	m_undoRedoError.clear();
+	if (!pin || !CanQuickResolve(*pin)) return;
+	const auto owner = pin->GetComponent();
+	if (!owner) return;
+	const auto endpoint = PadIdentityFor(*pin, *owner);
+	const std::string netName = pin->net->name;
+	std::string firstError;
+	auto &connections = m_boardState.padConnections;
+	for (auto next = connections.begin(); next != connections.end();) {
+		// Resolving a connection erases that entry from the set.
+		const auto current = next++;
+		if (current->first != endpoint && current->second != endpoint) continue;
+		std::string error;
+		if (!ResolvePadConnection(*current, netName, error) && firstError.empty())
+			firstError = std::move(error);
+	}
+	m_undoRedoError = std::move(firstError);
+}
+
+void BoardView::FinishPadConnection(const std::shared_ptr<Pin> &target) {
+	if (!target || target == m_padConnectionStart) return;
+	const auto sourceOwner = m_padConnectionStart->GetComponent();
+	const auto targetOwner = target->GetComponent();
+	if (!sourceOwner || !ComponentIsPresentInActiveRevision(sourceOwner.get()) ||
+	    !contains(m_padConnectionStart, m_board->Pins())) {
+		m_padConnectionStart.reset();
+		m_undoRedoError = "The starting pad is no longer available on this revision.";
+		return;
+	}
+	if (!targetOwner || target->original_number.empty()) return;
+	if (ChangePadConnection({PadIdentityFor(*m_padConnectionStart, *sourceOwner), PadIdentityFor(*target, *targetOwner)}, true))
+		m_padConnectionStart.reset();
+}
+
 void BoardView::RemovePinFromNet(const std::shared_ptr<Pin> &pin) {
+	RestoreBoardPinNet(pin);
 	if (!pin->net) return;
 	auto &pins = pin->net->pins;
 	pins.erase(std::remove(pins.begin(), pins.end(), pin), pins.end());
+}
+
+bool BoardView::DeletePin(std::shared_ptr<Pin> pin) {
+	if (!m_board || !pin || pin->original_number.empty() || !contains(pin, m_board->Pins())) return false;
+	const auto owner = pin->GetComponent();
+	if (!owner) return false;
+	const size_t ownerIndex = std::find(owner->pins.begin(), owner->pins.end(), pin) - owner->pins.begin();
+	const size_t boardIndex = std::find(m_board->Pins().begin(), m_board->Pins().end(), pin) - m_board->Pins().begin();
+	const std::string originalOwner = pin->original_component_name.empty() ? owner->original_name : pin->original_component_name;
+	const std::string originalNumber = pin->original_number;
+	const std::string baseNet = pin->has_revision_net ? pin->board_net_before_revision :
+	    (pin->net ? pin->net->original_name : std::string{});
+
+	auto erase = [this, pin, owner, originalOwner, originalNumber]() {
+		if (!m_boardState.SetPinDeleted(originalOwner, originalNumber)) return false;
+		RemovePinFromNet(pin);
+		pin->net = nullptr;
+		auto &boardPins = m_board->Pins();
+		boardPins.erase(std::remove(boardPins.begin(), boardPins.end(), pin), boardPins.end());
+		owner->pins.erase(std::remove(owner->pins.begin(), owner->pins.end(), pin), owner->pins.end());
+		m_pinHighlighted.erase(std::remove(m_pinHighlighted.begin(), m_pinHighlighted.end(), pin), m_pinHighlighted.end());
+		if (m_pinSelected == pin) m_pinSelected.reset();
+		if (currentlyHoveredPin == pin) currentlyHoveredPin.reset();
+		if (m_pinHighlightedHovered == pin) m_pinHighlightedHovered.reset();
+		m_sizeBucketsDirty = true;
+		RefreshNetSearch();
+		return true;
+	};
+	auto restore = [this, pin, owner, ownerIndex, boardIndex, originalOwner, originalNumber, baseNet]() {
+		if (!m_boardState.RemovePinDeleted(originalOwner, originalNumber)) return false;
+		owner->pins.insert(owner->pins.begin() + std::min(ownerIndex, owner->pins.size()), pin);
+		auto &boardPins = m_board->Pins();
+		boardPins.insert(boardPins.begin() + std::min(boardIndex, boardPins.size()), pin);
+		AssignPinNet(pin, baseNet);
+		m_sizeBucketsDirty = true;
+		RefreshRevisionPinNets();
+		return true;
+	};
+	if (!erase()) {
+		m_undoRedoError = "Could not delete pin " + pin->number + " from " + owner->name + ". You can retry.";
+		return false;
+	}
+	PushCheckedUndo("Delete pin " + originalNumber + " from " + owner->name, restore, erase);
+	return true;
+}
+
+bool BoardView::DeleteComponent(const std::shared_ptr<Component> &component) {
+	if (!m_board || !component || component->is_dummy() || !contains(component, m_board->Components())) return false;
+	const auto &name = component->original_name;
+	const auto &bodies = m_boardState.userComponents;
+	const auto &bgas = m_boardState.userBGAs;
+	const auto body = std::find_if(bodies.begin(), bodies.end(), [&](const BoardState::UserComponent &c) { return c.name == name; });
+	const auto bga = std::find_if(bgas.begin(), bgas.end(), [&](const BoardState::UserBGA &c) { return c.name == name; });
+	const bool isBGA = bga != bgas.end();
+	// Split and merged footprints need their original bodies during replay.
+	const bool removeUserBody = (body != bodies.end() || isBGA) &&
+	    m_boardState.testPadSplits.count(name) == 0 &&
+	    std::none_of(m_boardState.componentMerges.begin(), m_boardState.componentMerges.end(),
+	                 [&](const std::pair<std::string, std::string> &entry) { return entry.first == name; });
+
+	std::function<bool()> restore;
+	if (removeUserBody) {
+		auto savedBody = isBGA ? BoardState::UserComponent{} : *body;
+		auto savedBGA = isBGA ? *bga : BoardState::UserBGA{};
+		std::vector<BoardState::UserComponentPin> pads;
+		for (const auto &pin : m_boardState.userComponentPins)
+			if (pin.comp_name == name) pads.push_back(pin);
+		restore = [this, component, savedBody, savedBGA, pads, isBGA]() mutable {
+			if (ComponentNameInUse(component->original_name)) return false;
+			auto &revision = isBGA ? savedBGA.revision : savedBody.revision;
+			const auto &revisions = m_boardState.revisions;
+			if (std::find(revisions.begin(), revisions.end(), revision) == revisions.end()) revision.clear();
+			if (isBGA ? !m_boardState.CreateUserBGA(savedBGA, pads) : !m_boardState.CreateUserComponent(savedBody, pads)) return false;
+			component->revision = revision;
+			InsertFootprint(component);
+			return true;
+		};
+	} else {
+		restore = [this, component]() {
+			if (!m_boardState.SetComponentDeleted(component->original_name, false)) return false;
+			InsertFootprint(component);
+			return true;
+		};
+	}
+	auto remove = [this, component, isBGA, removeUserBody]() {
+		const auto &name = component->original_name;
+		if (removeUserBody ? !m_boardState.RemoveUserComponentWithPins(name, isBGA)
+		                   : !m_boardState.SetComponentDeleted(name, true)) return false;
+		RemoveFootprint(component);
+		return true;
+	};
+	if (!remove()) {
+		m_undoRedoError = "Could not delete " + component->name + ". You can retry.";
+		return false;
+	}
+	PushCheckedUndo("Delete " + component->name, restore, remove);
+	return true;
 }
 
 void BoardView::RemoveFootprint(const std::shared_ptr<Component> &component) {
@@ -881,8 +1162,7 @@ void BoardView::ApplyTestPadSplit(const std::shared_ptr<Component> &source, cons
 	detached->saved_size_applied = false;
 	auto offset = m_boardState.componentOffsets.find(detached->original_name);
 	if (offset != m_boardState.componentOffsets.end()) {
-		MoveComponentBy(detached, offset->second.dx, offset->second.dy);
-		if (offset->second.angle != 0.f) RotateComponentBy(detached, offset->second.angle);
+		RestoreComponentTransform(detached, offset->second, true);
 	}
 
 	if (pins.size() == 1) {
@@ -894,7 +1174,7 @@ void BoardView::ApplyTestPadSplit(const std::shared_ptr<Component> &source, cons
 		if (!explicitPad) retained->position = Point(split.retainedX + transform.dx, split.retainedY + transform.dy);
 		BuildComponentOutline(*source);
 		source->saved_size_applied = false;
-		if (transform.angle != 0.f) RotateComponentBy(source, transform.angle, false);
+		if (transform.angle != 0.f || transform.mirrored) OrientComponent(source, transform.angle, transform.mirrored, false);
 	}
 	m_board->Components().push_back(detached);
 }
@@ -906,9 +1186,10 @@ bool BoardView::SplitTestPad(Component &component, const Pin *preferredPin) {
 	    [&](const std::pair<std::string, std::string> &entry) { return entry.first == original; });
 	if (merge != m_boardState.componentMerges.end()) {
 		const std::string absorbed = merge->second;
+		const auto pose = m_boardState.GetFootprintOffset(original);
 		if (!DoMergeSingleTerminalComponents(original, absorbed, false)) return false;
 		PushCheckedUndo("Split " + component.name,
-		    [this, original, absorbed]() { return DoMergeSingleTerminalComponents(original, absorbed, true); },
+		    [this, original, absorbed, pose]() { return DoMergeSingleTerminalComponents(original, absorbed, true, pose); },
 		    [this, original, absorbed]() { return DoMergeSingleTerminalComponents(original, absorbed, false); });
 		return true;
 	}
@@ -921,9 +1202,7 @@ bool BoardView::SplitTestPad(Component &component, const Pin *preferredPin) {
 	for (int suffix = 2; ; ++suffix) {
 		name = original + "_" + std::to_string(suffix);
 		auto matches = [&](const std::string &other) { return SDL_strcasecmp(name.c_str(), other.c_str()) == 0; };
-		const auto &parts = m_board->Components();
-		if (std::any_of(parts.begin(), parts.end(), [&](const auto &part) { return matches(part->name) || matches(part->original_name); })) continue;
-		if (std::any_of(m_absorbedComponents.begin(), m_absorbedComponents.end(), [&](const auto &entry) { return matches(entry.first); })) continue;
+		if (ComponentNameInUse(name)) continue;
 		if (std::any_of(m_boardState.testPadSplits.begin(), m_boardState.testPadSplits.end(), [&](const auto &entry) { return matches(entry.second.detached); })) continue;
 		break;
 	}
@@ -967,7 +1246,8 @@ bool BoardView::SplitTestPad(Component &component, const Pin *preferredPin) {
 	return true;
 }
 
-bool BoardView::DoMergeSingleTerminalComponents(const std::string &survivorName, const std::string &absorbedName, bool merge) {
+bool BoardView::DoMergeSingleTerminalComponents(const std::string &survivorName, const std::string &absorbedName, bool merge,
+                                                BoardState::ComponentOffset pose) {
 	if (!m_board) return false;
 	std::shared_ptr<Component> survivor, absorbed;
 	for (auto &comp : m_board->Components()) {
@@ -976,7 +1256,7 @@ bool BoardView::DoMergeSingleTerminalComponents(const std::string &survivorName,
 	}
 	if (merge) {
 		if (!survivor || !absorbed || survivor->pins.size() != 1 || absorbed->pins.size() != 1) return false;
-		if (!m_boardState.SetComponentMerge(survivorName, absorbedName)) return false;
+		if (!m_boardState.SetComponentMerge(survivorName, absorbedName, pose)) return false;
 		auto pin = absorbed->pins.front();
 		if (pin->original_component_name.empty()) pin->original_component_name = absorbedName;
 		pin->component = survivor;
@@ -999,7 +1279,12 @@ bool BoardView::DoMergeSingleTerminalComponents(const std::string &survivorName,
 			if (split == m_boardState.testPadSplits.end()) return pin->original_component_name == absorbedName;
 			return pin->original_component_name == split->first && pin->original_number == split->second.pin;
 		});
+		pose = m_boardState.GetFootprintOffset(survivorName);
 		if (pinIt == survivor->pins.end() || !m_boardState.RemoveComponentMerge(survivorName, absorbedName)) return false;
+		if (!pose.IsIdentity()) {
+			OrientComponent(survivor, pose.mirrored ? pose.angle : -pose.angle, pose.mirrored);
+			MoveComponentBy(survivor, -pose.dx, -pose.dy);
+		}
 		auto pin = *pinIt;
 		survivor->pins.erase(pinIt);
 		if (pin->original_component_name == absorbedName) pin->original_component_name.clear();
@@ -1012,6 +1297,10 @@ bool BoardView::DoMergeSingleTerminalComponents(const std::string &survivorName,
 	}
 	survivor->outline_done = false;
 	survivor->saved_size_applied = false;
+	if (merge && !pose.IsIdentity()) {
+		BuildComponentOutline(*survivor);
+		RestoreComponentTransform(survivor, pose, true);
+	}
 	RefreshComponentSearch();
 	return true;
 }
@@ -1216,19 +1505,20 @@ void BoardView::DoSetComponentType(const std::string &original, EComponentType t
 
 void BoardView::ApplyStickyType(std::shared_ptr<Component> comp) {
 	if (m_stickyTypeIdx < 0 || !comp) return;
-	const char *prefix = kStickyTypes[m_stickyTypeIdx].prefix;
-	std::string original = comp->original_name;
-	if (!prefix) {
-		ChangeComponentState(*comp, "", BoardState::kRevisionEmpty);
+	const auto &entry = kStickyTypes[m_stickyTypeIdx];
+	if (!entry.prefix) {
+		if (!ChangeComponentState(*comp, "", entry.state))
+			m_undoRedoError = "Could not save component status for " + comp->name + ". You can retry.";
 		return;
 	}
+	std::string original = comp->original_name;
 	const std::string &name = comp->name;
 	std::string oldName = name;
 	EComponentType oldType = comp->component_type;
 	size_t j = 0;
 	while (j < name.size() && !(name[j] >= '0' && name[j] <= '9')) ++j;
-	std::string newName = std::string(prefix) + name.substr(j);
-	EComponentType newType = ClassifyByRefdes(prefix);
+	std::string newName = std::string(entry.prefix) + name.substr(j);
+	EComponentType newType = ClassifyByRefdes(entry.prefix);
 	DoRenameComponent(original, newName);
 	DoSetComponentType(original, newType);
 	PushUndo("Rename " + oldName + " -> " + newName,

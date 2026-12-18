@@ -2,7 +2,9 @@
 
 #include <array>
 #include <algorithm>
+#include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -25,6 +27,7 @@ private:
 	std::string filename;
 	sqlite3 *sqldb = nullptr;
 	bool initialized = false;
+	std::unordered_map<std::string, std::unordered_set<std::string>> hiddenComponentsByRevision;
 	std::unordered_map<std::string, std::unordered_map<std::string, std::string>> revisionComponentMeasurements;
 	std::unordered_map<std::string, std::string> capacitorDielectrics; // keyed by original component name
 	std::unordered_map<std::string, double> componentMaxVoltages; // volts, keyed by original component name
@@ -34,9 +37,29 @@ private:
 
 	bool Init();
 	bool Open(bool create);
-	std::string DatabaseFilename() const;
+	bool InitBOM();
+	bool LoadBOM();
+	bool LoadDaughterboardOutlines();
+	bool LoadReferenceShapes();
 
 public:
+	static std::string DatabaseFilename(const std::string &filename);
+
+	struct OutlineVertex { float x, y; };
+	using DaughterboardOutline = std::vector<OutlineVertex>;
+	std::map<int64_t, DaughterboardOutline> daughterboardOutlines;
+	bool SaveDaughterboardOutline(int64_t &id, const DaughterboardOutline &outline);
+	bool DeleteDaughterboardOutline(int64_t id);
+
+	struct ReferenceShape {
+		float x = 0, y = 0, width = 0, height = 0;
+		int side = 0;
+		bool ellipse = false;
+	};
+	std::map<int64_t, ReferenceShape> referenceShapes;
+	bool SaveReferenceShape(int64_t &id, const ReferenceShape &shape);
+	bool DeleteReferenceShape(int64_t id);
+
 	// original board file name -> user alias
 	std::unordered_map<std::string, std::string> netRenames;
 	using NetMergeChanges = std::vector<std::pair<std::string, std::string>>;
@@ -54,6 +77,8 @@ public:
 
 	struct TransistorDetails {
 		static const char kPreBiasedBJT[];
+		static const char kPreBiasedBJTNPN[];
+		static const char kPreBiasedBJTPNP[];
 		std::string subtype;
 		std::string r1;
 		std::string r2;
@@ -61,6 +86,33 @@ public:
 		const char *SubtypeLabel() const;
 	};
 	std::unordered_map<std::string, TransistorDetails> transistorDetails; // keyed by original component name
+
+	struct PartMetadata {
+		ComponentSource source;
+		ICDetails identification;
+		TransistorDetails transistor;
+		std::string value, tolerance, dielectric, package, datasheet;
+		double maxVoltage = 0.0;
+	};
+	struct PartPinMetadata {
+		std::string function, description;
+		double maxVoltage = 0.0;
+	};
+	struct BOMPart {
+		std::string reference;
+		EComponentType type = kComponentTypeUnknown;
+		PartMetadata metadata;
+		std::map<std::string, PartPinMetadata> pins;
+		long long id = 0;
+	};
+	// Stable pin keys are pairs of original owner and original pin number.
+	using PartPinEdits = std::map<std::pair<std::string, std::string>, PartPinMetadata>;
+	std::vector<BOMPart> bomParts;
+	PartMetadata GetPartMetadata(const std::string &original, const std::string &revision) const;
+	PartPinMetadata GetPartPinMetadata(const std::string &owner, const std::string &number) const;
+	bool SaveBOMPart(BOMPart part);
+	bool SetPartMetadata(const std::string &original, const std::string &revision, EComponentType typeOverride,
+	                     const PartMetadata &metadata, const PartPinEdits &pins);
 
 	// original component name -> user-assigned type override (takes precedence over ClassifyByRefdes)
 	std::unordered_map<std::string, EComponentType> componentTypes;
@@ -90,6 +142,13 @@ public:
 	bool AddRevision(const std::string &revision);
 	bool RemoveRevision(std::string revision);
 	bool SetActiveRevision(const std::string &revision);
+	bool IsComponentPresentInActiveRevision(const std::string &original, const std::string &componentRevision) const;
+	bool IsComponentHidden(const std::string &original) const;
+	bool IsComponentHidden(const std::string &original, const std::string &revision) const;
+	bool SetComponentHidden(const std::string &original, const std::map<std::string, bool> &changes);
+	// Called for a component already present and undimmed on the active revision.
+	bool VisibleComponentIsRevisionOnly(const std::string &original, const std::string &componentRevision) const;
+	bool SetComponentHidden(const std::string &revision, const std::string &original, bool hidden);
 	bool SetRevisionComponentState(const std::string &revision, const std::string &component, int state);
 	bool RemoveRevisionComponentState(const std::string &revision, const std::string &component);
 	int GetRevisionComponentState(const std::string &revision, const std::string &component) const;
@@ -103,6 +162,8 @@ public:
 
 	// set of "component_original:pin_number" keys for pins the user has permanently deleted
 	std::unordered_set<std::string> pinDeleted;
+	std::unordered_set<std::string> deletedComponents;
+	bool SetComponentDeleted(const std::string &original, bool deleted);
 
 	// original pin number -> user alias; key format: "comp_original:pin_original_number"
 	std::unordered_map<std::string, std::string> pinRenames;
@@ -114,21 +175,50 @@ public:
 	std::unordered_map<std::string, std::string> componentDatasheets;
 	std::unordered_map<std::string, std::string> datasheetPinDescriptions;
 
-	struct ComponentOffset { float dx = 0.f; float dy = 0.f; float angle = 0.f; };
+	// Reflect the original board X coordinate about the footprint pivot before rotating.
+	struct ComponentOffset {
+		float dx = 0.f, dy = 0.f, angle = 0.f;
+		bool mirrored = false;
+		bool IsIdentity() const { return dx == 0.f && dy == 0.f && angle == 0.f && !mirrored; }
+	};
 	struct ComponentSize {
 		float w = 0.f;
 		float h = 0.f;
 		bool outlineOnly = false;
 		float pinScale = 1.f; // Radius multiplier for resized repair outlines.
+		bool fixedPins = false;
+		float pinLayoutW = 0.f, pinLayoutH = 0.f; // Size used by the last resize that affected pins.
 	};
 	std::unordered_map<std::string, ComponentSize> componentSizes;
-	std::unordered_map<std::string, std::unordered_map<std::string, int>> alignedPinEdges;
+	struct PinAlignment {
+		// Legacy two-terminal layouts use edges 0..3. Fitted pads use local
+		// coordinates and a radius relative to the shorter footprint dimension.
+		enum { None = -1, Fitted = 4 };
+		int edge = None;
+		float u = 0.f, v = 0.f, radius = 0.f;
+	};
+	using PinAlignments = std::unordered_map<std::string, PinAlignment>;
+	std::unordered_map<std::string, PinAlignments> pinAlignments;
 	std::unordered_map<std::string, std::string> componentPackages;
 	// user-applied position/rotation keyed by original component name
 	std::unordered_map<std::string, ComponentOffset> componentOffsets;
+	// Transforms made after a merge pivot around the assembled footprint.
+	std::unordered_map<std::string, ComponentOffset> mergedComponentOffsets;
+	ComponentOffset GetFootprintOffset(const std::string &original) const;
 
 	// per-pin net override: key = "comp_original:pin_original_number", value = target net original_name
 	std::unordered_map<std::string, std::string> pinNets;
+	std::unordered_map<std::string, std::unordered_map<std::string, std::string>> revisionPinNets;
+	std::string GetRevisionPinNet(const std::string &revision, const std::string &pinKey) const;
+	bool SetRevisionPinNet(const std::string &revision, const std::string &pinKey, const std::string &net);
+
+	using PadIdentity = std::pair<std::string, std::string>; // original owner and pin number
+	using PadConnection = std::pair<PadIdentity, PadIdentity>;
+	std::set<PadConnection> padConnections; // temporary links only
+	std::map<PadConnection, std::string> resolvedPadConnections; // original net at resolution
+	bool SetPadConnection(PadConnection connection, bool enabled, const std::string &resolvedNet = {});
+	bool SetPadResolution(const PadConnection &connection, const std::string &net,
+	                      const std::array<std::string, 2> &previousOverrides);
 
 	// last saved pan/zoom/rotation for this board
 	struct ViewState { bool valid = false; float scale = 1.f; float dx = 0.f; float dy = 0.f; int rotation = 0; int side = 0; };
@@ -182,7 +272,7 @@ public:
 	                          const std::string *value);
 	bool SetComponentType(const std::string &original, EComponentType type);
 	bool RemoveComponentType(const std::string &original);
-	bool SetComponentMerge(const std::string &survivor, const std::string &absorbed);
+	bool SetComponentMerge(const std::string &survivor, const std::string &absorbed, const ComponentOffset &offset);
 	bool RemoveComponentMerge(const std::string &survivor, const std::string &absorbed);
 
 	bool SetNetVoltage(const std::string &original, bool set_expected, float expected, bool set_actual, float actual);
@@ -198,6 +288,7 @@ public:
 	bool RemovePinDeleted(const std::string &comp_original, const std::string &pin_number);
 
 	bool SetPinRename(const std::string &comp_original, const std::string &pin_original, const std::string &alias);
+	bool SetPinRenames(const std::unordered_map<std::string, std::string> &aliases);
 	bool RemovePinRename(const std::string &comp_original, const std::string &pin_original);
 
 	bool SetPinFunction(const std::string &comp_original, const std::string &pin_original, const std::string &function);
@@ -208,8 +299,8 @@ public:
 	bool SetComponentOffset(const std::string &comp_original, const ComponentOffset &offset, float pivotX, float pivotY);
 	bool SetComponentSize(const std::string &comp_original, const ComponentSize &size);
 	bool RemoveComponentSize(const std::string &comp_original);
-	bool SetAlignedPinEdges(const std::string &component, const std::array<std::string, 2> &pins,
-	                        const std::array<int, 2> &edges);
+	bool SetPinAlignments(const std::string &component, const PinAlignments &alignments,
+	                      const std::unordered_map<std::string, std::string> &pinAliases);
 	bool SetComponentPackage(const std::string &comp_original, const std::string &package);
 	bool RemoveComponentOffset(const std::string &comp_original);
 

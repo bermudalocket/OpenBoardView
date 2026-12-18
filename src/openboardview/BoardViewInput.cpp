@@ -78,10 +78,73 @@ void BoardView::Pan(int direction, int amount) {
 	m_needsRedraw       = true;
 }
 
+void BoardView::PrepareComponentPadSnaps() {
+	m_componentMoveUnsnappedCenter = m_componentMoving->centerpoint;
+	m_componentPadSnapped = false;
+	for (auto &targets : m_componentPadTargets) targets.clear();
+	if (m_componentMoving->pins.empty()) return;
+	for (const auto &pin : m_board->Pins()) {
+		if (!pin || pin->GetComponent() == m_componentMoving || !BoardElementIsVisible(pin)) continue;
+		if (!std::isfinite(pin->position.x) || !std::isfinite(pin->position.y)) continue;
+		const ImVec2 position(pin->position.x, pin->position.y);
+		if (m_componentMoveAxis != 2) m_componentPadTargets[0].push_back(position);
+		if (m_componentMoveAxis != 1) m_componentPadTargets[1].push_back(position);
+	}
+	std::sort(m_componentPadTargets[0].begin(), m_componentPadTargets[0].end(),
+	          [](ImVec2 a, ImVec2 b) { return a.x < b.x; });
+	std::sort(m_componentPadTargets[1].begin(), m_componentPadTargets[1].end(),
+	          [](ImVec2 a, ImVec2 b) { return a.y < b.y; });
+}
+
+bool BoardView::SnapComponentPads(ImVec2 &target, float distance) {
+	const auto &center = m_componentMoving->centerpoint;
+	const ImVec2 delta(target.x - center.x, target.y - center.y);
+	float bestDistance = distance;
+	constexpr float maxPadGap = 100.f; // Only align pads that are nearby on the perpendicular axis.
+	float bestAcross = maxPadGap;
+	int snapAxis = -1;
+	for (int axis = 0; axis < 2; ++axis) {
+		const auto along = [axis](ImVec2 point) { return axis == 0 ? point.x : point.y; };
+		const auto across = [axis](ImVec2 point) { return axis == 0 ? point.y : point.x; };
+		const auto &targets = m_componentPadTargets[axis];
+		if (targets.empty()) continue;
+		for (const auto &pin : m_componentMoving->pins) {
+			if (!pin || !BoardElementIsVisible(pin)) continue;
+			const ImVec2 predicted(pin->position.x + delta.x, pin->position.y + delta.y);
+			const float coordinate = along(predicted);
+			if (!std::isfinite(coordinate) || !std::isfinite(across(predicted))) continue;
+			auto match = std::lower_bound(targets.begin(), targets.end(), coordinate - bestDistance,
+			                              [&](ImVec2 point, float value) { return along(point) < value; });
+			for (; match != targets.end() && along(*match) <= coordinate + bestDistance; ++match) {
+				const float gap = std::abs(across(*match) - across(predicted));
+				const float offset = std::abs(along(*match) - coordinate);
+				if (gap > maxPadGap || offset > bestDistance ||
+				    (offset == bestDistance && (snapAxis < 0 || gap >= bestAcross))) continue;
+				bestDistance = offset;
+				bestAcross = gap;
+				snapAxis = axis;
+				m_componentPadGuideFrom = predicted;
+				m_componentPadGuideTo = *match;
+			}
+		}
+	}
+	if (snapAxis < 0) return false;
+	if (snapAxis == 0) {
+		target.x += m_componentPadGuideTo.x - m_componentPadGuideFrom.x;
+		m_componentPadGuideFrom.x = m_componentPadGuideTo.x;
+	} else {
+		target.y += m_componentPadGuideTo.y - m_componentPadGuideFrom.y;
+		m_componentPadGuideFrom.y = m_componentPadGuideTo.y;
+	}
+	return true;
+}
+
 void BoardView::DragComponentBy(ImVec2 delta) {
 	m_componentMoveSnapTarget.reset();
 	m_componentMoveSpacingSnap = false;
 	m_componentMoveEdgeSnap = false;
+	m_componentPadSnapped = false;
+	const float snapDistance = 8.f / m_scale;
 	if (m_componentMoveAxis != 0) {
 		const bool horizontal = m_componentMoveAxis == 1;
 		// Track the pointer's movement independently of the snapped preview.
@@ -91,7 +154,6 @@ void BoardView::DragComponentBy(ImVec2 delta) {
 		float &along = horizontal ? target.x : target.y;
 		float &across = horizontal ? target.y : target.x;
 
-		const float snapDistance = 8.f / m_scale;
 		float bestDistance = snapDistance;
 		for (const auto &neighbor : m_componentMoveNeighbors) {
 			const float center = horizontal ? neighbor.x : neighbor.y;
@@ -124,8 +186,10 @@ void BoardView::DragComponentBy(ImVec2 delta) {
 				m_componentMoveSpacingSecond = candidate.second;
 			}
 		}
-		if (m_componentMoveSnapTarget || m_componentMoveSpacingSnap) along = m_componentMoveSnapValue;
-		if (m_componentMoveSpacingSnap) {
+		m_componentPadSnapped = SnapComponentPads(target, bestDistance);
+		if (!m_componentPadSnapped && (m_componentMoveSnapTarget || m_componentMoveSpacingSnap))
+			along = m_componentMoveSnapValue;
+		if (!m_componentPadSnapped && m_componentMoveSpacingSnap) {
 			const ImVec2 &first = m_componentMoveSpacingFirst->centerpoint;
 			const ImVec2 &second = m_componentMoveSpacingSecond->centerpoint;
 			const float firstAcross = horizontal ? first.y : first.x;
@@ -139,6 +203,12 @@ void BoardView::DragComponentBy(ImVec2 delta) {
 			    fabsf(firstAcross - across) <= halfWidth)
 				across = firstAcross;
 		}
+		delta = ImVec2(target.x - m_componentMoving->centerpoint.x, target.y - m_componentMoving->centerpoint.y);
+	} else {
+		m_componentMoveUnsnappedCenter.x += delta.x;
+		m_componentMoveUnsnappedCenter.y += delta.y;
+		ImVec2 target = m_componentMoveUnsnappedCenter;
+		m_componentPadSnapped = SnapComponentPads(target, snapDistance);
 		delta = ImVec2(target.x - m_componentMoving->centerpoint.x, target.y - m_componentMoving->centerpoint.y);
 	}
 	MoveComponentBy(m_componentMoving, delta.x, delta.y);
@@ -162,7 +232,7 @@ std::shared_ptr<Pin> BoardView::FindPinAt(const ImVec2 &pos) {
 		const float distance = dx * dx + dy * dy;
 		if (distance >= nearest) continue;
 
-		const float radius = std::min(pin->diameter, m_pinDiameter / 2.f);
+		const float radius = pin->diameter;
 		const bool hitOutline = DefaultTestPadOutlineSize(*component) > 0.f &&
 		    ComponentOutlineContains(*component, pos);
 		if (distance >= radius * radius && !hitOutline) continue;
@@ -177,20 +247,49 @@ void BoardView::HandleInput() {
 	if (HandleComponentPlacementInput()) return;
 
 	const ImGuiIO &io = ImGui::GetIO();
+	const bool editingText = ImGui::GetInputTextState(ImGui::GetActiveID()) != nullptr;
+	if ((m_stickyAlignPins || m_stickyDeletePin || m_stickyQuickResolve || m_stickySetNet || m_padConnectionStart) && !m_componentMoveActive && !m_padMoveActive && !editingText &&
+	    !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) && keybindings.isPressed("CloseDialog")) {
+		if (m_padConnectionStart || m_stickyQuickResolve) m_undoRedoError.clear();
+		m_padConnectionStart.reset();
+		m_stickyAlignPins = false;
+		m_stickyDeletePin = false;
+		m_stickyQuickResolve = false;
+		m_stickySetNet = false;
+		m_stickyBoxSelecting = false;
+		m_needsRedraw = true;
+		return;
+	}
 
-	if (ImGui::IsWindowHovered()) {
+	const bool stickyEditActive = m_stickyAlignPins || m_stickyTypeIdx >= 0;
+	const bool boardHovered = ImGui::IsWindowHovered();
+	if (m_stickyBoxSelecting && (!stickyEditActive || (!boardHovered && !ImGui::IsMouseDown(0)))) {
+		m_stickyBoxSelecting = false;
+		m_needsRedraw = true;
+	}
+
+	std::shared_ptr<Component> failedAlignment;
+	const auto applyStickyEdit = [&](const std::shared_ptr<Component> &part) {
+		if (!m_stickyAlignPins) {
+			ApplyStickyType(part);
+		} else if (part && part->pins.size() >= 2 && ComponentOutlineIsValid(*part) &&
+		           !AlignComponentPins(part)) {
+			failedAlignment = part;
+		}
+	};
+
+	if (boardHovered) {
 		const ImVec2 click = io.MouseClickedPos[0];
 		const bool clickedOnBoard = click.x >= m_sidebar_width && click.x < m_sidebar_width + m_board_surface.x &&
 		    click.y >= m_menu_height && click.y < m_menu_height + m_board_surface.y;
-		const bool editingText = ImGui::GetInputTextState(ImGui::GetActiveID()) != nullptr;
 		if (!editingText && !ImGui::IsWindowFocused()) {
 			// Give board shortcuts priority on hover while preserving active text edits and modals.
 			ImGui::FocusWindow(nullptr, ImGuiFocusRequestFlags_UnlessBelowModal);
 		}
 
-		// While sticky set-type is active, left-drag draws the type-select box instead
+		// While a sticky edit is active, left-drag draws the selection box instead
 		// of panning -- so let the middle mouse button pan the view instead.
-		if (m_stickyTypeIdx >= 0 && ImGui::IsMouseDragging(2)) {
+		if (stickyEditActive && ImGui::IsMouseDragging(2)) {
 			ImVec2 delta = ImGui::GetMouseDragDelta(2);
 			if ((fabsf(delta.x) < 500) && (fabsf(delta.y) < 500)) {
 				ImGui::ResetMouseDragDelta(2);
@@ -227,10 +326,11 @@ void BoardView::HandleInput() {
 			if (keybindings.isPressed("CloseDialog")) {
 				MoveComponentBy(m_componentMoving, -m_componentMoveAccum.x, -m_componentMoveAccum.y);
 				if (m_componentMoveRotation != 0.f)
-					RotateComponentBy(m_componentMoving, -m_componentMoveRotation);
+					OrientComponent(m_componentMoving, -m_componentMoveRotation, false);
 				m_componentMoveAccum    = {0.f, 0.f};
 				m_componentMoveRotation = 0.f;
 				m_componentMoveSnapTarget.reset();
+				m_componentPadSnapped = false;
 				m_componentMoveNeighbors.clear();
 				m_componentMoveEdgeSnaps.clear();
 				m_componentMoveSpacingCandidates.clear();
@@ -243,7 +343,10 @@ void BoardView::HandleInput() {
 				m_componentMoving.reset();
 				m_needsRedraw           = true;
 			} else if (ImGui::IsMouseDragging(0)) {
-				if (m_dragging_token == 0) m_dragging_token = 3;
+				if (m_dragging_token == 0) {
+					PrepareComponentPadSnaps();
+					m_dragging_token = 3;
+				}
 				if (m_dragging_token == 3) {
 					ImVec2 delta = ImGui::GetMouseDragDelta();
 					if (abs(delta.x) < 500 && abs(delta.y) < 500) {
@@ -258,7 +361,7 @@ void BoardView::HandleInput() {
 			}
 		} else if (ImGui::IsMouseDragging(0)) {
 			// Claim a drag that starts on one of the selected component's axis handles.
-			if (m_dragging_token == 0 && m_partHighlighted.size() == 1 && m_partHighlighted[0] &&
+			if (!m_padConnectionStart && !m_stickyAlignPins && !m_stickyDeletePin && !m_stickyQuickResolve && !m_stickySetNet && m_dragging_token == 0 && m_partHighlighted.size() == 1 && m_partHighlighted[0] &&
 			    clickedOnBoard) {
 				auto nearSegment = [](ImVec2 p, ImVec2 a, ImVec2 b) {
 					float dx = b.x - a.x, dy = b.y - a.y;
@@ -279,9 +382,9 @@ void BoardView::HandleInput() {
 					m_componentMoving = selected;
 					m_componentMoveActive = true;
 					m_componentMoveAccum = {0.f, 0.f};
-					m_componentMoveUnsnappedCenter = selected->centerpoint;
 					m_componentMoveRotation = 0.f;
 					m_componentMoveAxis = axis;
+					PrepareComponentPadSnaps();
 					m_componentMoveNeighbors.clear();
 					m_componentMoveEdgeSnaps.clear();
 					m_componentMoveSpacingCandidates.clear();
@@ -345,13 +448,11 @@ void BoardView::HandleInput() {
 				}
 			}
 			// Claim drag for annotation label if the click started over an annotation box
-			if (m_dragging_token == 0 && clickedOnBoard && AnnotationIsHovered()) {
+			if (!m_padConnectionStart && m_dragging_token == 0 && clickedOnBoard && AnnotationIsHovered()) {
 				m_annotationDragging = m_annotation_last_hovered;
 				m_dragging_token     = 4;
 			}
-			// While sticky set-type is active, a drag on the board draws a rectangular
-			// select box instead of panning -- everything inside it gets the sticky type.
-			if (m_dragging_token == 0 && m_stickyTypeIdx >= 0 && clickedOnBoard) {
+			if (m_dragging_token == 0 && stickyEditActive && clickedOnBoard) {
 				m_dragging_token     = 5;
 				m_stickyBoxSelecting = true;
 				m_stickyBoxStart     = io.MouseClickedPos[0];
@@ -371,7 +472,7 @@ void BoardView::HandleInput() {
 				m_draggingLastFrame = true;
 				m_needsRedraw       = true;
 			}
-			if (m_dragging_token == 5) {
+			if (m_stickyBoxSelecting) {
 				m_stickyBoxCurrent  = ImGui::GetMousePos();
 				m_draggingLastFrame = true;
 				m_needsRedraw       = true;
@@ -381,18 +482,17 @@ void BoardView::HandleInput() {
 
 			if (m_stickyBoxSelecting) {
 				m_stickyBoxSelecting = false;
-				if (m_file && m_board) {
-					ImVec2 smin(std::min(m_stickyBoxStart.x, m_stickyBoxCurrent.x), std::min(m_stickyBoxStart.y, m_stickyBoxCurrent.y));
-					ImVec2 smax(std::max(m_stickyBoxStart.x, m_stickyBoxCurrent.x), std::max(m_stickyBoxStart.y, m_stickyBoxCurrent.y));
-					ImVec2 b0 = ScreenToCoord(smin.x, smin.y);
-					ImVec2 b1 = ScreenToCoord(smax.x, smax.y);
+				if (ImGui::IsMouseReleased(0)) {
+					const ImVec2 end = ImGui::GetMousePos();
+					ImVec2 b0 = ScreenToCoord(m_stickyBoxStart.x, m_stickyBoxStart.y);
+					ImVec2 b1 = ScreenToCoord(end.x, end.y);
 					ImVec2 bmin(std::min(b0.x, b1.x), std::min(b0.y, b1.y));
 					ImVec2 bmax(std::max(b0.x, b1.x), std::max(b0.y, b1.y));
 					for (auto &part : m_board->Components()) {
 						if (!BoardElementIsVisible(part)) continue;
 						if (part->centerpoint.x >= bmin.x && part->centerpoint.x <= bmax.x &&
 						    part->centerpoint.y >= bmin.y && part->centerpoint.y <= bmax.y) {
-							ApplyStickyType(part);
+							applyStickyEdit(part);
 						}
 					}
 				}
@@ -401,7 +501,12 @@ void BoardView::HandleInput() {
 			} else if (m_lastFileOpenWasInvalid == false) {
 				// Context menu
 				if (!m_lastFileOpenWasInvalid && m_file && m_board && ImGui::IsMouseClicked(1)) {
-					OpenBoardContextMenu(ImGui::GetMousePos());
+					if (m_padConnectionStart) {
+						m_padConnectionStart.reset();
+						m_undoRedoError.clear();
+					} else {
+						OpenBoardContextMenu(ImGui::GetMousePos());
+					}
 
 					// Flip the board with the middle click (unless it was just used to pan)
 				} else if (!m_lastFileOpenWasInvalid && m_file && m_board && ImGui::IsMouseReleased(2)) {
@@ -450,14 +555,29 @@ void BoardView::HandleInput() {
 
 					auto selection = FindPinAt(pos);
 
-					if (m_stickyTypeIdx >= 0) {
-						// Sticky set-type mode: stamp the type on click, never change selection.
+					if (m_padConnectionStart) {
+						FinishPadConnection(selection);
+					} else if (m_stickySetNet) {
+						if (selection && selection->GetComponent()) {
+							const auto &owner = selection->original_component_name.empty()
+							    ? selection->GetComponent()->original_name : selection->original_component_name;
+							if (!selection->net || selection->net->original_name != m_stickyNetOriginal) {
+								PushPinNetUndo(owner, selection->original_number, m_stickyNetOriginal);
+								DoSetPinNet(owner, selection->original_number, m_stickyNetOriginal);
+								m_needsRedraw = true;
+							}
+						}
+					} else if (m_stickyDeletePin) {
+						if (selection) DeletePin(selection);
+					} else if (m_stickyQuickResolve) {
+						QuickResolvePadConnections(selection);
+					} else if (stickyEditActive) {
 						if (selection) {
-							ApplyStickyType(selection->GetComponent());
+							applyStickyEdit(selection->GetComponent());
 						} else {
 							for (auto &part : m_board->Components()) {
 								if (!BoardElementIsVisible(part)) continue;
-								if (ComponentOutlineContains(*part, pos)) ApplyStickyType(part);
+								if (ComponentOutlineContains(*part, pos)) applyStickyEdit(part);
 							}
 						}
 					} else {
@@ -524,7 +644,7 @@ void BoardView::HandleInput() {
 							}
 
 						} // if a pin wasn't selected
-					} // sticky set-type vs normal selection
+					}
 
 				}
 
@@ -540,6 +660,9 @@ void BoardView::HandleInput() {
 			}
 		}
 	}
+
+	if (failedAlignment)
+		m_undoRedoError = "Could not save pin alignment for " + failedAlignment->name + ". You can retry.";
 
 	if ((!io.WantCaptureKeyboard)) {
 

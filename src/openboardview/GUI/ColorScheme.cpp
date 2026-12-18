@@ -6,6 +6,11 @@
 
 bool ColorScheme::GetPartColors(EComponentType type, uint32_t &outline, uint32_t &fill, float &thickness) const {
 	thickness = partOutlineThickness;
+	if (IsFilterType(type)) {
+		outline = partEMIFilterColor;
+		fill = partEMIFilterFillColor;
+		return true;
+	}
 	if (IsDiodeType(type)) {
 		outline = partDiodeColor;
 		fill = partDiodeFillColor;
@@ -19,7 +24,6 @@ bool ColorScheme::GetPartColors(EComponentType type, uint32_t &outline, uint32_t
 		case kComponentTypeFerriteBead: outline = partFerriteBeadColor; fill = partFerriteBeadFillColor; return true;
 		case kComponentTypeIC:         outline = partICColor;         fill = partICFillColor;         return true;
 		case kComponentTypeConnector:  outline = partConnectorColor;  fill = partConnectorFillColor;  return true;
-		case kComponentTypeEMIFilter:  outline = partEMIFilterColor;  fill = partEMIFilterFillColor;  return true;
 		case kComponentTypeFuse:       outline = partFuseColor;       fill = partFuseFillColor;       return true;
 		case kComponentTypeCrystal:    outline = partCrystalColor;    fill = partCrystalFillColor;    return true;
 		case kComponentTypeTransistor: outline = partTransistorColor; fill = partTransistorFillColor; return true;

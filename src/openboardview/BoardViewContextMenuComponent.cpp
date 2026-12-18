@@ -26,23 +26,48 @@
 #include <vector>
 
 
-void BoardView::RenderComponentProperties(const Component &comp, ComponentPropertyEditors &editors, bool sidebar) {
+bool BoardView::RenderComponentProperties(const Component &comp, ComponentPropertyEditors &editors, bool sidebar) {
 	const auto type = comp.component_type;
-	if (type == kComponentTypeTransistor) RenderTransistorEditor(comp, editors, sidebar);
-	if (type == kComponentTypeCapacitor) RenderCapacitorEditor(comp, editors.capacitorDielectric, sidebar);
-	if (SupportsTolerance(type)) RenderToleranceEditor(comp, editors.tolerance, sidebar);
-	if (SupportsMaxVoltageRating(type)) RenderMaxVoltageEditor(editors.maxVoltage, comp.original_name, "", comp.name, sidebar);
+	bool saved = false;
+	if (IsFilterType(type)) {
+		const EComponentType choices[] = {
+		    kComponentTypeDiplexer, kComponentTypeFilterFerriteBead, kComponentTypeRFChoke, kComponentTypeEMIFilter
+		};
+		auto label = [](EComponentType choice) {
+			return choice == kComponentTypeFilterFerriteBead ? "Ferrite bead" : GetTypeEntry(choice).displayName;
+		};
+		ImGui::TextUnformatted("Filter type");
+		ImGui::SetNextItemWidth(sidebar ? -1.f : DPIF(190));
+		if (ImGui::BeginCombo("##filter_type", label(type))) {
+			for (auto choice : choices) {
+				if (ImGui::Selectable(label(choice), choice == type) && choice != type)
+					saved = ChangeQuickEditIdentity(comp, comp.name, choice);
+				if (choice == type) ImGui::SetItemDefaultFocus();
+			}
+			ImGui::EndCombo();
+		}
+	}
+	if (type == kComponentTypeTransistor) saved |= RenderTransistorEditor(comp, editors, sidebar);
+	if (type == kComponentTypeCapacitor) saved |= RenderCapacitorEditor(comp, editors.capacitorDielectric, sidebar);
+	if (SupportsTolerance(type)) saved |= RenderToleranceEditor(comp, editors.tolerance, sidebar);
+	if (SupportsMaxVoltageRating(type))
+		saved |= RenderMaxVoltageEditor(editors.maxVoltage, comp.original_name, "", comp.name, sidebar);
+	return saved;
 }
 
-void BoardView::RenderTransistorEditor(const Component &comp, ComponentPropertyEditors &context, bool sidebar) {
+bool BoardView::RenderTransistorEditor(const Component &comp, ComponentPropertyEditors &context, bool sidebar) {
 	const std::string &original = comp.original_name;
-	const char *const presets[] = {"NPN", "PNP", "NMOS", "PMOS", BoardState::TransistorDetails::kPreBiasedBJT};
+	using Details = BoardState::TransistorDetails;
+	static const Details presets[] = {
+	    {"NPN", {}, {}}, {"PNP", {}, {}}, {"NMOS", {}, {}}, {"PMOS", {}, {}},
+	    {Details::kPreBiasedBJTNPN, {}, {}}, {Details::kPreBiasedBJTPNP, {}, {}},
+	};
 	auto saved = m_boardState.GetTransistorDetails(original);
 	auto &draft = context.transistorDraft;
 	auto &custom = context.editingCustomTransistorSubtype;
 	const char *current = saved.SubtypeLabel();
-	bool savedCustom = *current != '\0' &&
-	    std::none_of(std::begin(presets), std::end(presets), [&](const char *preset) { return strcmp(preset, current) == 0; });
+	bool savedCustom = *current != '\0' && !saved.IsPreBiasedBJT() &&
+	    std::none_of(std::begin(presets), std::end(presets), [&](const Details &preset) { return preset.subtype == saved.subtype; });
 	const auto &prior = context.transistorSaved;
 	if (context.transistorOriginal != original || saved.subtype != prior.subtype || saved.r1 != prior.r1 || saved.r2 != prior.r2) {
 		context.transistorOriginal = original;
@@ -70,25 +95,27 @@ void BoardView::RenderTransistorEditor(const Component &comp, ComponentPropertyE
 	ImGui::PushID("transistor");
 	ImGui::AlignTextToFramePadding();
 	ImGui::TextUnformatted("Transistor subtype");
-	const char *chosen = nullptr;
+	const Details *chosen = nullptr;
 	bool chooseCustom = false;
 	bool clear = false;
 	if (sidebar) {
 		ImGui::SetNextItemWidth(-1.f);
 		if (ImGui::BeginCombo("##subtype", custom ? "Custom" : (*current ? current : "Unset"))) {
-			for (const char *preset : presets) {
-				if (ImGui::Selectable(preset, !custom && strcmp(current, preset) == 0)) chosen = preset;
+			for (const auto &preset : presets) {
+				const char *label = preset.SubtypeLabel();
+				if (ImGui::Selectable(label, !custom && strcmp(current, label) == 0)) chosen = &preset;
 			}
 			chooseCustom = ImGui::Selectable("Custom", custom);
 			clear = ImGui::Selectable("Unset", !custom && !*current);
 			ImGui::EndCombo();
 		}
 	} else {
-		for (const char *preset : presets) {
+		for (const auto &preset : presets) {
+			const char *label = preset.SubtypeLabel();
 			ImGui::SameLine();
-			bool active = strcmp(current, preset) == 0;
+			bool active = strcmp(current, label) == 0;
 			if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-			if (ImGui::SmallButton(preset)) chosen = preset;
+			if (ImGui::SmallButton(label)) chosen = &preset;
 			if (active) ImGui::PopStyleColor();
 		}
 		ImGui::SameLine();
@@ -96,9 +123,13 @@ void BoardView::RenderTransistorEditor(const Component &comp, ComponentPropertyE
 		ImGui::SameLine();
 		clear = ImGui::SmallButton("Clear");
 	}
-	if (chosen && (strcmp(current, chosen) == 0 || save({chosen, "", ""}))) {
-		if (custom) draft = saved;
-		custom = false;
+	if (chosen) {
+		auto next = draft;
+		next.subtype = chosen->subtype;
+		if (strcmp(current, chosen->SubtypeLabel()) == 0 || save(next)) {
+			if (custom) draft = saved;
+			custom = false;
+		}
 	}
 	if (chooseCustom && !custom) {
 		draft = saved;
@@ -127,19 +158,22 @@ void BoardView::RenderTransistorEditor(const Component &comp, ComponentPropertyE
 		commit |= textInput("R1 (input to base)", "e.g. 4.7k", draft.r1);
 		commit |= textInput("R2 (base to emitter)", "e.g. 10k", draft.r2);
 	}
+	bool applied = false;
 	if (custom || editResistors) {
 		bool changed = draft.subtype != saved.subtype ||
 		    (editResistors && (draft.r1 != saved.r1 || draft.r2 != saved.r2));
 		ImGui::BeginDisabled(!changed);
 		bool clicked = ImGui::SmallButton(custom ? "Apply custom subtype" : "Apply resistor values");
 		ImGui::EndDisabled();
-		if (changed && (clicked || commit) && save(draft) && saved.subtype.empty()) custom = false;
+		applied = changed && (clicked || commit) && save(draft);
+		if (applied && saved.subtype.empty()) custom = false;
 	}
 	if (context.transistorSaveFailed) ImGui::TextUnformatted("Could not save transistor details.");
 	ImGui::PopID();
+	return applied;
 }
 
-void BoardView::RenderCapacitorEditor(const Component &comp, ComponentTextEditor &editor, bool sidebar) {
+bool BoardView::RenderCapacitorEditor(const Component &comp, ComponentTextEditor &editor, bool sidebar) {
 	const std::string &original = comp.original_name;
 	const std::string saved = m_boardState.GetCapacitorDielectric(original);
 	editor.Sync({original, ""}, saved);
@@ -156,9 +190,11 @@ void BoardView::RenderCapacitorEditor(const Component &comp, ComponentTextEditor
 				PushCheckedUndo("Set capacitor dielectric: " + comp.name,
 				    [apply, saved]() { return apply(saved); }, [apply, updated]() { return apply(updated); });
 			editor.draft = updated;
+			return true;
 		}
 	}
 	if (editor.error) ImGui::TextWrapped("%s", editor.error);
+	return false;
 }
 
 static bool ParseMaxVoltage(const std::string &text, double &volts) {
@@ -173,7 +209,7 @@ static bool ParseMaxVoltage(const std::string &text, double &volts) {
 	return (unit == "V" || unit == "v") && !(input >> extra) && input.eof();
 }
 
-void BoardView::RenderToleranceEditor(const Component &comp, ComponentTextEditor &editor, bool sidebar) {
+bool BoardView::RenderToleranceEditor(const Component &comp, ComponentTextEditor &editor, bool sidebar) {
 	const std::string original = comp.original_name;
 	const std::string saved = m_boardState.GetComponentTolerance(original);
 	editor.Sync({original, ""}, saved);
@@ -190,12 +226,14 @@ void BoardView::RenderToleranceEditor(const Component &comp, ComponentTextEditor
 				PushCheckedUndo("Set tolerance: " + comp.name,
 				    [apply, saved]() { return apply(saved); }, [apply, updated]() { return apply(updated); });
 			editor.draft = updated;
+			return true;
 		}
 	}
 	if (editor.error) ImGui::TextWrapped("%s", editor.error);
+	return false;
 }
 
-void BoardView::RenderMaxVoltageEditor(ComponentTextEditor &editor, const std::string &component,
+bool BoardView::RenderMaxVoltageEditor(ComponentTextEditor &editor, const std::string &component,
     const std::string &pinNumber, const std::string &displayName, bool sidebar) {
 	const bool isPin = !pinNumber.empty();
 	const double saved = isPin ? m_boardState.GetPinMaxVoltage(component, pinNumber)
@@ -220,12 +258,14 @@ void BoardView::RenderMaxVoltageEditor(ComponentTextEditor &editor, const std::s
 					    [apply, saved]() { return apply(saved); }, [apply, volts]() { return apply(volts); });
 				editor.draft = volts > 0.0 ? FormatVoltage(volts) : "";
 				editor.error = nullptr;
+				return true;
 			} else {
 				editor.error = "Could not save max voltage.";
 			}
 		}
 	}
 	if (editor.error) ImGui::TextWrapped("%s", editor.error);
+	return false;
 }
 
 void BoardView::RenderComponentStateControls(const Component &component) {

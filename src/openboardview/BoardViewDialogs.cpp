@@ -1,3 +1,4 @@
+#include "LengthInputs.h"
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
 #include "Board.h"
@@ -203,17 +204,8 @@ static std::string cxnJsonEscape(const std::string &s) {
 // peers are informative on their own, so we don't chase through those.
 static bool IsPassiveShunt(const std::shared_ptr<Component> &c) {
 	if (!c || c->pins.size() != 2) return false;
-	switch (c->component_type) {
-		case kComponentTypeResistor:
-		case kComponentTypeInductor:
-		case kComponentTypeRFInductor:
-		case kComponentTypeFerriteBead:
-		case kComponentTypeFuse:
-		case kComponentTypeEMIFilter:
-			return true;
-		default:
-			return false;
-	}
+	const auto type = c->component_type;
+	return type == kComponentTypeResistor || IsInductorType(type) || type == kComponentTypeFuse || IsFilterType(type);
 }
 
 std::string BoardView::BuildCxnJSON(std::shared_ptr<Component> root, Net *focusNet, int depth) {
@@ -262,7 +254,8 @@ std::string BoardView::BuildCxnJSON(std::shared_ptr<Component> root, Net *focusN
 		std::string s = "{ \"refdes\": \"" + cxnJsonEscape(peer->name) + "\"";
 		if (IsPassiveShunt(peer)) {
 			const auto &value = m_boardState.GetComponentMeasurement(peer->original_name);
-			if (!value.empty()) s += ", \"value\": \"" + cxnJsonEscape(value) + "\"";
+			if (SupportsComponentValue(peer->component_type) && !value.empty())
+				s += ", \"value\": \"" + cxnJsonEscape(value) + "\"";
 			std::vector<Component *> visited = {root.get(), peer.get()};
 			std::string toNet = resolveThroughNet(peer, net, visited, depth - 1);
 			if (!toNet.empty()) s += ", \"to\": \"" + cxnJsonEscape(toNet) + "\"";
@@ -740,7 +733,7 @@ void BoardView::FineTuneDialog(void) {
 		}
 		ImGui::BeginDisabled(m_fineTuneSelectedPins.empty());
 		ImGui::SetNextItemWidth(120);
-		if (ImGui::DragFloat("Pin size (mils)##ftsize", &sizeBuf, 0.5f, 1.f, 200.f, "%.1f")) {
+		if (LengthInputs::DragMm("Pin size (mm)##ftsize", sizeBuf, 0.5f, 1.f, 200.f)) {
 			for (auto &p : comp->pins) {
 				if (!isSelected(p->original_number)) continue;
 				p->diameter = sizeBuf;
@@ -753,7 +746,7 @@ void BoardView::FineTuneDialog(void) {
 	// Respace evenly along the selection's dominant axis
 	{
 		ImGui::SetNextItemWidth(120);
-		ImGui::DragFloat("Pitch (mils)##ftpitch", &m_fineTunePitch, 1.f, 1.f, 500.f, "%.1f");
+		LengthInputs::DragMm("Pitch (mm)##ftpitch", m_fineTunePitch, 1.f, 1.f, 500.f);
 		ImGui::SameLine();
 		ImGui::BeginDisabled(m_fineTuneSelectedPins.size() < 2);
 		if (ImGui::Button("Respace##ftrespace")) {
@@ -794,7 +787,7 @@ void BoardView::FineTuneDialog(void) {
 	// Snap to nearest body edge, inset by padding
 	{
 		ImGui::SetNextItemWidth(120);
-		ImGui::DragFloat("Edge padding (mils)##ftpad", &m_fineTunePadding, 0.5f, 0.f, 200.f, "%.1f");
+		LengthInputs::DragMm("Edge padding (mm)##ftpad", m_fineTunePadding, 0.5f, 0.f, 200.f);
 		ImGui::SameLine();
 		if (ImGui::Button("Snap to edges##ftsnap")) {
 			std::vector<std::shared_ptr<Pin>> targets;
@@ -828,13 +821,13 @@ void BoardView::FineTuneDialog(void) {
 		ImGui::DragInt("Cols##ftgridcols", &m_fineTuneGridCols, 1, 1, 200);
 
 		ImGui::SetNextItemWidth(120);
-		ImGui::DragFloat("Pitch (mils)##ftgridpitch", &m_fineTunePitch, 1.f, 1.f, 500.f, "%.1f");
+		LengthInputs::DragMm("Pitch (mm)##ftgridpitch", m_fineTunePitch, 1.f, 1.f, 500.f);
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(120);
-		ImGui::DragFloat("Padding (mils)##ftgridpad", &m_fineTunePadding, 0.5f, 0.f, 200.f, "%.1f");
+		LengthInputs::DragMm("Padding (mm)##ftgridpad", m_fineTunePadding, 0.5f, 0.f, 200.f);
 
 		ImGui::SetNextItemWidth(120);
-		ImGui::DragFloat("Radius (mils)##ftgridradius", &m_fineTuneGridRadius, 0.5f, 1.f, 200.f, "%.1f");
+		LengthInputs::DragMm("Radius (mm)##ftgridradius", m_fineTuneGridRadius, 0.5f, 1.f, 200.f);
 
 		if (ImGui::Button("Generate Grid##ftgengrid")) {
 			m_sizeBucketsDirty = true;
@@ -1004,16 +997,8 @@ BoardView::MakeBGAComponent(const BoardState::UserBGA &bga) {
 std::shared_ptr<Component> BoardView::DuplicateComponent(Component *src) {
 	if (!src || !m_board) return nullptr;
 
-	// Name collision handling: try "<src>_2", "_3", ... against Component::name AND original_name.
-	std::string baseName = src->name;
-	std::string newName;
-	for (int suffix = 2; ; ++suffix) {
-		std::string candidate = baseName + "_" + std::to_string(suffix);
-		bool collide = false;
-		for (auto &c : m_board->Components())
-			if (c->name == candidate || c->original_name == candidate) { collide = true; break; }
-		if (!collide) { newName = candidate; break; }
-	}
+	const auto prefix = src->name.substr(0, src->name.find_first_of("0123456789"));
+	const auto newName = NextComponentRefdes(prefix);
 
 	float w = src->omax.x - src->omin.x;
 	float h = src->omax.y - src->omin.y;
@@ -1072,7 +1057,7 @@ void BoardView::RevisionDialog() {
 		if (ImGui::Button("Add")) {
 			std::string revision = m_revisionNameBuf;
 			if (!revision.empty() && m_boardState.AddRevision(revision)) {
-				m_boardState.SetActiveRevision(revision);
+				SetActiveBoardRevision(revision);
 				m_revisionSelected = revision;
 				m_revisionNameBuf[0] = '\0';
 				m_needsRedraw = true;
@@ -1092,7 +1077,7 @@ void BoardView::RevisionDialog() {
 			if (m_pendingFootprint.body.revision == revision) m_pendingFootprint.body.revision.clear();
 			if (m_contextRevision == revision) m_contextRevision.clear();
 			m_revisionSelected.clear();
-			m_needsRedraw = true;
+			RefreshRevisionPinNets();
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Close")) {
@@ -1101,4 +1086,31 @@ void BoardView::RevisionDialog() {
 		}
 		ImGui::EndPopup();
 	}
+}
+
+void BoardView::StickyNetDialog() {
+	if (!m_showStickyNetDialog || !m_validBoard) return;
+	if (ImGui::Begin("Set Net", &m_showStickyNetDialog, ImGuiWindowFlags_AlwaysAutoResize)) {
+		ImGui::TextUnformatted("Choose a net name, then click pins on the board.");
+		if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+		ImGui::InputText("Net name", m_stickyNetDraft, sizeof(m_stickyNetDraft));
+		const bool valid = m_stickyNetDraft[0] != '\0';
+		auto start = [&]() {
+			m_stickyNetOriginal = NetOriginalNameForInput(m_stickyNetDraft);
+			m_stickySetNet = true;
+			m_stickyTypeIdx = -1;
+			m_stickyAlignPins = false;
+			m_stickyDeletePin = false;
+			m_stickyQuickResolve = false;
+			m_stickyBoxSelecting = false;
+			m_padConnectionStart.reset();
+			m_showStickyNetDialog = false;
+		};
+		ImGui::BeginDisabled(!valid);
+		if (ImGui::Button("Start setting pins")) start();
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		if (ImGui::Button("Cancel")) m_showStickyNetDialog = false;
+	}
+	ImGui::End();
 }

@@ -135,12 +135,22 @@ struct Pin : BoardElement {
 
 	// Pin number / Nail count.
 	std::string number;
+	bool use_board_pad_name = false; // Board stores its pad identifier in name instead of number.
 	std::string original_number; // pin number as-loaded from board file, before user renames
 	std::string original_component_name; // stable owner after a component merge
 	std::string original_net_name;
+	bool has_revision_net = false;
+	std::string board_net_before_revision;
 
 	std::string name; // for BGA pads will be AZ82 etc
 	std::string original_name; // board-file pad name, when present
+
+	void SetDisplayNumber(const std::string &alias) {
+		const auto &display = alias.empty() ? original_number : alias;
+		if (use_board_pad_name && !original_name.empty()) name = alias.empty() ? original_name : alias;
+		else if (original_name.empty() ? name == number : original_name == original_number) name = display;
+		number = display;
+	}
 
 	// Position according to board file. (probably in inches)
 	Point position;
@@ -194,9 +204,12 @@ struct Component : BoardElement {
 
 	bool outline_done = false;
 	bool saved_size_applied = false;
+	int resizeWidthEdge = -1; // Original width axis, retained across aspect-ratio changes.
+	int ResizeWidthEdge() const;
 	std::vector<ImVec2> hull;
 	ImVec2 omin, omax;
 	ImVec2 centerpoint;
+	ImVec2 resizeCenterOffset{}; // From the original transform pivot to the resized center, in board coordinates.
 	double expanse = 0.0f; // quick measure of distance between pins.
 
 	// enum ComponentVisualModes { CVMNormal = 0, CVMSelected, CVMShowPins, CVMModeCount };

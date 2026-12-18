@@ -26,6 +26,12 @@
 void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, const ImVec2 &pos) {
 	char (&contextbufnew)[10240] = context.newAnnotationBuffer;
 	Component *s_ctxComp = context.component.get();
+	if (s_ctxComp->component_type == kComponentTypeConnector && ImGui::BeginMenu("Renumber pins")) {
+		if (ImGui::MenuItem("Interleaved")) RenumberConnector(context.component, true);
+		if (ImGui::MenuItem("Clockwise")) RenumberConnector(context.component, false);
+		ImGui::EndMenu();
+	}
+
 	// Duplicate (works on any component -- board-file or user-added)
 	{
 		if (ImGui::Button("Duplicate")) {
@@ -47,7 +53,7 @@ void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, con
 		}
 	}
 
-	// Remove user-added component or BGA; Add Pad for user components
+	// Edit pads on user-added components and BGAs.
 	{
 		const std::string &oname = s_ctxComp->original_name;
 		bool isUserComp = std::any_of(m_boardState.userComponents.begin(), m_boardState.userComponents.end(),
@@ -141,46 +147,6 @@ void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, con
 				contextbufnew[0] = 0;
 				m_annotationnew_retain = false; m_annotationedit_retain = false;
 				ImGui::CloseCurrentPopup();
-			}
-		}
-
-		if ((isUserComp || isUserBGA) && ImGui::Button("Remove from board")) {
-			auto &parts = m_board->Components();
-			auto found = std::find_if(parts.begin(), parts.end(),
-			    [&](const std::shared_ptr<Component> &part) { return part.get() == s_ctxComp; });
-			if (found == parts.end()) return;
-			const auto component = *found;
-			BoardState::UserComponent body;
-			BoardState::UserBGA bga;
-			std::vector<BoardState::UserComponentPin> pads;
-			for (const auto &entry : m_boardState.userComponents) if (entry.name == oname) body = entry;
-			for (const auto &entry : m_boardState.userBGAs) if (entry.name == oname) bga = entry;
-			for (const auto &entry : m_boardState.userComponentPins) if (entry.comp_name == oname) pads.push_back(entry);
-
-			auto remove = [this, component, isUserBGA]() {
-				if (!m_boardState.RemoveUserComponentWithPins(component->original_name, isUserBGA)) return false;
-				RemoveFootprint(component);
-				return true;
-			};
-			if (remove()) {
-				PushCheckedUndo("Remove " + component->name,
-				    [this, component, body, bga, pads, isUserBGA]() mutable {
-					    if (ComponentNameInUse(component->original_name)) return false;
-					    auto &revision = isUserBGA ? bga.revision : body.revision;
-					    const auto &revisions = m_boardState.revisions;
-					    if (std::find(revisions.begin(), revisions.end(), revision) == revisions.end()) revision.clear();
-					    if (isUserBGA ? !m_boardState.CreateUserBGA(bga, pads)
-					                  : !m_boardState.CreateUserComponent(body, pads)) return false;
-					    component->revision = revision;
-					    InsertFootprint(component);
-					    return true;
-				    }, remove);
-				contextbufnew[0] = 0;
-				m_annotationnew_retain = false;
-				m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-			} else {
-				m_undoRedoError = "Could not remove " + component->name + ". You can retry.";
 			}
 		}
 	}

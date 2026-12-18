@@ -179,6 +179,10 @@ struct BoardView {
 		char annotationBuffer[10240] = {};
 		char newAnnotationBuffer[10240] = {};
 		char pinNetDraft[256] = {};
+		BoardState::PadIdentity resolvingPeer;
+		std::string resolutionNet, resolutionError;
+		bool pinNetForRevision = true;
+		bool pinNetSaveFailed = false;
 		std::string pin;
 		std::string pinNumber;
 		std::string pinOriginalNumber;
@@ -195,17 +199,18 @@ struct BoardView {
 	void ContextMenu(void);
 	ContextMenuState m_contextMenu;
 	void RenderComponentContextMenu(ContextMenuState &context, const ImVec2 &pos);
-	void RenderComponentProperties(const Component &component, ComponentPropertyEditors &editors, bool sidebar);
-	void RenderTransistorEditor(const Component &component, ComponentPropertyEditors &editors, bool sidebar);
-	void RenderCapacitorEditor(const Component &component, ComponentTextEditor &editor, bool sidebar);
-	void RenderToleranceEditor(const Component &component, ComponentTextEditor &editor, bool sidebar);
-	void RenderMaxVoltageEditor(ComponentTextEditor &editor, const std::string &component,
+	bool RenderComponentProperties(const Component &component, ComponentPropertyEditors &editors, bool sidebar);
+	bool RenderTransistorEditor(const Component &component, ComponentPropertyEditors &editors, bool sidebar);
+	bool RenderCapacitorEditor(const Component &component, ComponentTextEditor &editor, bool sidebar);
+	bool RenderToleranceEditor(const Component &component, ComponentTextEditor &editor, bool sidebar);
+	bool RenderMaxVoltageEditor(ComponentTextEditor &editor, const std::string &component,
 	    const std::string &pinNumber, const std::string &displayName, bool sidebar = false);
 	void BuildComponentOutline(Component &part);
 	void PrepareComponentGeometry(const std::shared_ptr<Component> &part);
 	BoardState::TestPadOutline TestPadPackageOutline(const Component &part) const;
 	float DefaultTestPadOutlineSize(const Component &part) const;
 	std::array<ImVec2, 4> ComponentDisplayOutline(const Component &part) const;
+	std::pair<float, float> ComponentFootprintSize(const Component &part) const;
 	bool ComponentOutlineContains(const Component &part, const ImVec2 &point) const;
 	bool ComponentOutlineIsValid(const Component &part) const;
 	const char *ComponentGeometryIssue(const Component &part) const;
@@ -235,8 +240,10 @@ struct BoardView {
 	bool ResizeComponentWithUndo(const std::shared_ptr<Component> &component, const QuickResizeButton &preset);
 	bool ChangeQuickEditIdentity(const Component &component, const std::string &name,
 	    EComponentType type, const std::string *value = nullptr);
-	bool AlignTwoTerminalPins(const std::shared_ptr<Component> &comp);
+	bool AlignComponentPins(const std::shared_ptr<Component> &comp);
 	void RestoreAlignedPins(Component &comp);
+	void RestorePinNumbers(Component &comp);
+	void RenumberConnector(const std::shared_ptr<Component> &part, bool interleaved);
 	ComponentEditorFocus m_componentEditorFocus = ComponentEditorFocus::Default;
 	bool m_quickEditAlignPinsFailed = false;
 	bool m_quickEditResizeFailed = false;
@@ -256,7 +263,8 @@ struct BoardView {
 	bool DoSetComponentICDetails(const std::string &original, const BoardState::ICDetails &details);
 	bool ChangeComponentICDetails(const std::string &original, const BoardState::ICDetails &details);
 	bool ChangeComponentSource(const std::shared_ptr<Component> &component, const BoardState::ComponentSource &source);
-	bool DoMergeSingleTerminalComponents(const std::string &survivor, const std::string &absorbed, bool merge);
+	bool DoMergeSingleTerminalComponents(const std::string &survivor, const std::string &absorbed, bool merge,
+	                                     BoardState::ComponentOffset pose = {});
 	bool SplitTestPad(Component &component, const Pin *preferredPin);
 	std::shared_ptr<Component> MakeDetachedTestPad(const Component &source, const BoardState::TestPadSplit &split);
 	void ApplyTestPadSplit(const std::shared_ptr<Component> &source, const std::shared_ptr<Component> &detached,
@@ -266,6 +274,12 @@ struct BoardView {
 	void ApplyStickyType(std::shared_ptr<Component> comp);
 	void DoRenamePin(const std::string &comp_original, const std::string &pin_original, const std::string &alias);
 	void DoSetPinFunction(const std::string &comp_original, const std::string &pin_original, const std::string &function);
+	void SetActiveBoardRevision(const std::string &revision);
+	void RefreshRevisionPinNets();
+	void RestoreBoardPinNet(const std::shared_ptr<Pin> &pin);
+	void AssignPinNet(const std::shared_ptr<Pin> &pin, const std::string &net);
+	std::string NetOriginalNameForInput(const std::string &name) const;
+	bool ChangeRevisionPinNet(const std::string &pinKey, const std::string &net);
 	void DoSetPinNet(const std::string &comp_original, const std::string &pin_original, const std::string &net_original_name);
 	// Looks up a net by original_name among m_board->Nets(), creating (and appending) one on
 	// the fly if it doesn't exist yet -- used both for live pin/net assignment and for
@@ -275,23 +289,34 @@ struct BoardView {
 	// Captures the pin's current net (before it's changed) and records an undo/redo
 	// pair for it. Must be called BEFORE DoSetPinNet() runs.
 	void PushPinNetUndo(const std::string &comp_original, const std::string &pin_original, const std::string &new_net_original);
-	void TransformComponentWithUndo(const std::shared_ptr<Component> &comp, float dx, float dy,
+	static BoardState::PadIdentity PadIdentityFor(const Pin &pin, const Component &owner);
+	bool ChangePadConnection(BoardState::PadConnection connection, bool enabled);
+	bool ResolvePadConnection(BoardState::PadConnection connection, std::string name, std::string &error);
+	static bool CanQuickResolve(const Pin &pin);
+	void QuickResolvePadConnections(const std::shared_ptr<Pin> &pin);
+	void FinishPadConnection(const std::shared_ptr<Pin> &target);
+	void RenderPadConnectionControls(ContextMenuState &context);
+	bool TransformComponentWithUndo(const std::shared_ptr<Component> &comp, float dx, float dy,
 	                                float angle, const std::string &label);
 	void PushComponentTransformUndo(const std::shared_ptr<Component> &comp, float dx, float dy,
 	                                float angle, const std::string &label);
 	bool DoTransformComponent(const std::shared_ptr<Component> &comp, float dx, float dy, float angle);
-	bool SaveComponentTransform(const Component &comp, float dx, float dy, float angle, ImVec2 pivot);
+	bool SaveComponentTransform(const Component &comp, float dx, float dy, float angle, ImVec2 pivot, ImVec2 resizeShift);
 	void DragComponentBy(ImVec2 delta);
+	void PrepareComponentPadSnaps();
+	bool SnapComponentPads(ImVec2 &target, float distance);
 	void CommitComponentMove();
 	// includePins=false moves/rotates only the outline/centerpoint, leaving comp->pins
 	// untouched -- needed when a component's pins already hold final absolute positions
 	// (e.g. Fine-Tune overrides restored from BoardState) and must not be shifted again
 	// on top of the saved offset.
 	void MoveComponentBy(std::shared_ptr<Component> comp, float dx, float dy, bool includePins = true);
-	void RotateComponentBy(std::shared_ptr<Component> comp, float angle_deg, bool includePins = true);
-	bool ResizeComponentTo(const std::shared_ptr<Component> &comp, float target_w, float target_h);
+	void OrientComponent(const std::shared_ptr<Component> &comp, float angle, bool mirrored, bool includePins = true);
+	void RestoreComponentTransform(const std::shared_ptr<Component> &comp, const BoardState::ComponentOffset &offset, bool includePins);
+	bool FlipComponentWithUndo(const std::shared_ptr<Component> &comp, bool leftRight);
+	bool ResizeComponentTo(const std::shared_ptr<Component> &comp, float target_w, float target_h, bool resizePins = true);
 	bool DoResizeComponents(const std::vector<std::shared_ptr<Component>> &components, float width, float height,
-	                        const std::string &package, const std::string &label);
+	                        const std::string &package, const std::string &label, bool preservePins = false);
 	void ApplyRenames(void);
 	// Snapshots the current pan/zoom and selection into m_boardState -- call before the
 	// current board is torn down (a new file loading, or the app quitting).
@@ -321,11 +346,15 @@ struct BoardView {
 	void Redo();
 
 	bool m_componentMoveActive = false;
+	bool m_packageResizeCancelled = false;
 	std::shared_ptr<Component> m_componentMoving;
 	ImVec2 m_componentMoveAccum{0.f, 0.f};
 	ImVec2 m_componentMoveUnsnappedCenter{0.f, 0.f};
 	float m_componentMoveRotation = 0.f;
 	int m_componentMoveAxis = 0; // 0 = free, 1 = board X, 2 = board Y
+	std::array<std::vector<ImVec2>, 2> m_componentPadTargets;
+	bool m_componentPadSnapped = false;
+	ImVec2 m_componentPadGuideFrom, m_componentPadGuideTo;
 	struct ComponentMoveNeighbor {
 		std::shared_ptr<Component> component;
 		float x;
@@ -370,7 +399,16 @@ struct BoardView {
 
 	// Sticky set-type mode: -1 = off, else index into kStickyTypes[]
 	int m_stickyTypeIdx = -1;
-	// Rectangular drag-select while sticky set-type is active (screen-space coords)
+	bool m_stickyAlignPins = false;
+	bool m_stickyDeletePin = false;
+	bool m_stickyQuickResolve = false;
+	bool m_stickySetNet = false;
+	bool m_showStickyNetDialog = false;
+	char m_stickyNetDraft[256] = {};
+	std::string m_stickyNetOriginal;
+	void StickyNetDialog();
+	std::shared_ptr<Pin> m_padConnectionStart;
+	// Rectangular drag-select for sticky component edits (screen-space coords)
 	bool m_stickyBoxSelecting = false;
 	ImVec2 m_stickyBoxStart{};
 	ImVec2 m_stickyBoxCurrent{};
@@ -382,7 +420,15 @@ struct BoardView {
 		int pinCount = 2;
 		int rows = 4, cols = 4;
 		float pitch = 50.f;
-		float ballPitch = 20.f, ballDiameter = 10.f, margin = 20.f;
+		float rowSpacing = 0.f; // Zero places two rows on the package edges.
+		std::array<int, 4> qfnSideCounts{{4, 4, 4, 4}}; // Left, bottom, right, top as viewed from the component side.
+		bool qfnOverrideSides = false;
+		bool qfnManualSize = false;
+		bool qfnExposedPad = false;
+		std::string qfnExposedPadLabel = "EP";
+		float ballPitchMm = 0.508f, ballDiameterMm = 0.254f, ballMarginMm = 0.508f;
+		bool explicitBgaSize = false;
+		float bgaWidthMm = 2.54f, bgaHeightMm = 2.54f;
 		int firstPosition = 0;
 		std::string firstLabel = "1";
 	};
@@ -398,6 +444,17 @@ struct BoardView {
 	bool m_componentPlacementPressed = false;
 	const char *m_componentPlacementError = nullptr;
 	void StartAddComponent();
+	void ReferenceShapeControls();
+	bool HandleReferenceShapeInput();
+	void DrawReferenceShapes();
+	bool m_referenceShapeWindow = false;
+	bool m_placingReferenceShape = false;
+	bool m_referenceShapePressed = false;
+	float m_referenceWidthMm = 5.f, m_referenceHeightMm = 5.f;
+	int m_referenceKind = 0;
+	int64_t m_referenceMoveId = 0;
+	std::string m_referenceError;
+
 	void AddComponentDialog();
 	void ComponentPlacementControls();
 	void CancelComponentPlacement();
@@ -406,6 +463,7 @@ struct BoardView {
 	const char *BuildComponentFootprint(ComponentFootprint &footprint) const;
 	void PlaceComponent(const ImVec2 &center);
 	bool ComponentNameInUse(const std::string &name) const;
+	std::string NextComponentRefdes(const std::string &prefix) const;
 	bool m_showRevisionDialog = false;
 	char m_revisionNameBuf[128] = {};
 	std::string m_revisionSelected;
@@ -413,6 +471,7 @@ struct BoardView {
 	void RevisionDialog();
 	bool ComponentIsEmpty(const std::string &original) const;
 	bool ChangeComponentState(const Component &component, const std::string &revision, int state);
+	bool ChangeComponentVisibility(const Component &component, ComponentVisibilityAction action);
 	void RenderComponentStateControls(const Component &component);
 	bool ComponentIsPresentInActiveRevision(const Component *component) const;
 	std::shared_ptr<Component> MakeUserComponent(const BoardState::UserComponent &uc);
@@ -424,6 +483,8 @@ struct BoardView {
 	std::shared_ptr<Component> DuplicateComponent(Component *src);
 	void InsertFootprint(const std::shared_ptr<Component> &component);
 	void RemovePinFromNet(const std::shared_ptr<Pin> &pin);
+	bool DeleteComponent(const std::shared_ptr<Component> &component);
+	bool DeletePin(std::shared_ptr<Pin> pin);
 	void RemoveFootprint(const std::shared_ptr<Component> &component);
 
 	bool m_showCxnExportDialog = false;
@@ -439,6 +500,7 @@ struct BoardView {
 	void BoardExportDialog();
 	void SaveBoardJSON();
 	void WriteBoardJSON(std::ostream &out);
+	std::string BuildSubgraphJSON(const std::shared_ptr<Component> &root);
 
 	// Fine-tune editor for user-added components (pin drag/align/respace/snap)
 	bool m_showFineTuneDialog = false;
@@ -467,12 +529,20 @@ struct BoardView {
 
 	/* Info/Side Pane */
 	void ShowInfoPane(void);
+	void ShowComponentInfo();
 	void ShowComponentDetails(const std::shared_ptr<Component> &part);
 	void ShowComponentPins(const std::shared_ptr<Component> &part);
+	void ShowBOMPane();
+	void ShowBOMControls(const std::shared_ptr<Component> &part);
+	bool ApplyBOMPart(const Component &part, const BoardState::BOMPart &definition);
 	struct ComponentInfoEditor {
 		std::weak_ptr<Component> component;
 		ComponentTextEditor manufacturer, partNumber, name, topMark, value;
+		std::vector<std::string> manufacturerNames;
+		size_t sourceVersion = 0, bomCount = 0;
 		ComponentPropertyEditors properties;
+		const char *subgraphExportStatus = nullptr;
+		std::string bomStatus;
 	};
 	ComponentInfoEditor m_componentInfo;
 	void ShowSidebar();
@@ -491,7 +561,29 @@ struct BoardView {
 	bool m_sizeBucketsDirty = true;
 	void RebuildSizeBuckets();
 	void ShowComponentsBySize();
-	enum class SidebarView { Parts, Nets, ComponentsBySize };
+	void ShowIssues();
+	void FocusSidebarComponent(const std::shared_ptr<Component> &part);
+	void DaughterboardOutlineMenu();
+	void HandleDaughterboardOutlineInput();
+	void DrawDaughterboardOutlines(ImDrawList *draw);
+	void ShowDaughterboardDrawingControls();
+	void CancelDaughterboardOutline();
+	void FinishDaughterboardOutline();
+	float DaughterboardOutlineX(float x) const;
+	bool m_drawingDaughterboardOutline = false;
+	bool m_transformingDaughterboardOutline = false;
+	int64_t m_editingDaughterboardOutline = 0;
+	int m_outlineDragHandle = 0;
+	ImVec2 m_outlineDragStart;
+	BoardState::DaughterboardOutline m_outlineDragVertices;
+	void HandleDaughterboardTransform();
+	std::pair<ImVec2, ImVec2> DaughterboardTransformHandles(const BoardState::DaughterboardOutline &vertices) const;
+	ImVec2 DaughterboardMouseCoord(ImVec2 mouse);
+	BoardState::DaughterboardOutline m_daughterboardOutlineDraft;
+	int64_t m_hoveredDaughterboardOutline = 0;
+	float m_daughterboardMirrorOffset = 0.f;
+	bool m_daughterboardMirrored = false;
+	enum class SidebarView { Parts, Nets, ComponentsBySize, Issues };
 	SidebarView m_sidebarView = SidebarView::Parts;
 	float m_sidebar_width = 0.f;
 	void UpdateBoardSurface(const ImVec2 &displaySize);
@@ -545,7 +637,7 @@ struct BoardView {
 	// The app will crash or break if this flag is not set when it should be.
 	bool m_needsRedraw = true;
 	bool m_draggingLastFrame;
-	// Set while the middle mouse button is being dragged to pan (sticky set-type mode
+	// Set while the middle mouse button is being dragged to pan (sticky edit modes
 	// only) so the middle-click-release flip doesn't also fire at the end of the drag.
 	bool m_middleDraggingLastFrame = false;
 	bool m_showContextMenu = false;
@@ -583,8 +675,17 @@ struct BoardView {
 	void DrawParts(ImDrawList *draw);
 	void DrawBoard();
 	void DrawNetWeb(ImDrawList *draw);
+	void DrawPadConnections(ImDrawList *draw);
+	void DrawPadConnectionPreview(ImDrawList *draw);
 	void InitializeBoardView();
 	int LoadFile(const filesystem::path &filepath);
+	std::string CreateBoard(filesystem::path filepath, int width, int height);
+	void OpenNewBoardDialog();
+	void NewBoardDialog();
+	std::string m_newBoardPath;
+	std::string m_newBoardError;
+	int m_newBoardWidth = 2000;
+	int m_newBoardHeight = 1500;
 	ImVec2 CoordToScreen(float x, float y, float w = 1.0f);
 	ImVec2 ScreenToCoord(float x, float y, float w = 1.0f);
 	// void Move(float x, float y);

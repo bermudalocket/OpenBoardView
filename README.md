@@ -131,7 +131,11 @@ both sides and all revisions.
 - Each pin's `net` is a key in `nets`, which records original and current names,
   merged net names, and any saved voltages. Disconnected pins have a null `net`.
 - Standalone test contacts appear in `test_pads` and use the same net keys.
-- Open **Quick Edit** on a transistor and choose NPN, PNP, NMOS, PMOS, or Pre-biased BJT.
+- Saved temporary pad connections appear in `pad_connections`, with `first` and
+  `second` endpoints. Each endpoint gives a `component` key and zero-based
+  `pin_index`, or a zero-based `test_pad_index` into `test_pads`. These links
+  preserve the pins' existing net assignments.
+- Open **Quick Edit** on a transistor and choose NPN, PNP, NMOS, PMOS, Pre-biased NPN, or Pre-biased PNP.
   The saved subtype appears on the footprint.
   For a pre-biased BJT, enter R1 (input to base) or R2 (base to emitter) in
   resistor notation such as `4.7k` and click **Apply resistor values**. The

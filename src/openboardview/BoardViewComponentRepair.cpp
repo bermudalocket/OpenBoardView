@@ -1,3 +1,4 @@
+#include "LengthInputs.h"
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
 #include "GUI/DPI.h"
@@ -30,9 +31,9 @@ namespace {
 	}
 
 	double SavedAngleRadians(const BoardState &state, const Component &part) {
-		auto offset = state.componentOffsets.find(part.original_name);
-		if (offset == state.componentOffsets.end() || !std::isfinite(offset->second.angle)) return 0.0;
-		return std::remainder(double(offset->second.angle), 360.0) * M_PI / 180.0;
+		const auto offset = state.GetFootprintOffset(part.original_name);
+		if (!std::isfinite(offset.angle)) return 0.0;
+		return std::remainder(double(offset.angle), 360.0) * M_PI / 180.0;
 	}
 }
 
@@ -71,8 +72,11 @@ bool BoardView::RebuildComponentOutline(Component &part, float width, float heig
 	const double c = std::cos(angle), s = std::sin(angle);
 	const float hw = width * 0.5f, hh = height * 0.5f;
 	std::array<ImVec2, 4> outline{{{-hw, -hh}, {hw, -hh}, {hw, hh}, {-hw, hh}}};
-	for (auto &pt : outline)
-		pt = ImVec2(center.x + pt.x * c - pt.y * s, center.y + pt.x * s + pt.y * c);
+	const bool mirrored = m_boardState.GetFootprintOffset(part.original_name).mirrored;
+	for (auto &pt : outline) {
+		const float x = mirrored ? -pt.x : pt.x;
+		pt = ImVec2(center.x + x * c - pt.y * s, center.y + x * s + pt.y * c);
+	}
 	if (!IsValidOutline(outline)) return false;
 
 	part.centerpoint = center;
@@ -87,6 +91,7 @@ bool BoardView::RebuildComponentOutline(Component &part, float width, float heig
 	}
 	part.outline_done = true;
 	part.saved_size_applied = true;
+	part.resizeWidthEdge = 0;
 	return true;
 }
 
@@ -195,10 +200,10 @@ void BoardView::ComponentRepairDialog() {
 	if (const char *issue = ComponentGeometryIssue(*target)) ImGui::TextWrapped("%s", issue);
 	ImGui::TextWrapped("Rebuild the outline around the component's location. Pins and nets stay as they are.");
 	ImGui::SetNextItemWidth(DPIF(120));
-	if (ImGui::InputFloat("Width (mils)", &m_componentRepairWidth, 0.f, 0.f, "%.2f"))
+	if (LengthInputs::InputMm("Width (mm)", m_componentRepairWidth))
 		m_componentRepairFailed = false;
 	ImGui::SetNextItemWidth(DPIF(120));
-	if (ImGui::InputFloat("Height (mils)", &m_componentRepairHeight, 0.f, 0.f, "%.2f"))
+	if (LengthInputs::InputMm("Height (mm)", m_componentRepairHeight))
 		m_componentRepairFailed = false;
 	if (m_componentRepairFailed) ImGui::TextWrapped("Could not rebuild or save the footprint.");
 

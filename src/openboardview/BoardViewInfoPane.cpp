@@ -9,6 +9,7 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
+#include <SDL.h>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -17,9 +18,29 @@
 #include <memory>
 #include <map>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
+
+static std::vector<std::string> ManufacturerNames(const BoardState &state) {
+	static const char *const common[] = {
+	    "Analog Devices", "AVX", "Bourns", "Broadcom", "Diodes Incorporated", "Infineon",
+	    "Intel", "KEMET", "KYOCERA AVX", "Littelfuse", "Maxim Integrated", "Microchip",
+	    "Molex", "Monolithic Power Systems", "Murata", "Nexperia", "Nichicon", "NXP",
+	    "onsemi", "Panasonic", "Renesas", "ROHM", "Samsung Electro-Mechanics",
+	    "Skyworks", "STMicroelectronics", "Taiyo Yuden", "TDK", "TE Connectivity",
+	    "Texas Instruments", "Toshiba", "Vishay", "Würth Elektronik", "Yageo"
+	};
+	auto alphabetical = [](const std::string &a, const std::string &b) { return SDL_strcasecmp(a.c_str(), b.c_str()) < 0; };
+	std::set<std::string, decltype(alphabetical)> names(alphabetical);
+	for (const auto &entry : state.componentSources)
+		if (!entry.second.manufacturer.empty()) names.insert(entry.second.manufacturer);
+	for (const auto &part : state.bomParts)
+		if (!part.metadata.source.manufacturer.empty()) names.insert(part.metadata.source.manufacturer);
+	names.insert(std::begin(common), std::end(common));
+	return {names.begin(), names.end()};
+}
 
 static std::string ShellQuote(const std::string &value) {
 #ifdef _WIN32
@@ -100,9 +121,9 @@ static bool ExtractDatasheetPins(const std::string &path, const std::shared_ptr<
 	return true;
 }
 
-static std::pair<float, float> InfoPaneComponentSize(const std::shared_ptr<Component> &comp,
-                                                     const std::array<ImVec2, 4> &outline) {
-	if (comp->outline_done) {
+std::pair<float, float> BoardView::ComponentFootprintSize(const Component &part) const {
+	if (part.outline_done) {
+		const auto outline = ComponentDisplayOutline(part);
 		float axisX = 0.f, axisY = 0.f, axisLen = 0.f;
 		for (size_t i = 0; i < outline.size(); ++i) {
 			const ImVec2 &a = outline[i];
@@ -127,9 +148,9 @@ static std::pair<float, float> InfoPaneComponentSize(const std::shared_ptr<Compo
 
 	// Outlines are generated lazily during board drawing. Estimate from pad positions
 	// until one exists, and include pad diameters so single-pin components have a size.
-	if (comp->pins.empty()) return {0.f, 0.f};
+	if (part.pins.empty()) return {0.f, 0.f};
 	float minX = FLT_MAX, maxX = -FLT_MAX, minY = FLT_MAX, maxY = -FLT_MAX;
-	for (const auto &pin : comp->pins) {
+	for (const auto &pin : part.pins) {
 		if (!pin) continue;
 		float radius = std::max(0.f, pin->diameter);
 		minX = std::min(minX, pin->position.x - radius);
@@ -160,7 +181,7 @@ void BoardView::RebuildSizeBuckets() {
 	buckets.clear();
 	for (const auto &component : m_board->Components()) {
 		if (!component) continue;
-		auto size = InfoPaneComponentSize(component, ComponentDisplayOutline(*component));
+		auto size = ComponentFootprintSize(*component);
 		if (size.first <= 0.f || size.second <= 0.f) {
 			auto bucket = std::find_if(buckets.begin(), buckets.end(), [](const ComponentSizeBucket &entry) {
 				return entry.label == "Unmeasured";
@@ -202,7 +223,7 @@ void BoardView::RebuildSizeBuckets() {
 		});
 		if (bucket == buckets.end()) {
 			char label[80];
-			snprintf(label, sizeof(label), "Other (%.1f x %.1f mil)", size.first, size.second);
+			snprintf(label, sizeof(label), "Other (%.3f x %.3f mm)", size.first * 0.0254f, size.second * 0.0254f);
 			buckets.push_back({label, size.first, size.second, false, {}});
 			bucket = buckets.end() - 1;
 		}
@@ -274,7 +295,7 @@ void BoardView::ShowComponentsBySize() {
 						SetTarget(component->pins[0]->position.x, component->pins[0]->position.y);
 					m_needsRedraw = true;
 				}
-				auto currentSize = InfoPaneComponentSize(component, ComponentDisplayOutline(*component));
+				auto currentSize = ComponentFootprintSize(*component);
 				if (bucket.standard &&
 				    !ComponentSizeMatches(currentSize.first, currentSize.second, bucket.width, bucket.height, 0.003f)) {
 					ImGui::SameLine();
@@ -334,6 +355,24 @@ void BoardView::ShowInfoPane(void) {
 		m_dragging_token = 0;
 	}
 
+	if (ImGui::BeginTabBar("##infoTabs")) {
+		if (ImGui::BeginTabItem("Component Info")) {
+			if (ImGui::BeginChild("##componentInfo")) ShowComponentInfo();
+			ImGui::EndChild();
+			ImGui::EndTabItem();
+		}
+		if (ImGui::BeginTabItem("BOM")) {
+			if (ImGui::BeginChild("##bom")) ShowBOMPane();
+			ImGui::EndChild();
+			ImGui::EndTabItem();
+		}
+		ImGui::EndTabBar();
+	}
+	ImGui::End();
+	ImGui::PopStyleVar();
+}
+
+void BoardView::ShowComponentInfo() {
 	auto part = m_componentInfo.component.lock();
 	const bool hasSelection = !m_partHighlighted.empty();
 	if (hasSelection) {
@@ -380,13 +419,9 @@ void BoardView::ShowInfoPane(void) {
 			obvconfig.WriteBool("infoPanelSelectPartsOnNet", config.infoPanelSelectPartsOnNet);
 		}
 	}
-
-	ImGui::End();
-	ImGui::PopStyleVar();
 }
 
 void BoardView::ShowComponentDetails(const std::shared_ptr<Component> &part) {
-	const auto type = part->component_type;
 	const auto &original = part->original_name;
 	const bool focus = ImGui::SmallButton(part->name.c_str());
 	ImGui::SameLine();
@@ -403,43 +438,64 @@ void BoardView::ShowComponentDetails(const std::shared_ptr<Component> &part) {
 			SetTarget(part->pins.front()->position.x, part->pins.front()->position.y);
 		m_needsRedraw = true;
 	}
-	ImGui::TextWrapped("%s · %s", GetTypeEntry(type).displayName, part->mount_type_str().c_str());
+	ImGui::TextWrapped("%s · %s", GetTypeEntry(part->component_type).displayName, part->mount_type_str().c_str());
+	if (!part->is_dummy()) {
+		if (ImGui::Button("Export Subgraph")) {
+			const std::string json = BuildSubgraphJSON(part);
+			m_componentInfo.subgraphExportStatus = SDL_SetClipboardText(json.c_str()) == 0
+			    ? "Subgraph JSON copied." : "Could not copy subgraph JSON to the clipboard.";
+		}
+		ImGui::SetItemTooltip("Copy nearby circuit connectivity as JSON.");
+		if (m_componentInfo.subgraphExportStatus) ImGui::TextWrapped("%s", m_componentInfo.subgraphExportStatus);
+	}
+	if (!part->is_dummy() && part->component_type != kComponentTypeTestPad) ShowBOMControls(part);
+	const auto type = part->component_type;
 	auto package = m_boardState.componentPackages.find(original);
 	if (package != m_boardState.componentPackages.end()) ImGui::TextWrapped("Package %s", package->second.c_str());
 	if (part->is_dummy() || type == kComponentTypeTestPad) return;
 
 	auto field = [&](ComponentTextEditor &editor, const char *label, const char *hint, const std::string &saved,
-	                 const std::string &scope, const std::function<bool(const std::string &)> &save) {
+	                 const std::string &scope, const std::function<bool(const std::string &)> &save,
+	                 const std::vector<std::string> *suggestions = nullptr) {
 		editor.Sync({original, scope}, saved);
-		if (TextFieldWithApply(label, hint, editor.draft, saved, true, editor.error)) {
+		if (TextFieldWithApply(label, hint, editor.draft, saved, true, editor.error, suggestions)) {
 			if (save(editor.draft)) editor = {};
 			else editor.error = "Could not save this field.";
 		}
 		if (editor.error) ImGui::TextWrapped("%s", editor.error);
 	};
 
-	const auto &revision = m_boardState.activeRevision;
-	const auto &boardValue = m_boardState.GetAssignedComponentMeasurement(original, "");
-	const char *valueLabel = "Value";
-	std::string valueHint;
-	switch (type) {
-		case kComponentTypeResistor: valueLabel = "Resistance"; valueHint = "e.g. 10 kΩ"; break;
-		case kComponentTypeCapacitor: valueLabel = "Capacitance"; valueHint = "e.g. 100 nF"; break;
-		case kComponentTypeInductor:
-		case kComponentTypeRFInductor: valueLabel = "Inductance"; valueHint = "e.g. 2.2 µH"; break;
-		case kComponentTypeFerriteBead: valueLabel = "Impedance"; valueHint = "e.g. 600 Ω at 100 MHz"; break;
-		case kComponentTypeFuse: valueLabel = "Current rating"; valueHint = "e.g. 2 A"; break;
-		case kComponentTypeCrystal: valueLabel = "Frequency"; valueHint = "e.g. 32 MHz"; break;
-		default: break;
+	if (SupportsComponentValue(type)) {
+		const auto &revision = m_boardState.activeRevision;
+		const auto &boardValue = m_boardState.GetAssignedComponentMeasurement(original, "");
+		const char *valueLabel = "Value";
+		std::string valueHint;
+		switch (type) {
+			case kComponentTypeResistor: valueLabel = "Resistance"; valueHint = "e.g. 10 kΩ"; break;
+			case kComponentTypeCapacitor: valueLabel = "Capacitance"; valueHint = "e.g. 100 nF"; break;
+			case kComponentTypeInductor:
+			case kComponentTypeRFInductor: valueLabel = "Inductance"; valueHint = "e.g. 2.2 µH"; break;
+			case kComponentTypeFerriteBead: valueLabel = "Impedance"; valueHint = "e.g. 600 Ω at 100 MHz"; break;
+			case kComponentTypeFuse: valueLabel = "Current rating"; valueHint = "e.g. 2 A"; break;
+			case kComponentTypeCrystal: valueLabel = "Frequency"; valueHint = "e.g. 32 MHz"; break;
+			default: break;
+		}
+		if (!revision.empty()) {
+			ImGui::TextDisabled("Value for %s", revision.c_str());
+			if (!boardValue.empty()) valueHint = "Board default: " + boardValue;
+		}
+		field(m_componentInfo.value, valueLabel, valueHint.c_str(), m_boardState.GetAssignedComponentMeasurement(original, revision), revision,
+		    [&](const std::string &value) { return ChangeComponentValue(*part, revision, NormalizeMeasurement(value, type)); });
 	}
-	if (!revision.empty()) {
-		ImGui::TextDisabled("Value for %s", revision.c_str());
-		if (!boardValue.empty()) valueHint = "Board default: " + boardValue;
+	if (m_componentInfo.manufacturerNames.empty() || m_componentInfo.sourceVersion != m_searchDetailsVersion ||
+	    m_componentInfo.bomCount != m_boardState.bomParts.size()) {
+		m_componentInfo.manufacturerNames = ManufacturerNames(m_boardState);
+		m_componentInfo.sourceVersion = m_searchDetailsVersion;
+		m_componentInfo.bomCount = m_boardState.bomParts.size();
 	}
-	field(m_componentInfo.value, valueLabel, valueHint.c_str(), m_boardState.GetAssignedComponentMeasurement(original, revision), revision,
-	    [&](const std::string &value) { return ChangeComponentValue(*part, revision, NormalizeMeasurement(value, type)); });
-	field(m_componentInfo.manufacturer, "Manufacturer", "", part->manufacturer, "",
-	    [&](const std::string &value) { return ChangeComponentSource(part, {value, part->part_number}); });
+	field(m_componentInfo.manufacturer, "Manufacturer", "e.g. Murata", part->manufacturer, "",
+	    [&](const std::string &value) { return ChangeComponentSource(part, {value, part->part_number}); },
+	    &m_componentInfo.manufacturerNames);
 	field(m_componentInfo.partNumber, "Part number", part->mfgcode.c_str(), part->part_number, "",
 	    [&](const std::string &value) { return ChangeComponentSource(part, {part->manufacturer, value}); });
 	if (type == kComponentTypeIC || !part->ic_name.empty()) {
@@ -466,8 +522,7 @@ void BoardView::ShowComponentPins(const std::shared_ptr<Component> &part) {
 	const float rows = static_cast<float>(std::min<size_t>(part->pins.size(), 20));
 	if (rows > 0.f && ImGui::BeginListBox("##pins", ImVec2(-FLT_MIN, rows * ImGui::GetTextLineHeightWithSpacing() + 8.f))) {
 		for (const auto &pin : part->pins) {
-			const char *groundType = pin->net && pin->net->is_ground ? (pin->net->is_analog_ground ? "[AGND] " : "[GND] ") : "";
-			const std::string label = pin->name + "  " + groundType + (pin->net ? pin->net->name : "");
+			const std::string label = pin->name + "  " + (pin->net ? pin->net->name : "");
 			ImGui::PushID(pin.get());
 			if (ImGui::Selectable(label.c_str(), pin == m_pinSelected)) {
 				ClearAllHighlights();

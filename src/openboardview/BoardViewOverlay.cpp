@@ -28,6 +28,7 @@ namespace {
 	    {BoardView::SidebarView::Parts, "Part List###parts", "Part\nList###parts", "##partList"},
 	    {BoardView::SidebarView::Nets, "Net List###nets", "Net\nList###nets", "##netList"},
 	    {BoardView::SidebarView::ComponentsBySize, "Components By Size###sizes", "Components\nBy Size###sizes", "##componentsBySize"},
+	    {BoardView::SidebarView::Issues, "Issues###issues", "Issues###issues", "##issues"},
 	};
 	constexpr size_t sidebarTabCount = sizeof(sidebarTabs) / sizeof(sidebarTabs[0]);
 	constexpr float sidebarButtonSpacing = 1.f;
@@ -50,27 +51,30 @@ void BoardView::ShowNetList() {
 		    ClearAllHighlights();
 		    m_pinHighlighted = net.pins;
 
-		    const bool hasVisiblePin = std::any_of(net.pins.begin(), net.pins.end(),
-		        [this](const std::shared_ptr<Pin> &pin) { return pin && BoardElementIsVisible(pin); });
-		    if (!hasVisiblePin && std::any_of(net.pins.begin(), net.pins.end(), [this](const std::shared_ptr<Pin> &pin) {
-			        return pin && pin->board_side == (m_current_side ^ 1) &&
-			               ComponentIsPresentInActiveRevision(pin->GetComponent().get());
-		        }))
-			    FlipBoard(1);
+		    std::shared_ptr<Pin> target;
+		    for (const auto &pin : net.pins) {
+			    if (!pin || !std::isfinite(pin->position.x) || !std::isfinite(pin->position.y)) continue;
+			    const auto part = pin->GetComponent();
+			    if (!part || !ComponentIsPresentInActiveRevision(part.get())) continue;
+			    if (pin->board_side == m_current_side || pin->board_side == kBoardSideBoth) {
+				    target = pin;
+				    break;
+			    }
+			    if (!target) target = pin;
+		    }
+		    if (!target) return;
+		    if (!BoardElementIsVisible(target)) FlipBoard(1);
 
-		    CenterZoomNet(net, false);
+		    if (config.infoPanelCenterZoomNets) {
+			    const float testPadRadius = DefaultTestPadOutlineSize(*target->GetComponent()) * 0.5f;
+			    float radius = testPadRadius > 0.f ? testPadRadius : target->diameter;
+			    if (radius <= 0.f) radius = m_pinDiameter * 0.5f;
+			    m_scale = std::max(m_scale, DPIF(18.f) / radius);
+		    }
+		    SetTarget(target->position.x, target->position.y);
+		    m_needsRedraw = true;
 	    },
 	    [this](const Net &net) { OpenNetRename(net, net.name); },
-	    [this](const std::string &original) -> std::string {
-		    auto it = m_boardState.netVoltages.find(original);
-		    if (it == m_boardState.netVoltages.end()) return "";
-		    const auto &ve = it->second;
-		    char buf[64];
-		    std::string exp_s = ve.has_expected ? (snprintf(buf, sizeof(buf), "%gV", ve.expected), std::string(buf)) : "?";
-		    std::string act_s = ve.has_actual   ? (snprintf(buf, sizeof(buf), "%gV", ve.actual),   std::string(buf)) : "?";
-		    if (!ve.has_expected && !ve.has_actual) return "";
-		    return exp_s + " / " + act_s;
-	    },
 	    [this](const std::string &original, const std::string &display) {
 		    m_voltageDialogNetOriginal = original;
 		    m_voltageDialogNetDisplay  = display;
@@ -90,38 +94,42 @@ void BoardView::ShowNetList() {
 		    }
 		    m_showVoltageDialog = true;
 	    }));
-	m_netList->Draw(m_board.get(), m_netListVersion);
+	m_netList->Draw(m_board.get(), m_boardState, m_netListVersion);
+}
+
+void BoardView::FocusSidebarComponent(const std::shared_ptr<Component> &part) {
+	ClearAllHighlights();
+	m_partHighlighted.push_back(part);
+	part->visualmode = part->CVMSelected;
+	if (!BoardElementIsVisible(part)) FlipBoard();
+	if (part->centerpoint.x && part->centerpoint.y) {
+		ImVec2 psz;
+
+		/*
+		 * Check to see if we need to zoom BACK a bit to fit the part in to view
+		 */
+		const auto outline = ComponentDisplayOutline(*part);
+		psz = ImVec2(abs(outline[2].x - outline[0].x) * m_scale / m_board_surface.x,
+		         abs(outline[2].y - outline[0].y) * m_scale / m_board_surface.y);
+		if ((psz.x > 1) || (psz.y > 1)) {
+			if (psz.x > psz.y) {
+				m_scale /= (config.partZoomScaleOutFactor * psz.x);
+			} else {
+				m_scale /= (config.partZoomScaleOutFactor * psz.y);
+			}
+		}
+
+		SetTarget(part->centerpoint.x, part->centerpoint.y);
+	} else if (!part->pins.empty()) {
+		SetTarget(part->pins[0]->position.x, part->pins[0]->position.y);
+	}
+	m_needsRedraw = 1;
 }
 
 void BoardView::ShowPartList() {
 	if (!m_partList) m_partList.reset(new PartList(
 	    [this](std::shared_ptr<Component> part) {
-		    ClearAllHighlights();
-		    m_partHighlighted.push_back(part);
-		    part->visualmode = part->CVMSelected;
-		    if (!BoardElementIsVisible(part)) FlipBoard();
-		    if (part->centerpoint.x && part->centerpoint.y) {
-			    ImVec2 psz;
-
-			    /*
-			     * Check to see if we need to zoom BACK a bit to fit the part in to view
-			     */
-			    const auto outline = ComponentDisplayOutline(*part);
-			    psz = ImVec2(abs(outline[2].x - outline[0].x) * m_scale / m_board_surface.x,
-			                 abs(outline[2].y - outline[0].y) * m_scale / m_board_surface.y);
-			    if ((psz.x > 1) || (psz.y > 1)) {
-				    if (psz.x > psz.y) {
-					    m_scale /= (config.partZoomScaleOutFactor * psz.x);
-				    } else {
-					    m_scale /= (config.partZoomScaleOutFactor * psz.y);
-				    }
-			    }
-
-			    SetTarget(part->centerpoint.x, part->centerpoint.y);
-		    } else if (!part->pins.empty()) {
-			    SetTarget(part->pins[0]->position.x, part->pins[0]->position.y);
-		    }
-		    m_needsRedraw = 1;
+		    FocusSidebarComponent(part);
 	    },
 	    [this](const std::shared_ptr<Component> &component) {
 		    OpenComponentContextMenu(component, ComponentEditorFocus::Name);
@@ -131,8 +139,36 @@ void BoardView::ShowPartList() {
 	    },
 	    [this](const Component &component) {
 		    ChangeComponentValue(component, m_boardState.activeRevision, "");
-	    }));
+	    },
+	    [this](const std::shared_ptr<Component> &component) { DeleteComponent(component); },
+	    [this](const Component &component, ComponentVisibilityAction action) { ChangeComponentVisibility(component, action); }));
 	m_partList->Draw(m_board.get(), m_boardState, m_partListVersion);
+}
+
+void BoardView::ShowIssues() {
+	ImGui::TextWrapped("Two-terminal components on the same net");
+	bool foundIssue = false;
+	for (const auto &part : m_board->Components()) {
+		if (!part || part->is_dummy() || part->component_type == kComponentTypeTestPad || part->pins.size() != 2)
+			continue;
+		const auto &first = part->pins[0];
+		const auto &second = part->pins[1];
+		if (!first || !second || !first->net || first->net != second->net) continue;
+		const auto &net = *first->net;
+		if (net.original_name == "UNCONNECTED" || SDL_strcasecmp(net.name.c_str(), "NC") == 0)
+			continue;
+		if (!ComponentIsPresentInActiveRevision(part.get()) ||
+		    m_boardState.GetComponentState(part->original_name, m_boardState.activeRevision) == BoardState::COPPER_BYPASSED)
+			continue;
+
+		foundIssue = true;
+		ImGui::PushID(part.get());
+		const std::string label = part->name + " — " + net.name;
+		if (ImGui::Selectable(label.c_str(), contains(part, m_partHighlighted))) FocusSidebarComponent(part);
+		if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) OpenComponentContextMenu(part, ComponentEditorFocus::Default);
+		ImGui::PopID();
+	}
+	if (!foundIssue) ImGui::TextDisabled("No matching components.");
 }
 
 void BoardView::UpdateBoardSurface(const ImVec2 &displaySize) {
@@ -186,6 +222,7 @@ void BoardView::ShowSidebar() {
 					case SidebarView::Parts: ShowPartList(); break;
 					case SidebarView::Nets: ShowNetList(); break;
 					case SidebarView::ComponentsBySize: ShowComponentsBySize(); break;
+					case SidebarView::Issues: ShowIssues(); break;
 				}
 			}
 		}

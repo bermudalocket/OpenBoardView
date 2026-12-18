@@ -1,5 +1,6 @@
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
+#include "BoardViewStickyTypes.h"
 #include "Board.h"
 #include "BoardState.h"
 #include "GUI/DPI.h"
@@ -24,12 +25,161 @@
 #endif
 
 namespace {
-	struct StickyTypeEntry { const char *label; const char *prefix; };
-	constexpr StickyTypeEntry kStickyTypes[] = {
-		{"R", "R"}, {"C", "C"}, {"L", "L"}, {"D", "D"}, {"IC", "U"},
-		{"Q", "Q"}, {"Y", "Y"}, {"FL", "FL"}, {"TP", "TP"}, {"DNP", nullptr},
-	};
-	constexpr int kNumStickyTypes = sizeof(kStickyTypes) / sizeof(kStickyTypes[0]);
+bool IsBallGridPackage(const BoardState &state, const Component &part, const std::string &package) {
+	for (size_t i = 0; i + 2 < package.size(); ++i) {
+		if ((package[i] == 'B' || package[i] == 'b') &&
+		    (package[i + 1] == 'G' || package[i + 1] == 'g') &&
+		    (package[i + 2] == 'A' || package[i + 2] == 'a')) return true;
+	}
+	for (const auto &bga : state.userBGAs)
+		if (bga.name == part.original_name) return true;
+
+	// Many board files supply ball identifiers without a package designation.
+	return !part.pins.empty() && std::all_of(part.pins.begin(), part.pins.end(), [](const std::shared_ptr<Pin> &pin) {
+		const auto &number = pin->use_board_pad_name && !pin->original_name.empty()
+		    ? pin->original_name : pin->original_number;
+		const auto digit = number.find_first_not_of("ABCDEFGHJKLMNPRTUVWY");
+		return digit != 0 && digit != std::string::npos && number[digit] >= '1' && number[digit] <= '9' &&
+		    number.find_first_not_of("0123456789", digit) == std::string::npos;
+	});
+}
+
+struct PackageResizeHandles {
+	std::array<ImVec2, 4> corners;
+	int hot = -1;
+	bool visible = false;
+	bool preview = false;
+	ImVec2 previewSize;
+
+	// Even handles are corners. Each odd handle bisects the following edge.
+	static constexpr int handleCount = 8;
+	ImVec2 Position(int handle) const {
+		const auto &a = corners[handle / 2];
+		if (handle % 2 == 0) return a;
+		const auto &b = corners[(handle / 2 + 1) % 4];
+		return {(a.x + b.x) * .5f, (a.y + b.y) * .5f};
+	}
+
+	ImGuiMouseCursor Cursor(int handle) const {
+		const ImVec2 p = Position(handle), opposite = Position((handle + 4) % handleCount);
+		const float dx = p.x - opposite.x, dy = p.y - opposite.y;
+		if (handle % 2 == 1) {
+			// Snap the edge normal to the nearest available resize cursor (45-degree steps).
+			const float tangent = 0.41421356f; // tan(22.5 degrees)
+			if (std::fabs(dy) <= std::fabs(dx) * tangent) return ImGuiMouseCursor_ResizeEW;
+			if (std::fabs(dx) <= std::fabs(dy) * tangent) return ImGuiMouseCursor_ResizeNS;
+		}
+		return dx * dy >= 0.f ? ImGuiMouseCursor_ResizeNWSE : ImGuiMouseCursor_ResizeNESW;
+	}
+
+	bool HandleInput(BoardView &view) {
+		if (view.m_partHighlighted.size() != 1 || view.m_placingComponent || view.m_componentMoveActive ||
+		    view.m_padMoveActive || view.m_stickyAlignPins || view.m_stickyDeletePin ||
+		    view.m_stickyQuickResolve || view.m_stickySetNet || view.m_padConnectionStart ||
+		    view.m_stickyTypeIdx >= 0 || view.m_dragging_token != 0)
+			return false;
+		const auto part = view.m_partHighlighted.front();
+		if (!part || part->is_dummy() || !view.BoardElementIsVisible(part) || !view.ComponentOutlineIsValid(*part))
+			return false;
+
+		visible = true;
+		corners = view.ComponentDisplayOutline(*part);
+		for (auto &point : corners) point = view.CoordToScreen(point.x, point.y);
+		const float radius = DPIF(5.f);
+		ImGui::PushID(part.get());
+		ImGui::PushID("resize");
+		const ImVec2 mouse = ImGui::GetMousePos();
+		float closest = FLT_MAX;
+		// Small footprints have overlapping hit boxes. Prefer the nearest handle until a drag starts.
+		for (int i = 0; i < handleCount; ++i) {
+			if (ImGui::GetActiveID() == ImGui::GetID(i)) {
+				hot = i;
+				break;
+			}
+			const ImVec2 p = Position(i);
+			const float dx = mouse.x - p.x, dy = mouse.y - p.y;
+			const float distance = dx * dx + dy * dy;
+			if (std::fabs(dx) <= radius && std::fabs(dy) <= radius && distance < closest) {
+				closest = distance;
+				hot = i;
+			}
+		}
+		bool consumed = false;
+		if (hot >= 0) {
+			const ImVec2 p = Position(hot);
+			const ImRect hit(ImVec2(p.x - radius, p.y - radius), ImVec2(p.x + radius, p.y + radius));
+			const ImGuiID id = ImGui::GetID(hot);
+			const bool wasActive = ImGui::GetActiveID() == id;
+			bool hovered = false, held = false;
+			if (ImGui::ItemAdd(hit, id, nullptr, ImGuiItemFlags_NoNav))
+				ImGui::ButtonBehavior(hit, id, &hovered, &held, ImGuiButtonFlags_MouseButtonLeft);
+			consumed = held || wasActive;
+			if (hovered || consumed) ImGui::SetMouseCursor(Cursor(hot));
+			if (consumed) {
+				if (!wasActive) view.m_packageResizeCancelled = false;
+				if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::GetIO().AppFocusLost) view.m_packageResizeCancelled = true;
+				const ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+				if (!view.m_packageResizeCancelled && (drag.x != 0.f || drag.y != 0.f))
+					Resize(view, part, drag, held);
+			} else if (hovered) {
+				ImGui::SetItemTooltip(hot % 2 ? "Drag to resize this dimension" : "Drag to resize the package");
+			} else {
+				hot = -1;
+			}
+		}
+		ImGui::PopID();
+		ImGui::PopID();
+		return consumed;
+	}
+
+	void Resize(BoardView &view, const std::shared_ptr<Component> &part, ImVec2 drag, bool held) {
+		const int edge = part->ResizeWidthEdge();
+		const ImVec2 a = corners[edge], b = corners[(edge + 1) % 4], d = corners[(edge + 3) % 4];
+		ImVec2 u(b.x - a.x, b.y - a.y), v(d.x - a.x, d.y - a.y);
+		const float width = std::hypot(u.x, u.y), height = std::hypot(v.x, v.y);
+		if (width <= 0.f || height <= 0.f) return;
+		u = ImVec2(u.x / width, u.y / width);
+		v = ImVec2(v.x / height, v.y / height);
+		// Handle directions in package coordinates, starting at the width edge's first corner.
+		static const ImVec2 directions[] = {{-1,-1}, {0,-1}, {1,-1}, {1,0}, {1,1}, {0,1}, {-1,1}, {-1,0}};
+		const ImVec2 direction = directions[(hot - 2 * edge + handleCount) % handleCount];
+		const float dx = direction.x * (drag.x * u.x + drag.y * u.y);
+		const float dy = direction.y * (drag.x * v.x + drag.y * v.y);
+		// Like a preset resize, keep the package center fixed. Clamp at one mil when crossing it.
+		const float w = std::max(std::min(view.m_scale, width), width + 2.f * dx);
+		const float h = std::max(std::min(view.m_scale, height), height + 2.f * dy);
+		const ImVec2 center((corners[0].x + corners[2].x) * .5f, (corners[0].y + corners[2].y) * .5f);
+		for (int n = 0; n < 4; ++n) {
+			const float x = (n == 1 || n == 2 ? .5f : -.5f) * w;
+			const float y = (n >= 2 ? .5f : -.5f) * h;
+			corners[(edge + n) % 4] = ImVec2(center.x + u.x * x + v.x * y, center.y + u.y * x + v.y * y);
+		}
+		preview = held;
+		previewSize = ImVec2(w / view.m_scale, h / view.m_scale);
+		if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && (w != width || h != height)) {
+			const auto package = view.m_boardState.componentPackages.find(part->original_name);
+			const std::string name = package == view.m_boardState.componentPackages.end() ? "" : package->second;
+			if (!view.DoResizeComponents({part}, previewSize.x, previewSize.y, name, part->name,
+			    IsBallGridPackage(view.m_boardState, *part, name)))
+				view.m_undoRedoError = "Could not save the size of " + part->name + ".";
+		}
+	}
+
+	void Draw(ImDrawList *draw) const {
+		if (!visible) return;
+		const ImU32 color = IM_COL32(75, 190, 255, 255);
+		if (preview) {
+			draw->AddQuad(corners[0], corners[1], corners[2], corners[3], color, DPIF(2.f));
+			ImGui::SetTooltip("%.3f × %.3f mm", previewSize.x * 0.0254f, previewSize.y * 0.0254f);
+		}
+		const float r = DPIF(3.5f);
+		for (int i = 0; i < handleCount; ++i) {
+			const ImVec2 p = Position(i), lo(p.x - r, p.y - r), hi(p.x + r, p.y + r);
+			draw->AddRectFilled(lo, hi, i == hot ? IM_COL32_WHITE : color);
+			draw->AddRect(lo, hi, IM_COL32(20, 40, 55, 255));
+		}
+	}
+};
 }
 
 void BoardView::Update() {
@@ -77,6 +227,7 @@ void BoardView::Update() {
 		ImGuiStyle &ms = ImGui::GetStyle();
 		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ms.FramePadding.x, ms.FramePadding.y + 4.0f));
 	}
+	m_hoveredDaughterboardOutline = 0;
 	if (ImGui::BeginMainMenuBar()) {
 		// Restore original FramePadding after BeginMainMenuBar has captured the
 		// taller bar height — items inside use the original padding, not the expanded one.
@@ -98,8 +249,10 @@ void BoardView::Update() {
 		FineTuneDialog();
 		RevisionDialog();
 
+		bool newBoard = false;
 		bool exportBoard = false;
 		if (ImGui::BeginMenu("File v")) {
+			newBoard = ImGui::MenuItem("New Board...");
 			if (ImGui::MenuItem("Open", keybindings.getKeyNames("Open").c_str())) {
 				open_file = true;
 			}
@@ -125,8 +278,10 @@ void BoardView::Update() {
 			}
 
 			if (ImGui::MenuItem("Add Component...", nullptr, false,
-			                    m_validBoard && !m_placingComponent && !m_componentMoveActive && !m_padMoveActive))
+			                    m_validBoard && !m_placingComponent && !m_componentMoveActive && !m_padMoveActive &&
+			                    !m_drawingDaughterboardOutline && !m_transformingDaughterboardOutline))
 				StartAddComponent();
+			if (m_validBoard && ImGui::MenuItem("Reference Shapes...")) m_referenceShapeWindow = true;
 			if (m_validBoard && ImGui::MenuItem("Board Revisions...")) m_showRevisionDialog = true;
 
 			ImGui::Separator();
@@ -143,6 +298,8 @@ void BoardView::Update() {
 			}
 			ImGui::EndMenu();
 		}
+		if (newBoard) OpenNewBoardDialog();
+		NewBoardDialog();
 		if (exportBoard) {
 			m_boardExportPath = m_lastFileOpenName + ".json";
 			m_boardExportStatus.clear();
@@ -151,20 +308,22 @@ void BoardView::Update() {
 		}
 		BoardExportDialog();
 		if (m_validBoard) {
-			ImGui::BeginDisabled(m_placingComponent || m_componentMoveActive || m_padMoveActive);
+			ImGui::BeginDisabled(m_placingComponent || m_componentMoveActive || m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline);
 			if (ImGui::Button("Add Component")) StartAddComponent();
 			ImGui::EndDisabled();
 		}
 		AddComponentDialog();
+		StickyNetDialog();
+		if (m_validBoard) ReferenceShapeControls();
 		if (m_validBoard && ImGui::BeginMenu(m_boardState.activeRevision.empty() ? "Revision: All" :
 		                                      ("Revision: " + m_boardState.activeRevision).c_str())) {
 			if (ImGui::MenuItem("All revisions", nullptr, m_boardState.activeRevision.empty())) {
-				m_boardState.SetActiveRevision("");
+				SetActiveBoardRevision("");
 				m_needsRedraw = true;
 			}
 			for (const auto &revision : m_boardState.revisions) {
 				if (ImGui::MenuItem(revision.c_str(), nullptr, m_boardState.activeRevision == revision)) {
-					m_boardState.SetActiveRevision(revision);
+					SetActiveBoardRevision(revision);
 					m_needsRedraw = true;
 				}
 			}
@@ -188,6 +347,7 @@ void BoardView::Update() {
 			if (ImGui::MenuItem("Mirror Board", keybindings.getKeyNames("Mirror").c_str())) {
 				Mirror();
 			}
+			if (m_validBoard) DaughterboardOutlineMenu();
 
 			ImGui::Separator();
 			if (MenuItemWithCheckbox("Show FPS", {}, config.showFPS)) {
@@ -250,6 +410,8 @@ void BoardView::Update() {
 				m_sidebarView = SidebarView::Nets;
 			if (ImGui::MenuItem("Components By Size", nullptr, m_sidebarView == SidebarView::ComponentsBySize))
 				m_sidebarView = SidebarView::ComponentsBySize;
+			if (ImGui::MenuItem("Issues", nullptr, m_sidebarView == SidebarView::Issues))
+				m_sidebarView = SidebarView::Issues;
 
 
 			ImGui::EndMenu();
@@ -274,8 +436,14 @@ void BoardView::Update() {
 					m_stickyTypeIdx = -1;
 				ImGui::Separator();
 				for (int i = 0; i < kNumStickyTypes; i++) {
-					if (ImGui::MenuItem(kStickyTypes[i].label, nullptr, m_stickyTypeIdx == i))
+					if (ImGui::MenuItem(kStickyTypes[i].label, nullptr, m_stickyTypeIdx == i)) {
 						m_stickyTypeIdx = (m_stickyTypeIdx == i) ? -1 : i;
+						m_stickyAlignPins = false;
+						m_stickyDeletePin = false;
+						m_stickyQuickResolve = false;
+						m_stickySetNet = false;
+						m_padConnectionStart.reset();
+					}
 				}
 				ImGui::EndMenu();
 			}
@@ -289,6 +457,63 @@ void BoardView::Update() {
 		const float kToolbarFrameYOffset = 8.0f;
 		auto centerFrameItem = [&]() { ImGui::SetCursorPosY(ImGui::GetCursorPosY() + kToolbarFrameYOffset); };
 
+		ImGui::SameLine();
+		centerFrameItem();
+		ImGui::BeginDisabled(!m_validBoard);
+		if (ImGui::Checkbox("Align Pins", &m_stickyAlignPins) && m_stickyAlignPins) {
+			m_stickyTypeIdx = -1;
+			m_stickyDeletePin = false;
+			m_stickyQuickResolve = false;
+			m_stickySetNet = false;
+			m_padConnectionStart.reset();
+		}
+		ImGui::SetItemTooltip("Click a component with two or more pins or drag a box to align pins. Middle-drag to pan.");
+		ImGui::EndDisabled();
+
+		ImGui::SameLine();
+		centerFrameItem();
+		ImGui::BeginDisabled(!m_validBoard || m_placingComponent || m_componentMoveActive ||
+		    m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline);
+		if (ImGui::Checkbox("Delete Pin", &m_stickyDeletePin) && m_stickyDeletePin) {
+			m_stickyTypeIdx = -1;
+			m_stickyAlignPins = false;
+			m_stickyQuickResolve = false;
+			m_stickySetNet = false;
+			m_stickyBoxSelecting = false;
+			m_padConnectionStart.reset();
+		}
+		ImGui::SetItemTooltip("Click pins to delete them. Press Esc to exit.");
+		ImGui::EndDisabled();
+
+		ImGui::SameLine();
+		centerFrameItem();
+		ImGui::BeginDisabled(!m_validBoard || m_placingComponent || m_componentMoveActive ||
+		    m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline);
+		if (ImGui::Checkbox("Quick Resolve", &m_stickyQuickResolve)) {
+			m_undoRedoError.clear();
+			if (m_stickyQuickResolve) {
+				m_stickyTypeIdx = -1;
+				m_stickyAlignPins = false;
+				m_stickyDeletePin = false;
+				m_stickySetNet = false;
+				m_stickyBoxSelecting = false;
+				m_padConnectionStart.reset();
+			}
+		}
+		ImGui::SetItemTooltip("Click a pin with a net to resolve its temporary connections. Press Esc to exit.");
+		ImGui::EndDisabled();
+
+		ImGui::SameLine();
+		centerFrameItem();
+		ImGui::BeginDisabled(!m_validBoard || m_placingComponent || m_placingReferenceShape ||
+		    m_componentMoveActive || m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline);
+		if (ImGui::Button(m_stickySetNet ? "Stop Set Net" : "Set Net...")) {
+			if (m_stickySetNet) m_stickySetNet = false;
+			else m_showStickyNetDialog = true;
+		}
+		ImGui::SetItemTooltip("Choose a net, then click pins to assign it repeatedly.");
+		ImGui::EndDisabled();
+
 		// ── undo/redo ───────────────────────────────────────────────────────
 		ImGui::SameLine();
 		ImGui::Dummy(ImVec2(DPI(8), 1));
@@ -298,14 +523,14 @@ void BoardView::Update() {
 		ImGui::Dummy(ImVec2(DPI(4), 1));
 		ImGui::SameLine();
 		centerFrameItem();
-		ImGui::BeginDisabled(m_undoStack.empty());
+		ImGui::BeginDisabled(m_undoStack.empty() || m_transformingDaughterboardOutline);
 		if (ImGui::Button("Undo")) Undo();
 		ImGui::EndDisabled();
 		if (!m_undoStack.empty() && ImGui::IsItemHovered())
 			ImGui::SetTooltip("Undo: %s", m_undoStack.back().label.c_str());
 		ImGui::SameLine();
 		centerFrameItem();
-		ImGui::BeginDisabled(m_redoStack.empty());
+		ImGui::BeginDisabled(m_redoStack.empty() || m_transformingDaughterboardOutline);
 		if (ImGui::Button("Redo")) Redo();
 		ImGui::EndDisabled();
 		if (!m_redoStack.empty() && ImGui::IsItemHovered())
@@ -489,10 +714,24 @@ void BoardView::Update() {
 	ImGui::SetNextWindowPos(ImVec2(0, io.DisplaySize.y - m_status_height));
 	ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, m_status_height));
 	ImGui::Begin("status", nullptr, flags | ImGuiWindowFlags_NoFocusOnAppearing);
-	if (m_placingComponent) {
+	if (m_placingReferenceShape) {
+		ImGui::TextUnformatted("Click to place reference shape. Esc or right-click to cancel.");
+	} else if (m_placingComponent) {
 		ComponentPlacementControls();
 	} else if (!m_undoRedoError.empty()) {
 		ImGui::TextUnformatted(m_undoRedoError.c_str());
+	} else if (m_padConnectionStart) {
+		const auto owner = m_padConnectionStart->GetComponent();
+		ImGui::Text("Connection from %s pad %s. Click another pad or press Esc to cancel.",
+		            owner ? owner->name.c_str() : "", m_padConnectionStart->number.c_str());
+	} else if (m_stickyAlignPins) {
+		ImGui::TextUnformatted("Align Pins active. Click a component with two or more pins or drag a box.");
+	} else if (m_stickyDeletePin) {
+		ImGui::TextUnformatted("Delete Pin active. Click pins to delete them. Esc to exit.");
+	} else if (m_stickySetNet) {
+		ImGui::Text("Set Net: %s. Click pins to assign. Esc to exit.", m_stickyNetOriginal.c_str());
+	} else if (m_stickyQuickResolve) {
+		ImGui::TextUnformatted("Quick Resolve active. Click a pin with a net. Esc to exit.");
 	} else if (m_file && m_board && m_pinSelected) {
 		auto pin = m_pinSelected;
 		if (pin->net) {
@@ -562,14 +801,28 @@ void BoardView::Update() {
 
 	ImGui::Begin("surface", nullptr, draw_surface_flags);
 	if (m_validBoard) {
-		HandleInput();
+		PackageResizeHandles resize;
+		if (HandleReferenceShapeInput()) {}
+		else if (m_drawingDaughterboardOutline || m_transformingDaughterboardOutline) HandleDaughterboardOutlineInput();
+		else if (!resize.HandleInput(*this)) HandleInput();
 		backgroundImage.render(*ImGui::GetWindowDrawList(),
 			CoordToScreen(backgroundImage.x0(), backgroundImage.y0()),
 			CoordToScreen(backgroundImage.x1(), backgroundImage.y1()),
 			m_rotation);
 		DrawBoard();
 		DrawComponentPlacement();
-		if (m_componentMoveActive && m_componentMoving && m_componentMoveSpacingSnap &&
+		DrawReferenceShapes();
+		DrawDaughterboardOutlines(ImGui::GetWindowDrawList());
+		if (m_componentMoveActive && m_dragging_token == 3 && m_componentPadSnapped) {
+			ImDrawList *guide = ImGui::GetWindowDrawList();
+			const auto a = CoordToScreen(m_componentPadGuideFrom.x, m_componentPadGuideFrom.y);
+			const auto b = CoordToScreen(m_componentPadGuideTo.x, m_componentPadGuideTo.y);
+			const ImU32 color = IM_COL32(255, 220, 70, 235);
+			guide->AddLine(a, b, color, 1.5f);
+			guide->AddCircle(a, DPIF(4.f), color);
+			guide->AddCircle(b, DPIF(4.f), color);
+			guide->AddText(ImVec2((a.x + b.x) * 0.5f + DPIF(4.f), (a.y + b.y) * 0.5f), color, "pad align");
+		} else if (m_componentMoveActive && m_componentMoving && m_componentMoveSpacingSnap &&
 		    m_componentMoveSpacingFirst && m_componentMoveSpacingSecond) {
 			ImDrawList *guide = ImGui::GetWindowDrawList();
 			const float offset = 14.f / m_scale;
@@ -616,7 +869,8 @@ void BoardView::Update() {
 				guide->AddText(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), IM_COL32(255, 220, 70, 255), "edge align");
 		}
 		// Draw a small board-axis move gizmo for the selected component.
-		if (!m_componentMoveActive && m_partHighlighted.size() == 1 && m_partHighlighted[0] &&
+		if (!m_stickyAlignPins && !m_stickyDeletePin && !m_stickyQuickResolve && !m_stickySetNet && !m_padConnectionStart && !m_componentMoveActive &&
+		    m_partHighlighted.size() == 1 && m_partHighlighted[0] &&
 		    !ComponentGeometryIssue(*m_partHighlighted[0])) {
 			std::shared_ptr<Component> comp = m_partHighlighted[0];
 			ImDrawList *gizmo = ImGui::GetWindowDrawList();
@@ -630,6 +884,7 @@ void BoardView::Update() {
 			gizmo->AddText(ImVec2(x.x + 4.f, x.y - 8.f), IM_COL32(255, 120, 110, 255), "X");
 			gizmo->AddText(ImVec2(y.x + 4.f, y.y - 8.f), IM_COL32(120, 245, 150, 255), "Y");
 		}
+		resize.Draw(ImGui::GetWindowDrawList());
 		if (m_stickyBoxSelecting) {
 			ImDrawList *sdraw = ImGui::GetWindowDrawList();
 			ImVec2 bmin(std::min(m_stickyBoxStart.x, m_stickyBoxCurrent.x), std::min(m_stickyBoxStart.y, m_stickyBoxCurrent.y));
@@ -651,13 +906,13 @@ void BoardView::Update() {
 			}
 			ImGui::SameLine();
 			if (ImGui::SmallButton("↺ CCW")) {
-				RotateComponentBy(m_componentMoving, -90.f);
+				OrientComponent(m_componentMoving, -90.f, false);
 				m_componentMoveRotation -= 90.f;
 				m_needsRedraw = true;
 			}
 			ImGui::SameLine();
 			if (ImGui::SmallButton("↻ CW")) {
-				RotateComponentBy(m_componentMoving, 90.f);
+				OrientComponent(m_componentMoving, 90.f, false);
 				m_componentMoveRotation += 90.f;
 				m_needsRedraw = true;
 			}
@@ -665,10 +920,11 @@ void BoardView::Update() {
 			if (ImGui::SmallButton("Cancel##movecancel")) {
 				MoveComponentBy(m_componentMoving, -m_componentMoveAccum.x, -m_componentMoveAccum.y);
 				if (m_componentMoveRotation != 0.f)
-					RotateComponentBy(m_componentMoving, -m_componentMoveRotation);
+					OrientComponent(m_componentMoving, -m_componentMoveRotation, false);
 				m_componentMoveAccum    = {0.f, 0.f};
 				m_componentMoveRotation = 0.f;
 				m_componentMoveSnapTarget.reset();
+				m_componentPadSnapped = false;
 				m_componentMoveNeighbors.clear();
 				m_componentMoveEdgeSnaps.clear();
 				m_componentMoveSpacingCandidates.clear();
@@ -704,6 +960,8 @@ void BoardView::Update() {
 	ImGui::End();
 	ImGui::PopStyleColor();
 	ImGui::PopStyleVar();
+
+	if (m_drawingDaughterboardOutline || m_transformingDaughterboardOutline) ShowDaughterboardDrawingControls();
 
 	// Overlay
 	RenderOverlay();

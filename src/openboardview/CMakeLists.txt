@@ -67,9 +67,11 @@ set(SOURCES
 	history.cpp
 	utils.cpp
 	BoardState.cpp
+	BoardStateBOM.cpp
 	BoardView.cpp
 	BoardViewAddComponent.cpp
 	BoardViewBoard.cpp
+	BoardViewBOM.cpp
 	BoardViewContextMenu.cpp
 	BoardViewContextMenuAnnotation.cpp
 	BoardViewContextMenuComponentActions.cpp
@@ -84,10 +86,13 @@ set(SOURCES
 	BoardViewFile.cpp
 	BoardViewInput.cpp
 	BoardViewOverlay.cpp
+	BoardViewReferenceShapes.cpp
+	BoardViewDaughterboards.cpp
 	BoardViewQuickEdit.cpp
 	BoardViewComponentRepair.cpp
 	BoardViewNavigation.cpp
 	BoardViewRendering.cpp
+	BoardViewPinAlignment.cpp
 	BoardViewSearch.cpp
 	BoardViewInfoPane.cpp
 	BoardViewUpdate.cpp

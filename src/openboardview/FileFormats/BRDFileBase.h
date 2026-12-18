@@ -71,6 +71,7 @@ struct BRDPin {
 	double radius    = 0.5f;
 	const char *snum = nullptr;
 	const char *name = nullptr;
+	bool name_is_pad_number = false;
 
 	bool operator<(const BRDPin &p) const // For sorting the vector
 	{

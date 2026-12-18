@@ -1,4 +1,5 @@
 #include "imgui/imgui.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <climits>
@@ -8,6 +9,28 @@
 #include <cstring>
 
 #include "vectorhulls.h"
+
+float MinimumPadPitch(std::vector<ImVec2> points, float limit) {
+	if (points.size() < 2) return limit;
+	// Sweep along the longer axis (including single-row and single-column headers).
+	ImVec2 lo = points.front(), hi = lo;
+	for (const auto &p : points) {
+		if (!std::isfinite(p.x) || !std::isfinite(p.y)) return 0.f;
+		lo.x = std::min(lo.x, p.x); lo.y = std::min(lo.y, p.y);
+		hi.x = std::max(hi.x, p.x); hi.y = std::max(hi.y, p.y);
+	}
+	if (hi.y - lo.y > hi.x - lo.x) for (auto &p : points) std::swap(p.x, p.y);
+	std::sort(points.begin(), points.end(), [](ImVec2 a, ImVec2 b) {
+		return a.x != b.x ? a.x < b.x : a.y < b.y;
+	});
+	for (size_t i = 0; i < points.size(); ++i) {
+		for (size_t j = i + 1; j < points.size() && points[j].x - points[i].x < limit; ++j) {
+			const float dy = points[j].y - points[i].y;
+			if (std::abs(dy) < limit) limit = std::min(limit, std::hypot(points[j].x - points[i].x, dy));
+		}
+	}
+	return limit;
+}
 
 void VHRotateV(double *px, double *py, double ox, double oy, double theta) {
 	double tx, ty, ttx, tty;

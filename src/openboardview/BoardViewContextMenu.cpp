@@ -2,6 +2,7 @@
 #include "BoardView.h"
 #include "GUI/DPI.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,17 +15,9 @@ void BoardView::OpenBoardContextMenu(const ImVec2 &screenPosition) {
 	m_componentEditorFocus = ComponentEditorFocus::Default;
 	m_annotation_clicked_id = config.showAnnotations && AnnotationIsHovered() ? m_annotation_last_hovered : -1;
 
-	float nearest = static_cast<float>(m_pinDiameter) * m_pinDiameter;
-	for (const auto &pin : m_board->Pins()) {
-		const auto component = pin->GetComponent();
-		if (!component || !BoardElementIsVisible(component)) continue;
-		const float dx = pin->position.x - context.position.x;
-		const float dy = pin->position.y - context.position.y;
-		const float distance = dx * dx + dy * dy;
-		if (distance >= nearest) continue;
+	if (const auto pin = FindPinAt(context.position)) {
 		context.pinEntity = pin.get();
-		context.component = component;
-		nearest = distance;
+		context.component = pin->GetComponent();
 	}
 	if (const auto *pin = context.pinEntity) {
 		context.net = pin->net;
@@ -58,15 +51,21 @@ void BoardView::ContextMenu() {
 	auto &context = m_contextMenu;
 	const auto &component = context.component;
 	const bool hasComponent = component && !component->name.empty();
-	if (m_showContextMenu) {
+	const bool hasPin = context.pinEntity && !context.pinOriginalNumber.empty();
+	const bool hasNet = context.net && !context.netName.empty();
+	const bool hasTarget = hasComponent || hasPin || hasNet;
+	const char *title = hasTarget ? "Quick Edit###board_context" : "Annotations###board_context";
+	const ImGuiID popupId = ImGui::GetID(title);
+	const bool opening = m_showContextMenu;
+	if (opening) {
 		m_showContextMenu = false;
 		m_annotationnew_retain = false;
 		m_annotationedit_retain = false;
 		for (auto &annotation : m_annotations.annotations) annotation.hovered = false;
 		if (hasComponent) ResetComponentEditor(*component);
-		ImGui::OpenPopup("Annotations");
+		ImGui::OpenPopup(popupId);
 	}
-	if (!ImGui::IsPopupOpen("Annotations")) return;
+	if (!ImGui::IsPopupOpen(popupId, ImGuiPopupFlags_None)) return;
 
 	const ImVec2 display = ImGui::GetIO().DisplaySize;
 	const float margin = DPIF(8);
@@ -74,50 +73,60 @@ void BoardView::ContextMenu() {
 	const float maxHeight = std::max(1.f, display.y - 2.f * margin);
 	ImGui::SetNextWindowPos(ImVec2(std::min(DPIF(50), display.x - width - margin), margin));
 	ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.f), ImVec2(width, maxHeight));
+	if (opening) ImGui::SetNextWindowScroll(ImVec2(0.f, 0.f));
 
 	bool open = true;
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-	if (ImGui::BeginPopupModal("Annotations", &open,
+	if (ImGui::BeginPopupModal(title, &open,
 	    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-		const bool hasPin = context.pinEntity && !context.pinOriginalNumber.empty();
-		const bool hasNet = context.net && !context.netName.empty();
-		const double x = std::trunc(context.position.x);
-		const double y = std::trunc(context.position.y);
-		if (hasComponent)
+		const auto stillOpen = [popupId]() { return ImGui::IsPopupOpen(popupId, ImGuiPopupFlags_AnyPopupLevel); };
+		const auto renderAnnotations = [&]() {
+			if (hasTarget) ImGui::SeparatorText("Annotations");
+			RenderAnnotationContextMenu(context, std::trunc(context.position.x), std::trunc(context.position.y));
+		};
+		const bool editAnnotation = m_annotation_clicked_id >= 0;
+		if (editAnnotation) renderAnnotations();
+		if (hasComponent && stillOpen()) {
 			ImGui::TextWrapped("%s · %s", component->name.c_str(), GetTypeEntry(component->component_type).displayName);
-		if (hasComponent || hasPin || hasNet) {
-			const auto initialTab = ImGui::IsWindowAppearing() ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-			const bool editAnnotation = m_annotation_clicked_id >= 0;
-			if (ImGui::BeginTabBar("##context_tabs")) {
-				if (hasComponent && ImGui::BeginTabItem("Details", nullptr, editAnnotation ? 0 : initialTab)) {
-					RenderQuickEditDetails(*component, m_componentEditorFocus);
-					m_componentEditorFocus = ComponentEditorFocus::Default;
-					ImGui::EndTabItem();
-				}
-				if (hasComponent && ImGui::BeginTabItem("Footprint")) {
-					RenderQuickEditFootprint(component);
-					RenderComponentContextMenu(context, context.position);
-					ImGui::EndTabItem();
-				}
-				if ((hasPin || hasNet) && ImGui::BeginTabItem("Pin / Net", nullptr,
-				    !hasComponent && !editAnnotation ? initialTab : 0)) {
-					RenderNetContextMenu(context);
-					RenderPinContextMenu(context);
-					ImGui::EndTabItem();
-				}
-				if (ImGui::BeginTabItem("Annotations", nullptr, editAnnotation ? initialTab : 0)) {
-					RenderAnnotationContextMenu(context, x, y);
-					ImGui::EndTabItem();
-				}
-				ImGui::EndTabBar();
-			}
-		} else {
-			RenderAnnotationContextMenu(context, x, y);
+			if (hasPin) RenderPadConnectionControls(context);
 		}
-
-		if (!m_undoRedoError.empty()) ImGui::TextWrapped("%s", m_undoRedoError.c_str());
-		ImGui::Separator();
-		if (ImGui::Button("Done") || keybindings.isPressed("CloseDialog")) ImGui::CloseCurrentPopup();
+		if (hasComponent && stillOpen()) {
+			if (!component->is_dummy()) {
+				const bool hasRevision = !m_boardState.activeRevision.empty();
+				const bool hidden = m_boardState.IsComponentHidden(component->original_name);
+				ImGui::BeginDisabled(!hasRevision);
+				if (ImGui::Button(hidden ? "Show on this revision" : "Hide on this revision") &&
+				    ChangeComponentVisibility(*component, ComponentVisibilityAction::ToggleCurrent))
+					ImGui::CloseCurrentPopup();
+				ImGui::EndDisabled();
+				if (!hasRevision && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+					ImGui::SetTooltip("Choose a revision in the Revision menu.");
+				ImGui::SameLine();
+				if (ImGui::Button("Delete component") && DeleteComponent(component)) ImGui::CloseCurrentPopup();
+				ImGui::BeginDisabled(!hasRevision || !ComponentIsPresentInActiveRevision(component.get()));
+				if (ImGui::Button("Hide on all except current") &&
+				    ChangeComponentVisibility(*component, ComponentVisibilityAction::HideOnAllExceptCurrent))
+					ImGui::CloseCurrentPopup();
+				ImGui::EndDisabled();
+			}
+			if (stillOpen()) RenderQuickEditDetails(*component, m_componentEditorFocus);
+			m_componentEditorFocus = ComponentEditorFocus::Default;
+		}
+		if (hasComponent && stillOpen()) {
+			ImGui::SeparatorText("Footprint");
+			RenderQuickEditFootprint(component);
+			RenderComponentContextMenu(context, context.position);
+		}
+		if ((hasPin || hasNet) && stillOpen()) {
+			RenderNetContextMenu(context);
+			if (stillOpen()) RenderPinContextMenu(context);
+		}
+		if (!editAnnotation && stillOpen()) renderAnnotations();
+		if (stillOpen()) {
+			if (!m_undoRedoError.empty()) ImGui::TextWrapped("%s", m_undoRedoError.c_str());
+			ImGui::Separator();
+			if (ImGui::Button("Done") || keybindings.isPressed("CloseDialog")) ImGui::CloseCurrentPopup();
+		}
 		ImGui::EndPopup();
 	}
 	ImGui::PopStyleVar();

@@ -1,4 +1,5 @@
 #include "ComponentTypes.h"
+#include <SDL_stdinc.h>
 
 // Ordered longest-prefix-first so ClassifyByRefdes finds the most specific match.
 // Single-char entries must come after any multi-char entry sharing that first character
@@ -6,7 +7,7 @@
 const ComponentTypeEntry kComponentTypeTable[] = {
 	{ kComponentTypeDummy,      "Dummy",      "..."  },
 	{ kComponentTypeLED,        "LED",        "LED"  },
-	{ kComponentTypeEMIFilter,  "EMI Filter", "FL"   },
+	{ kComponentTypeEMIFilter,  "EMI filter", "FL"   },
 	{ kComponentTypeFerriteBead, "Ferrite bead", "FB" },
 	{ kComponentTypeTestPad,    "Test Pad",   "TP"   },
 	{ kComponentTypeConnector,  "Connector",  "CN"   },
@@ -27,6 +28,9 @@ const ComponentTypeEntry kComponentTypeTable[] = {
 	{ kComponentTypePhotodiode, "Photodiode", "" },
 	{ kComponentTypeVaractorDiode, "Varactor diode", "" },
 	{ kComponentTypePINDiode, "PIN diode", "" },
+	{ kComponentTypeDiplexer, "Diplexer", "" },
+	{ kComponentTypeFilterFerriteBead, "FL ferrite bead", "" },
+	{ kComponentTypeRFChoke, "RF choke", "" },
 	{ kComponentTypeUnknown,    "Unknown",    ""     },
 };
 
@@ -68,4 +72,10 @@ const char *DiodeTypeLabel(EComponentType type) {
 		case kComponentTypeDiode: return "Silicon";
 		default: return nullptr;
 	}
+}
+
+int DiodeAnodeIndex(EComponentType type, const std::string &value) {
+	if (!IsDiodeType(type)) return -1;
+	// Quick Edit stores "diode" to reverse the default first-pin-to-second-pin direction.
+	return SDL_strcasecmp(value.c_str(), "diode") == 0 ? 1 : 0;
 }

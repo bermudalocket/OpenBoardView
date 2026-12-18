@@ -10,6 +10,8 @@
 #include <fstream>
 #include <iomanip>
 #include <locale>
+#include <map>
+#include <sstream>
 #include <unordered_set>
 
 namespace {
@@ -125,15 +127,20 @@ namespace {
 	}
 
 	using NetIndex = std::unordered_map<const Net *, std::string>;
+	using NetOriginalIndex = std::unordered_map<std::string, const Net *>;
 
 	bool IsUnconnectedNet(const Net &net) {
 		return net.original_name == "UNCONNECTED" && net.name == "UNCONNECTED";
 	}
 
-	void WritePin(std::ostream &out, const Pin &pin, const std::string &owner,
-	              const BoardState &state, const NetIndex &nets) {
+	const std::string &PinOwner(const Pin &pin, const Component &part) {
+		return pin.original_component_name.empty() ? part.original_name : pin.original_component_name;
+	}
+
+	void WritePinFields(std::ostream &out, const Pin &pin, const std::string &owner,
+	                    const BoardState &state, const NetIndex &nets, const NetOriginalIndex *originalNets = nullptr) {
 		const std::string key = owner + ":" + pin.original_number;
-		out << "{\"original_number\": " << JsonString{pin.original_number}
+		out << "\"original_number\": " << JsonString{pin.original_number}
 		    << ", \"number\": " << JsonString{pin.number}
 		    << ", \"original_name\": " << JsonString{pin.original_name.empty() ? pin.original_number : pin.original_name}
 		    << ", \"name\": " << JsonString{pin.name};
@@ -145,84 +152,96 @@ namespace {
 			WriteNumber(out, maxVoltage);
 		}
 		out << ", \"net\": ";
-		auto net = nets.find(pin.net);
-		if (net == nets.end() || IsUnconnectedNet(*pin.net)) out << "null";
+		const auto findNet = [&](const std::string &original) -> const Net * {
+			const auto it = originalNets->find(original);
+			return it == originalNets->end() ? nullptr : it->second;
+		};
+		const Net *base = originalNets && pin.has_revision_net ? findNet(pin.board_net_before_revision) : pin.net;
+		const auto net = nets.find(base);
+		if (net == nets.end() || IsUnconnectedNet(*base)) out << "null";
 		else out << JsonString{net->second};
+		if (originalNets) {
+			const char *separator = ", \"revision_nets\": {";
+			bool hasOverrides = false;
+			for (const auto &revision : state.revisions) {
+				const auto assigned = state.GetRevisionPinNet(revision, key);
+				if (assigned.empty()) continue;
+				const auto target = findNet(assigned);
+				const auto entry = nets.find(target);
+				if (entry == nets.end()) continue;
+				out << separator << JsonString{revision} << ": ";
+				if (IsUnconnectedNet(*target)) out << "null";
+				else out << JsonString{entry->second};
+				separator = ", ";
+				hasOverrides = true;
+			}
+			if (hasOverrides) out << '}';
+		}
 		if (state.pinEmpty.count(key)) out << ", \"dnp\": true";
 		SavedString(out, "function", state.pinFunctions, key);
 		SavedString(out, "datasheet_description", state.datasheetPinDescriptions, key);
-		out << '}';
 	}
-}
 
-void BoardView::WriteBoardJSON(std::ostream &out) {
-	out.imbue(std::locale::classic());
-	out << std::boolalpha << std::setprecision(12);
-	const auto &state = m_boardState;
-
-	out << "{\n  \"schema_version\": 2,\n  \"revisions\": [";
-	const char *separator = "";
-	for (const auto &rev : state.revisions) {
-		out << separator << JsonString{rev};
-		separator = ", ";
-	}
-	out << "],\n  \"nets\": {";
-
-	NetIndex nets;
-	std::unordered_set<std::string> keys;
-	separator = "\n";
-	for (const auto &net : m_board->Nets()) {
+	std::vector<std::string> OriginalNetNames(const Net &net) {
 		// The viewer can pick a different survivor when replaying a merge on load.
-		auto originalNames = net->merged_original_names;
-		originalNames.push_back(net->original_name);
-		std::sort(originalNames.begin(), originalNames.end());
-		const std::string &original = originalNames.front();
-		const std::string key = IndexKey(original, keys);
-		nets.emplace(net.get(), key);
-		out << separator << "    " << JsonString{key}
-		    << ": {\"original_name\": " << JsonString{original}
-		    << ", \"name\": " << JsonString{net->name} << ", \"custom_name\": ";
-		if (original == net->name) out << "null";
-		else out << JsonString{net->name};
-		out << ", \"ground\": " << net->is_ground << ", \"analog_ground\": " << net->is_analog_ground
-		    << ", \"power\": " << net->is_power;
-		if (IsUnconnectedNet(*net)) out << ", \"unconnected\": true";
+		auto names = net.merged_original_names;
+		names.push_back(net.original_name);
+		std::sort(names.begin(), names.end());
+		return names;
+	}
+
+	void WriteNetFields(std::ostream &out, const Net &net, const BoardState &state,
+	                    const std::vector<std::string> &names) {
+		const std::string &original = names.front();
+		out << "\"original_name\": " << JsonString{original}
+		    << ", \"name\": " << JsonString{net.name} << ", \"custom_name\": ";
+		if (original == net.name) out << "null";
+		else out << JsonString{net.name};
+		out << ", \"ground\": " << net.is_ground << ", \"analog_ground\": " << net.is_analog_ground
+		    << ", \"power\": " << net.is_power;
+		if (IsUnconnectedNet(net)) out << ", \"unconnected\": true";
 		WriteNetVoltage(out, state, original);
-		if (originalNames.size() > 1) {
+		if (names.size() > 1) {
 			out << ", \"merged_nets\": [";
-			const char *next = "";
-			for (auto it = originalNames.begin() + 1; it != originalNames.end(); ++it) {
-				const auto &name = *it;
-				out << next << "{\"original_name\": " << JsonString{name};
-				SavedString(out, "custom_name", state.netRenames, name);
-				WriteNetVoltage(out, state, name);
+			const char *separator = "";
+			for (auto it = names.begin() + 1; it != names.end(); ++it) {
+				out << separator << "{\"original_name\": " << JsonString{*it};
+				SavedString(out, "custom_name", state.netRenames, *it);
+				WriteNetVoltage(out, state, *it);
 				out << '}';
-				next = ", ";
+				separator = ", ";
 			}
 			out << ']';
 		}
-		out << '}';
-		separator = ",\n";
 	}
-	out << (nets.empty() ? "}," : "\n  },") << "\n  \"components\": {";
 
-	keys.clear();
-	separator = "\n";
-	for (const auto &part : m_board->Components()) {
-		if (part->is_dummy()) continue;
-		const std::string &original = part->original_name;
-		const int boardStatus = state.GetComponentState(original, "");
-		out << separator << "    " << JsonString{IndexKey(original, keys)} << ": {\n"
-		    << "      \"original_refdes\": " << JsonString{original} << ", \"refdes\": " << JsonString{part->name}
-		    << ", \"type\": " << JsonString{TypeName(part->component_type)}
-		    << ", \"dnp\": " << (boardStatus == BoardState::kRevisionEmpty);
-		if (boardStatus == BoardState::COPPER_BYPASSED) out << ", \"copper_bypassed\": true";
-		OptionalString(out, "manufacturer", part->manufacturer);
-		OptionalString(out, "manufacturer_code", part->PartNumber());
-		OptionalString(out, "ic_name", part->ic_name);
-		OptionalString(out, "top_mark", part->top_mark);
-		OptionalString(out, "revision", part->revision);
-		OptionalString(out, MeasurementField(part->component_type), state.GetAssignedComponentMeasurement(original, ""));
+	void WriteDiodeDirection(std::ostream &out, const Component &part, int anodeIndex) {
+		const auto &anode = part.pins[anodeIndex]->number;
+		const auto &cathode = part.pins[1 - anodeIndex]->number;
+		out << "{\"anode_pin\": " << JsonString{anode} << ", \"cathode_pin\": " << JsonString{cathode};
+		if (anode == cathode)
+			out << ", \"anode_pin_index\": " << anodeIndex << ", \"cathode_pin_index\": " << (1 - anodeIndex);
+		out << '}';
+	}
+
+	void WriteComponentFields(std::ostream &out, const Component &part, const BoardState &state,
+	                          int status, const std::string &value) {
+		const auto &original = part.original_name;
+		out << "      \"original_refdes\": " << JsonString{original} << ", \"refdes\": " << JsonString{part.name}
+		    << ", \"type\": " << JsonString{TypeName(part.component_type)}
+		    << ", \"dnp\": " << (status == BoardState::kRevisionEmpty);
+		if (status == BoardState::COPPER_BYPASSED) out << ", \"copper_bypassed\": true";
+		OptionalString(out, "manufacturer", part.manufacturer);
+		OptionalString(out, "manufacturer_code", part.PartNumber());
+		OptionalString(out, "ic_name", part.ic_name);
+		OptionalString(out, "top_mark", part.top_mark);
+		OptionalString(out, "revision", part.revision);
+		if (SupportsComponentValue(part.component_type)) OptionalString(out, MeasurementField(part.component_type), value);
+		const int anodeIndex = DiodeAnodeIndex(part.component_type, value);
+		if (anodeIndex >= 0 && part.pins.size() == 2) {
+			out << ", \"diode_direction\": ";
+			WriteDiodeDirection(out, part, anodeIndex);
+		}
 		OptionalString(out, "tolerance", state.GetComponentTolerance(original));
 		const double maxVoltage = state.GetComponentMaxVoltage(original);
 		if (maxVoltage > 0.0) {
@@ -238,16 +257,161 @@ void BoardView::WriteBoardJSON(std::ostream &out) {
 				OptionalString(out, "transistor_r2", details.r2);
 			}
 		}
+	}
+
+	void WritePackage(std::ostream &out, const BoardState &state, const std::string &original) {
+		const auto package = state.componentPackages.find(original);
+		if (package != state.componentPackages.end() && !package->second.empty())
+			out << ",\n      \"package\": {\"name\": " << JsonString{package->second} << '}';
+	}
+
+	const Net *SubgraphNet(const Pin &pin) {
+		// Use the live net assignment. A pin that was NC in the file can be rewired.
+		const Net *net = pin.net;
+		if (!net || net->original_name == "UNCONNECTED" || SDL_strcasecmp(net->name.c_str(), "NC") == 0) return nullptr;
+		return net;
+	}
+
+	bool IsSubgraphLink(const Component &part, int status) {
+		const auto type = part.component_type;
+		if (part.pins.size() != 2 || type == kComponentTypeIC) return false;
+		return status == BoardState::COPPER_BYPASSED || IsInductorType(type) || IsDiodeType(type) ||
+		       type == kComponentTypeResistor || type == kComponentTypeCapacitor || type == kComponentTypeFuse ||
+		       IsFilterType(type) || type == kComponentTypeCrystal;
+	}
+
+	const char *SupplyBranchHint(EComponentType type) {
+		if (type == kComponentTypeResistor) return "possible_pull_up";
+		if (type == kComponentTypeCapacitor) return "capacitive_shunt_to_supply";
+		if (IsDiodeType(type)) return "possible_supply_clamp";
+		return nullptr;
+	}
+
+	const char *SubgraphRoleHint(const Component &part) {
+		const Net *a = SubgraphNet(*part.pins[0]);
+		const Net *b = SubgraphNet(*part.pins[1]);
+		if (!a || !b || a == b) return nullptr;
+		const auto type = part.component_type;
+		if (a->is_ground || b->is_ground) {
+			if (a->is_ground && b->is_ground) return "ground_to_ground_link";
+			if (type == kComponentTypeCapacitor)
+				return a->is_power || b->is_power ? "possible_decoupling_capacitor" : "capacitive_shunt_to_ground";
+			if (type == kComponentTypeResistor) return "resistive_shunt_to_ground";
+			if (IsDiodeType(type)) return "possible_ground_clamp";
+			return "shunt_to_ground";
+		}
+		if (a->is_power != b->is_power) return SupplyBranchHint(type);
+		return nullptr;
+	}
+
+	void WriteSubgraphPosition(std::ostream &out, double x, double y, EBoardSide side) {
+		out << ", \"pos\": {\"x\": ";
+		WriteNumber(out, x);
+		out << ", \"y\": ";
+		WriteNumber(out, y);
+		out << ", \"side\": \"" << (side == kBoardSideBoth ? "both" : side == kBoardSideTop ? "top" : "bottom") << "\"}";
+	}
+
+	struct SubgraphComponent {
+		int status;
+		bool allPins;
+		std::unordered_set<const Pin *> reachedPins;
+	};
+
+	struct BoardPadReference {
+		enum Kind { Missing, ComponentPin, TestPad } kind = Missing;
+		std::string component;
+		size_t index = 0;
+	};
+
+	void WriteBoardPadReference(std::ostream &out, const BoardPadReference &pad) {
+		if (pad.kind == BoardPadReference::TestPad) out << "{\"test_pad_index\": " << pad.index << '}';
+		else out << "{\"component\": " << JsonString{pad.component} << ", \"pin_index\": " << pad.index << '}';
+	}
+}
+
+void BoardView::WriteBoardJSON(std::ostream &out) {
+	out.imbue(std::locale::classic());
+	out << std::boolalpha << std::setprecision(12);
+	const auto &state = m_boardState;
+	std::map<BoardState::PadIdentity, BoardPadReference> connectedPads;
+	for (const auto &connection : state.padConnections) {
+		connectedPads.emplace(connection.first, BoardPadReference{});
+		connectedPads.emplace(connection.second, BoardPadReference{});
+	}
+	// Resolve stable pad identities to their exact locations in the exported arrays.
+	const auto registerPad = [&](const Pin &pin, const Component &owner, const std::string *component, size_t index) {
+		if (connectedPads.empty()) return;
+		const auto match = connectedPads.find(PadIdentityFor(pin, owner));
+		if (match == connectedPads.end()) return;
+		auto &reference = match->second;
+		reference.kind = component ? BoardPadReference::ComponentPin : BoardPadReference::TestPad;
+		if (component) reference.component = *component;
+		reference.index = index;
+	};
+
+	out << "{\n  \"schema_version\": 2,\n  \"revisions\": [";
+	const char *separator = "";
+	for (const auto &rev : state.revisions) {
+		out << separator << JsonString{rev};
+		separator = ", ";
+	}
+	out << "],\n  \"nets\": {";
+
+	NetIndex nets;
+	NetOriginalIndex originalNets;
+	std::unordered_set<std::string> keys;
+	separator = "\n";
+	for (const auto &net : m_board->Nets()) {
+		const auto names = OriginalNetNames(*net);
+		const std::string key = IndexKey(names.front(), keys);
+		nets.emplace(net.get(), key);
+		for (const auto &name : names) originalNets.emplace(name, net.get());
+		out << separator << "    " << JsonString{key} << ": {";
+		WriteNetFields(out, *net, state, names);
+		out << '}';
+		separator = ",\n";
+	}
+	out << (nets.empty() ? "}," : "\n  },") << "\n  \"components\": {";
+
+	keys.clear();
+	separator = "\n";
+	for (const auto &part : m_board->Components()) {
+		if (part->is_dummy()) continue;
+		const std::string &original = part->original_name;
+		const int boardStatus = state.GetComponentState(original, "");
+		const std::string key = IndexKey(original, keys);
+		out << separator << "    " << JsonString{key} << ": {\n";
+		const auto &boardValue = state.GetAssignedComponentMeasurement(original, "");
+		WriteComponentFields(out, *part, state, boardStatus, boardValue);
 
 		const char *next = "";
-		for (const auto &revision : state.revisions) {
-			const auto &value = state.GetAssignedComponentMeasurement(original, revision);
-			if (value.empty()) continue;
-			if (!*next) out << ",\n      \"revision_values\": {";
-			out << next << JsonString{revision} << ": " << JsonString{value};
-			next = ", ";
+		if (SupportsComponentValue(part->component_type)) {
+			for (const auto &revision : state.revisions) {
+				const auto &value = state.GetAssignedComponentMeasurement(original, revision);
+				if (value.empty()) continue;
+				if (!*next) out << ",\n      \"revision_values\": {";
+				out << next << JsonString{revision} << ": " << JsonString{value};
+				next = ", ";
+			}
+			if (*next) out << '}';
 		}
-		if (*next) out << '}';
+
+		const int boardAnode = DiodeAnodeIndex(part->component_type, boardValue);
+		if (boardAnode >= 0 && part->pins.size() == 2) {
+			next = "";
+			for (const auto &revision : state.revisions) {
+				const auto &value = state.GetAssignedComponentMeasurement(original, revision);
+				if (value.empty()) continue;
+				const int anodeIndex = DiodeAnodeIndex(part->component_type, value);
+				if (anodeIndex == boardAnode) continue;
+				if (!*next) out << ",\n      \"revision_diode_directions\": {";
+				out << next << JsonString{revision} << ": ";
+				WriteDiodeDirection(out, *part, anodeIndex);
+				next = ", ";
+			}
+			if (*next) out << '}';
+		}
 
 		next = "";
 		for (const auto &revision : state.revisions) {
@@ -259,15 +423,15 @@ void BoardView::WriteBoardJSON(std::ostream &out) {
 		}
 		if (*next) out << '}';
 
-		const auto package = state.componentPackages.find(original);
-		if (package != state.componentPackages.end() && !package->second.empty())
-			out << ",\n      \"package\": {\"name\": " << JsonString{package->second} << '}';
+		WritePackage(out, state, original);
 		out << ",\n      \"pins\": [";
 		next = "\n";
+		size_t pinIndex = 0;
 		for (const auto &pin : part->pins) {
-			const std::string &owner = pin->original_component_name.empty() ? original : pin->original_component_name;
-			out << next << "        ";
-			WritePin(out, *pin, owner, state, nets);
+			registerPad(*pin, *part, &key, pinIndex++);
+			out << next << "        {";
+			WritePinFields(out, *pin, PinOwner(*pin, *part), state, nets, &originalNets);
+			out << '}';
 			next = ",\n";
 		}
 		out << (part->pins.empty() ? "]" : "\n      ]") << "\n    }";
@@ -275,14 +439,192 @@ void BoardView::WriteBoardJSON(std::ostream &out) {
 	}
 	out << (keys.empty() ? "}," : "\n  },") << "\n  \"test_pads\": [";
 	separator = "\n";
+	size_t testPadIndex = 0;
 	for (const auto &pin : m_board->Pins()) {
-		if (pin->GetComponent() && !pin->GetComponent()->is_dummy()) continue;
-		out << separator << "    ";
-		WritePin(out, *pin, pin->original_component_name, state, nets);
+		const auto owner = pin->GetComponent();
+		if (owner && !owner->is_dummy()) continue;
+		if (owner) registerPad(*pin, *owner, nullptr, testPadIndex);
+		++testPadIndex;
+		out << separator << "    {";
+		WritePinFields(out, *pin, pin->original_component_name, state, nets, &originalNets);
+		out << '}';
+		separator = ",\n";
+	}
+	if (*separator == ',') out << "\n  ";
+	out << "],\n  \"pad_connections\": [";
+	separator = "\n";
+	for (const auto &connection : state.padConnections) {
+		const auto &first = connectedPads.at(connection.first);
+		const auto &second = connectedPads.at(connection.second);
+		if (first.kind == BoardPadReference::Missing || second.kind == BoardPadReference::Missing) continue;
+		out << separator << "    {\"first\": ";
+		WriteBoardPadReference(out, first);
+		out << ", \"second\": ";
+		WriteBoardPadReference(out, second);
+		out << '}';
 		separator = ",\n";
 	}
 	if (*separator == ',') out << "\n  ";
 	out << "]\n}\n";
+}
+
+std::string BoardView::BuildSubgraphJSON(const std::shared_ptr<Component> &root) {
+	const auto &state = m_boardState;
+	std::unordered_map<const Component *, SubgraphComponent> components;
+	SharedVector<Component> partOrder{root};
+	components.emplace(root.get(), SubgraphComponent{state.GetComponentState(root->original_name, state.activeRevision), true, {}});
+	std::unordered_map<const Net *, bool> includedNets;
+	std::unordered_set<const Component *> tracedTestPads;
+	std::vector<const Net *> pending;
+	auto includeNet = [&](const Net *net, bool expand) {
+		if (!net) return;
+		bool &queued = includedNets[net];
+		if (expand && !net->is_ground && !queued) {
+			queued = true;
+			pending.push_back(net);
+		}
+	};
+	auto pinIsDnp = [&](const Pin &pin, const Component &part) {
+		return state.pinEmpty.count(PinOwner(pin, part) + ":" + pin.original_number) != 0;
+	};
+	for (const auto &pin : root->pins) includeNet(SubgraphNet(*pin), !pinIsDnp(*pin, *root));
+
+	for (size_t i = 0; i < pending.size(); ++i) {
+		const Net *net = pending[i];
+		for (const auto &pin : net->pins) {
+			const auto part = pin->GetComponent();
+			if (!part || part == root || part->is_dummy() || SubgraphNet(*pin) != net ||
+			    !ComponentIsPresentInActiveRevision(part.get())) continue;
+
+			if (part->component_type == kComponentTypeTestPad) {
+				const int status = state.GetComponentState(part->original_name, state.activeRevision);
+				const bool added = components.emplace(part.get(), SubgraphComponent{status, true, {}}).second;
+				if (added) partOrder.push_back(part);
+				// An empty pad can be reached before another, fitted pad on the same TP.
+				const bool trace = status != BoardState::kRevisionEmpty && !pinIsDnp(*pin, *part) &&
+				                   tracedTestPads.insert(part.get()).second;
+				if (added || trace) {
+					for (const auto &pad : part->pins)
+						includeNet(SubgraphNet(*pad), trace && !pinIsDnp(*pad, *part));
+				}
+				continue;
+			}
+
+			auto existing = components.find(part.get());
+			if (existing != components.end()) {
+				if (!existing->second.allPins) existing->second.reachedPins.insert(pin.get());
+				continue;
+			}
+			const int status = state.GetComponentState(part->original_name, state.activeRevision);
+			const bool link = IsSubgraphLink(*part, status);
+			if (link) {
+				const auto &other = part->pins[part->pins.front() == pin ? 1 : 0];
+				const Net *far = SubgraphNet(*other);
+				// A rail's pull-ups and clamps can connect to otherwise unrelated signals.
+				// Record that branch from the signal end if the trace reaches it.
+				const bool supplyBranch = status != BoardState::COPPER_BYPASSED && far &&
+				                          !far->is_ground && net->is_power != far->is_power &&
+				                          SupplyBranchHint(part->component_type);
+				if (supplyBranch && net->is_power) continue;
+				const bool fitted = status != BoardState::kRevisionEmpty &&
+				                    !pinIsDnp(*pin, *part) && !pinIsDnp(*other, *part);
+				includeNet(far, fitted && !supplyBranch);
+			}
+			auto added = components.emplace(part.get(), SubgraphComponent{status, link, {}});
+			if (!link) added.first->second.reachedPins.insert(pin.get());
+			partOrder.push_back(part);
+		}
+	}
+
+	std::ostringstream out;
+	out.imbue(std::locale::classic());
+	out << std::boolalpha << std::setprecision(12);
+	std::unordered_set<std::string> keys;
+	const std::string rootKey = IndexKey(root->original_name, keys);
+	out << "{\n  \"schema\": \"openboardview_subgraph\",\n  \"schema_version\": 1,\n  \"geometry_units\": \"mil\",\n  \"root\": " << JsonString{rootKey}
+	    << ",\n  \"active_revision\": ";
+	if (state.activeRevision.empty()) out << "null";
+	else out << JsonString{state.activeRevision};
+	out << ",\n  \"scope\": \"Pins refer to nets by key. Endpoint components show only reached pins. "
+	       "Test points are passive and the trace follows their populated pins. "
+	       "Ground ends a branch. Pull-up, clamp and capacitive branches between signal and power stop at the power rail. "
+	       "Role hints are inferred from component type and net names. "
+	       "Positions are footprint or pad centers in board coordinates. Footprint width follows the longest edge.\","
+	       "\n  \"nets\": {";
+
+	NetIndex nets;
+	std::unordered_set<std::string> netKeys;
+	const char *separator = "\n";
+	for (const auto &net : m_board->Nets()) {
+		const auto included = includedNets.find(net.get());
+		if (included == includedNets.end()) continue;
+		const auto names = OriginalNetNames(*net);
+		const auto key = IndexKey(names.front(), netKeys);
+		nets.emplace(net.get(), key);
+		out << separator << "    " << JsonString{key} << ": {";
+		WriteNetFields(out, *net, state, names);
+		out << ", \"expanded\": " << included->second << '}';
+		separator = ",\n";
+	}
+	out << (nets.empty() ? "}," : "\n  },") << "\n  \"components\": {";
+
+	separator = "\n";
+	for (const auto &part : partOrder) {
+		PrepareComponentGeometry(part);
+		const auto &entry = components.at(part.get());
+		const auto &original = part->original_name;
+		const auto key = part == root ? rootKey : IndexKey(original, keys);
+		out << separator << "    " << JsonString{key} << ": {\n";
+		WriteComponentFields(out, *part, state, entry.status, state.GetComponentMeasurement(original));
+		if (ComponentOutlineIsValid(*part)) {
+			const auto outline = ComponentDisplayOutline(*part);
+			WriteSubgraphPosition(out, (double(outline[0].x) + outline[2].x) * 0.5,
+			                           (double(outline[0].y) + outline[2].y) * 0.5, part->board_side);
+			const auto size = ComponentFootprintSize(*part);
+			out << ", \"dims\": {\"width\": ";
+			WriteNumber(out, size.first);
+			out << ", \"height\": ";
+			WriteNumber(out, size.second);
+			out << '}';
+		} else {
+			out << ", \"pos\": null, \"dims\": null";
+		}
+		if (entry.status == BoardState::kRevisionEmpty) out << ", \"boundary\": \"dnp\"";
+		else if (!entry.allPins) {
+			out << ", \"boundary\": \"" << (part->component_type == kComponentTypeIC ? "ic" : "component") << '"';
+		}
+		if (part->component_type == kComponentTypeCapacitor)
+			OptionalString(out, "dielectric", state.GetCapacitorDielectric(original));
+		if (IsSubgraphLink(*part, entry.status) && entry.status == BoardState::kRevisionPopulated) {
+			const char *hint = SubgraphRoleHint(*part);
+			if (hint && !pinIsDnp(*part->pins[0], *part) && !pinIsDnp(*part->pins[1], *part))
+				out << ", \"role_hint\": \"" << hint << '"';
+		}
+		WritePackage(out, state, original);
+		out << ",\n      \"pins\": [";
+		const char *next = "\n";
+		const float testPadDiameter = DefaultTestPadOutlineSize(*part);
+		for (const auto &pin : part->pins) {
+			if (!entry.allPins && !entry.reachedPins.count(pin.get())) continue;
+			out << next << "        {";
+			WritePinFields(out, *pin, PinOwner(*pin, *part), state, nets);
+			WriteSubgraphPosition(out, pin->position.x, pin->position.y, pin->board_side);
+			// Pin::diameter stores the pad radius in board units.
+			const double diameter = testPadDiameter > 0.f ? testPadDiameter : 2.0 * pin->diameter;
+			out << ", \"dims\": ";
+			if (diameter > 0 && std::isfinite(diameter)) {
+				out << "{\"diameter\": ";
+				WriteNumber(out, diameter);
+				out << '}';
+			} else out << "null";
+			out << '}';
+			next = ",\n";
+		}
+		out << (*next == ',' ? "\n      ]" : "]") << "\n    }";
+		separator = ",\n";
+	}
+	out << "\n  }\n}\n";
+	return out.str();
 }
 
 void BoardView::SaveBoardJSON() {

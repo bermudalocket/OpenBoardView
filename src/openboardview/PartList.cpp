@@ -5,10 +5,50 @@
 #include "utils.h"
 #include <algorithm>
 
+namespace {
+bool IsRefdesDigit(char ch) {
+	return ch >= '0' && ch <= '9';
+}
+
+bool RefdesLess(const std::string &a, const std::string &b) {
+	size_t i = 0;
+	size_t j = 0;
+	while (i < a.size() && j < b.size()) {
+		if (!IsRefdesDigit(a[i]) || !IsRefdesDigit(b[j])) {
+			if (a[i] != b[j]) return std::char_traits<char>::lt(a[i], b[j]);
+			++i;
+			++j;
+			continue;
+		}
+
+		// Compare significant digits by length first, without converting to an integer.
+		while (i < a.size() && a[i] == '0') ++i;
+		while (j < b.size() && b[j] == '0') ++j;
+		size_t aEnd = i;
+		size_t bEnd = j;
+		while (aEnd < a.size() && IsRefdesDigit(a[aEnd])) ++aEnd;
+		while (bEnd < b.size() && IsRefdesDigit(b[bEnd])) ++bEnd;
+		const size_t aDigits = aEnd - i;
+		const size_t bDigits = bEnd - j;
+		if (aDigits != bDigits) return aDigits < bDigits;
+		const int order = a.compare(i, aDigits, b, j, bDigits);
+		if (order != 0) return order < 0;
+		i = aEnd;
+		j = bEnd;
+	}
+	if (i != a.size() || j != b.size()) return i == a.size();
+	return a < b;
+}
+}
+
 PartList::PartList(std::function<void(std::shared_ptr<Component>)> cbPartFocused,
                    std::function<void(const std::shared_ptr<Component> &)> cbRename,
                    std::function<void(const std::shared_ptr<Component> &)> cbEditMeasurement,
-                   std::function<void(const Component &)> cbClearMeasurement) {
+                   std::function<void(const Component &)> cbClearMeasurement,
+                   std::function<void(const std::shared_ptr<Component> &)> cbDelete,
+                   std::function<void(const Component &, ComponentVisibilityAction)> cbVisibility) {
+	cbVisibility_ = cbVisibility;
+	cbDelete_ = cbDelete;
 	cbPartFocused_     = cbPartFocused;
 	cbRename_          = cbRename;
 	cbEditMeasurement_ = cbEditMeasurement;
@@ -20,6 +60,10 @@ PartList::~PartList() {}
 void PartList::Draw(Board *board, const BoardState &state, size_t boardVersion) {
 	if (board) {
 		auto &parts = board->Components();
+		auto valueFor = [&](const Component &part) -> const std::string & {
+			static const std::string empty;
+			return SupportsComponentValue(part.component_type) ? state.GetComponentMeasurement(part.original_name) : empty;
+		};
 		const char *sortOptions[] = {"REFDES", "Value"};
 		ImGui::SetNextItemWidth(-1);
 		if (ImGui::BeginCombo("##component_type", typeFilter_ < 0 ? "All types" : GetTypeEntry((EComponentType)typeFilter_).displayName)) {
@@ -31,24 +75,30 @@ void PartList::Draw(Board *board, const BoardState &state, size_t boardVersion) 
 			}
 			ImGui::EndCombo();
 		}
+		if (ImGui::Checkbox("Missing values only", &missingValuesOnly_)) rowsDirty_ = true;
 		ImGui::SetNextItemWidth(-1);
 		if (ImGui::Combo("##component_sort", &sortMode_, sortOptions, 2)) rowsDirty_ = true;
 
-		if (rowsDirty_ || boardVersion_ != boardVersion ||
-		    (sortMode_ == 1 && (measurementVersion_ != state.measurementVersion || revision_ != state.activeRevision))) {
+		const bool valuesChanged = measurementVersion_ != state.measurementVersion || revision_ != state.activeRevision;
+		if (rowsDirty_ || boardVersion_ != boardVersion || ((missingValuesOnly_ || sortMode_ == 1) && valuesChanged)) {
 			visible_.clear();
 			for (auto &comp : parts) {
 				if (!comp || comp->is_dummy()) continue;
 				if (typeFilter_ >= 0 && comp->component_type != (EComponentType)typeFilter_) continue;
+				if (missingValuesOnly_) {
+					if (!SupportsComponentValue(comp->component_type)) continue;
+					const auto &value = state.GetComponentMeasurement(comp->original_name);
+					if (value.find_first_not_of(" \t\n\r\f\v") != std::string::npos) continue;
+				}
 				visible_.push_back(comp);
 			}
 			std::sort(visible_.begin(), visible_.end(), [&](const std::shared_ptr<Component> &a, const std::shared_ptr<Component> &b) {
 				if (sortMode_ == 1) {
-					const auto &av = state.GetComponentMeasurement(a->original_name);
-					const auto &bv = state.GetComponentMeasurement(b->original_name);
+					const auto &av = valueFor(*a);
+					const auto &bv = valueFor(*b);
 					if (av != bv) return av < bv;
 				}
-				return a->name < b->name;
+			return RefdesLess(a->name, b->name);
 			});
 			boardVersion_ = boardVersion;
 			measurementVersion_ = state.measurementVersion;
@@ -74,17 +124,28 @@ void PartList::Draw(Board *board, const BoardState &state, size_t boardVersion) 
 					}
 					ImGui::Separator();
 					if (ImGui::MenuItem("Rename...") && cbRename_) cbRename_(comp);
-					if (ImGui::MenuItem("Set value...") && cbEditMeasurement_) cbEditMeasurement_(comp);
-					const auto &assigned = state.GetAssignedComponentMeasurement(comp->original_name, state.activeRevision);
-					const char *clearLabel = state.activeRevision.empty() ? "Clear measurement" : "Use board default";
-					if (!assigned.empty() && ImGui::MenuItem(clearLabel) && cbClearMeasurement_) cbClearMeasurement_(*comp);
+					if (SupportsComponentValue(comp->component_type)) {
+						if (ImGui::MenuItem("Set value...") && cbEditMeasurement_) cbEditMeasurement_(comp);
+						const auto &assigned = state.GetAssignedComponentMeasurement(comp->original_name, state.activeRevision);
+						const char *clearLabel = state.activeRevision.empty() ? "Clear measurement" : "Use board default";
+						if (!assigned.empty() && ImGui::MenuItem(clearLabel) && cbClearMeasurement_) cbClearMeasurement_(*comp);
+					}
+					if (cbVisibility_ && !state.activeRevision.empty() && !comp->is_dummy()) {
+						const bool hidden = state.IsComponentHidden(comp->original_name);
+						if (ImGui::MenuItem(hidden ? "Show on this revision" : "Hide on this revision"))
+							cbVisibility_(*comp, ComponentVisibilityAction::ToggleCurrent);
+						const bool present = state.IsComponentPresentInActiveRevision(comp->original_name, comp->revision);
+						if (ImGui::MenuItem("Hide on all except current", nullptr, false, present))
+							cbVisibility_(*comp, ComponentVisibilityAction::HideOnAllExceptCurrent);
+					}
+					if (cbDelete_ && ImGui::MenuItem("Delete component")) cbDelete_(comp);
 					ImGui::EndPopup();
 				}
 
 				if (sel) {
 					if (cbPartFocused_) cbPartFocused_(comp);
 				}
-				const auto &meas = state.GetComponentMeasurement(comp->original_name);
+				const auto &meas = valueFor(*comp);
 				const char *subtype = DiodeTypeLabel(comp->component_type);
 				if (comp->component_type == kComponentTypeTransistor) {
 					auto details = state.transistorDetails.find(comp->original_name);

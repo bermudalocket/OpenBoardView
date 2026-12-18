@@ -22,6 +22,106 @@
 #include <utility>
 #include <vector>
 
+void BoardView::RenderPadConnectionControls(ContextMenuState &context) {
+	const BoardState::PadIdentity endpoint{context.pinOwnerOriginal, context.pinOriginalNumber};
+	const auto *net = context.pinEntity->net;
+	const bool canQuickResolve = CanQuickResolve(*context.pinEntity);
+	ImGui::BeginDisabled(m_componentMoveActive || m_padMoveActive);
+	const bool start = ImGui::Button("Draw connection from this pad");
+	ImGui::EndDisabled();
+	ImGui::SetItemTooltip("Save a dashed link to another pad while keeping both net assignments.");
+	if (start) {
+		const auto &pins = m_board->Pins();
+		const auto pin = std::find_if(pins.begin(), pins.end(), [&](const std::shared_ptr<Pin> &candidate) {
+			return candidate.get() == context.pinEntity;
+		});
+		if (pin != pins.end()) {
+			m_padConnectionStart = *pin;
+			m_stickyTypeIdx = -1;
+			m_stickyAlignPins = false;
+			m_stickyDeletePin = false;
+			m_stickyQuickResolve = false;
+			m_stickySetNet = false;
+			m_stickyBoxSelecting = false;
+			m_undoRedoError.clear();
+			ImGui::CloseCurrentPopup();
+			return;
+		}
+	}
+
+	const auto renderConnection = [&](const BoardState::PadConnection &connection, const std::string &resolvedNet) {
+		if (connection.first != endpoint && connection.second != endpoint) return false;
+		const auto &other = connection.first == endpoint ? connection.second : connection.first;
+		std::string label = other.first + " pad " + other.second;
+		for (const auto &pin : m_board->Pins()) {
+			const auto owner = pin->GetComponent();
+			if (owner && PadIdentityFor(*pin, *owner) == other) {
+				label = owner->name + " pad " + pin->number;
+				break;
+			}
+		}
+		ImGui::PushID(&connection);
+		bool quickResolve = false, assign = false, remove = false;
+		if (resolvedNet.empty()) {
+			if (canQuickResolve) {
+				quickResolve = ImGui::SmallButton("Quick Resolve");
+				ImGui::SetItemTooltip("Assign both pads to %s.", net->name.c_str());
+				ImGui::SameLine();
+			}
+			const bool editing = context.resolvingPeer == other;
+			const bool clicked = ImGui::SmallButton(editing ? "Cancel" : "Resolve...");
+			if (clicked) {
+				context.resolvingPeer = editing ? BoardState::PadIdentity{} : other;
+				context.resolutionNet.clear();
+				context.resolutionError.clear();
+			}
+			ImGui::SameLine();
+			if (context.resolvingPeer != other) {
+				remove = ImGui::SmallButton("Remove connection");
+				ImGui::SameLine();
+			}
+			ImGui::TextWrapped("To %s", label.c_str());
+			if (context.resolvingPeer == other) {
+				ImGui::TextWrapped("Assign both pads to the same board net. Revision overrides stay in effect.");
+				if (clicked) ImGui::SetKeyboardFocusHere();
+				ImGui::SetNextItemWidth(-FLT_MIN);
+				assign = ImGui::InputTextWithHint("##resolutionNet", "Existing or new net name",
+				                                  &context.resolutionNet, ImGuiInputTextFlags_EnterReturnsTrue);
+				if (ImGui::Button("Assign net")) assign = true;
+				if (!context.resolutionError.empty()) ImGui::TextWrapped("%s", context.resolutionError.c_str());
+			}
+		} else {
+			const auto alias = m_boardState.netRenames.find(resolvedNet);
+			const auto &name = alias == m_boardState.netRenames.end() ? resolvedNet : alias->second;
+			remove = ImGui::SmallButton("Forget resolution");
+			ImGui::SetItemTooltip("Remove this record and keep both pin nets.");
+			ImGui::SameLine();
+			ImGui::TextWrapped("Resolved connection to %s on net %s", label.c_str(), name.c_str());
+		}
+		ImGui::PopID();
+		if (quickResolve) {
+			if (ResolvePadConnection(connection, net->name, context.resolutionError)) return true;
+			context.resolvingPeer = other;
+			context.resolutionNet = net->name;
+			return false;
+		}
+		if (assign) return ResolvePadConnection(connection, context.resolutionNet, context.resolutionError);
+		return remove && ChangePadConnection(connection, false);
+	};
+	for (const auto &connection : m_boardState.padConnections) {
+		if (renderConnection(connection, {})) {
+			ImGui::CloseCurrentPopup();
+			return;
+		}
+	}
+	for (const auto &record : m_boardState.resolvedPadConnections) {
+		if (renderConnection(record.first, record.second)) {
+			ImGui::CloseCurrentPopup();
+			return;
+		}
+	}
+}
+
 void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 	char (&contextbufnew)[10240] = context.newAnnotationBuffer;
 	std::string &pin = context.pin;
@@ -35,41 +135,42 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 	if (s_ctxPin && s_ctxComp && !pin_original_num.empty()) {
 		ImGui::Separator();
 		ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.5f, 1.0f), "Pin: %s", (pin.empty() ? pin_num : pin).c_str());
-		RenderMaxVoltageEditor(context.pinMaxVoltage, pin_owner_original, pin_original_num,
-		    s_ctxComp->name + " pin " + pin_num);
+		if (RenderMaxVoltageEditor(context.pinMaxVoltage, pin_owner_original, pin_original_num,
+		    s_ctxComp->name + " pin " + pin_num)) ImGui::CloseCurrentPopup();
 		// Pin net change
 		{
 			auto &net_change_buf = context.pinNetDraft;
 			static std::vector<std::string> s_recentPinNetNames;
-			ImGui::Text("Net:");
-			ImGui::SameLine();
-			ImGui::SetNextItemWidth(140);
-			ImGui::InputText("##pinnetinput", net_change_buf, sizeof(net_change_buf));
-			// Quick access: last few names used, so a repeated label doesn't need
-			// retyping on the on-screen keyboard. Clicking one only fills the
-			// textbox -- it doesn't assign the net or close the popover.
-			for (size_t i = 0; i < s_recentPinNetNames.size() && i < 3; ++i) {
-				ImGui::SameLine();
-				ImGui::PushID((int)i);
-				if (ImGui::SmallButton(s_recentPinNetNames[i].c_str())) {
-					strncpy(net_change_buf, s_recentPinNetNames[i].c_str(), sizeof(net_change_buf) - 1);
-					net_change_buf[sizeof(net_change_buf) - 1] = '\0';
+			const auto &revision = m_boardState.activeRevision;
+			const std::string key = pin_owner_original + ":" + pin_original_num;
+			const auto overrideNet = m_boardState.GetRevisionPinNet(revision, key);
+			const auto setNet = [&](const std::string &net) {
+				if (!revision.empty() && context.pinNetForRevision) {
+					context.pinNetSaveFailed = !ChangeRevisionPinNet(key, net);
+					return !context.pinNetSaveFailed;
 				}
-				ImGui::PopID();
-			}
-			ImGui::SameLine();
-			if (ImGui::Button("Set##setpinnet")) {
-				std::string target_orig;
-				for (auto &n : m_board->Nets()) {
-					if (n->name == net_change_buf || n->original_name == net_change_buf) {
-						target_orig = n->original_name; break;
+				PushPinNetUndo(pin_owner_original, pin_original_num, net);
+				DoSetPinNet(pin_owner_original, pin_original_num, net);
+				return true;
+			};
+			if (!revision.empty()) {
+				ImGui::Checkbox(("Set net for " + revision + " only###pinNetScope").c_str(), &context.pinNetForRevision);
+				if (!overrideNet.empty()) {
+					if (ImGui::Button("Use board default##pinnet")) {
+						context.pinNetSaveFailed = !ChangeRevisionPinNet(key, "");
+						if (!context.pinNetSaveFailed) ImGui::CloseCurrentPopup();
 					}
 				}
-				// If not found, use the typed string as a new net name
-				if (target_orig.empty()) target_orig = net_change_buf;
-				if (!target_orig.empty()) {
-					PushPinNetUndo(pin_owner_original, pin_original_num, target_orig);
-					DoSetPinNet(pin_owner_original, pin_original_num, target_orig);
+			}
+			if (context.pinNetSaveFailed) ImGui::TextUnformatted("Could not save the pin net override.");
+			ImGui::AlignTextToFramePadding();
+			ImGui::Text("Net:");
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(-FLT_MIN);
+			ImGui::InputText("##pinnetinput", net_change_buf, sizeof(net_change_buf));
+			if (ImGui::Button("Set##setpinnet")) {
+				if (net_change_buf[0]) {
+					if (!setNet(NetOriginalNameForInput(net_change_buf))) return;
 
 					std::string typed = net_change_buf;
 					auto dup = std::find(s_recentPinNetNames.begin(), s_recentPinNetNames.end(), typed);
@@ -86,9 +187,7 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 				for (auto &n : m_board->Nets()) {
 					if (n->is_ground) { gnd_orig = n->original_name; break; }
 				}
-				if (!gnd_orig.empty()) {
-					PushPinNetUndo(pin_owner_original, pin_original_num, gnd_orig);
-					DoSetPinNet(pin_owner_original, pin_original_num, gnd_orig);
+				if (!gnd_orig.empty() && setNet(gnd_orig)) {
 					m_needsRedraw = true; contextbufnew[0] = 0;
 					m_annotationnew_retain = false; m_annotationedit_retain = false;
 					ImGui::CloseCurrentPopup();
@@ -104,6 +203,22 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 					m_showRenameDialog = true;
 					contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
 					ImGui::CloseCurrentPopup();
+				}
+			}
+			if (!s_recentPinNetNames.empty()) {
+				ImGui::TextUnformatted("Recent nets");
+				const float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
+				for (const auto &name : s_recentPinNetNames) {
+					if (ImGui::Selectable(name.c_str(), false, ImGuiSelectableFlags_NoAutoClosePopups, ImVec2(width, 0.f))) {
+						strncpy(net_change_buf, name.c_str(), sizeof(net_change_buf) - 1);
+						net_change_buf[sizeof(net_change_buf) - 1] = '\0';
+					}
+					if (ImGui::CalcTextSize(name.c_str()).x > width && ImGui::BeginItemTooltip()) {
+						ImGui::PushTextWrapPos(std::min(DPIF(360), width));
+						ImGui::TextUnformatted(name.c_str());
+						ImGui::PopTextWrapPos();
+						ImGui::EndTooltip();
+					}
 				}
 			}
 		}
@@ -126,12 +241,9 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 					const std::string &owner = pin->original_component_name.empty() ? pin->GetComponent()->original_name : pin->original_component_name;
 					if (owner != compOriginal) continue;
 					if (pin->original_number != pinOriginal) continue;
-					if (pin->net) {
-						oldNetOriginal = pin->net->original_name;
-						auto &npins = pin->net->pins;
-						npins.erase(std::remove(npins.begin(), npins.end(), pin), npins.end());
-						pin->net = nullptr;
-					}
+					RestoreBoardPinNet(pin);
+					if (pin->net) oldNetOriginal = pin->net->original_name;
+					AssignPinNet(pin, "");
 					break;
 				}
 				m_boardState.RemovePinNet(compOriginal, pinOriginal);
@@ -140,6 +252,7 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 			auto markPinEmpty = [this, detachPinNet](const std::string &compOriginal, const std::string &pinOriginal) {
 				detachPinNet(compOriginal, pinOriginal);
 				m_boardState.SetPinEmpty(compOriginal, pinOriginal);
+				RefreshRevisionPinNets();
 			};
 			auto pushPinEmptyUndo = [this, markPinEmpty](const std::string &compOriginal, const std::string &pinOriginal, bool wasEmpty, const std::string &oldNetOriginal) {
 				PushUndo(wasEmpty ? "Unmark pin empty: " + pinOriginal : "Mark pin empty: " + pinOriginal,
@@ -149,11 +262,16 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 					    } else {
 						    m_boardState.RemovePinEmpty(compOriginal, pinOriginal);
 						    if (!oldNetOriginal.empty()) DoSetPinNet(compOriginal, pinOriginal, oldNetOriginal);
+						    else RefreshRevisionPinNets();
 					    }
 				    },
 				    [this, compOriginal, pinOriginal, wasEmpty, markPinEmpty]() {
-					    if (wasEmpty) m_boardState.RemovePinEmpty(compOriginal, pinOriginal);
-					    else          markPinEmpty(compOriginal, pinOriginal);
+					    if (wasEmpty) {
+						    m_boardState.RemovePinEmpty(compOriginal, pinOriginal);
+						    RefreshRevisionPinNets();
+					    } else {
+						    markPinEmpty(compOriginal, pinOriginal);
+					    }
 				    });
 			};
 			if (ImGui::Button(pelbl.c_str())) {
@@ -164,6 +282,7 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 					oldNetOriginal = detachPinNet(compOrig, pin_original_num);
 					m_boardState.SetPinEmpty(compOrig, pin_original_num);
 				}
+				RefreshRevisionPinNets();
 				pushPinEmptyUndo(compOrig, pin_original_num, pin_is_empty, oldNetOriginal);
 				m_needsRedraw = true; contextbufnew[0] = 0;
 				m_annotationnew_retain = false; m_annotationedit_retain = false;
@@ -174,6 +293,7 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 				if (ImGui::SmallButton("DNP##pindq")) {
 					std::string oldNetOriginal = detachPinNet(compOrig, pin_original_num);
 					m_boardState.SetPinEmpty(compOrig, pin_original_num);
+					RefreshRevisionPinNets();
 					pushPinEmptyUndo(compOrig, pin_original_num, false, oldNetOriginal);
 					m_needsRedraw = true; contextbufnew[0] = 0;
 					m_annotationnew_retain = false; m_annotationedit_retain = false;
@@ -214,45 +334,9 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 		{
 			ImGui::SameLine();
 			if (ImGui::Button("Delete Pin##ctxdeletepin")) {
-				std::shared_ptr<Pin> removedPin;
-				for (auto &p : m_board->Pins()) if (p.get() == s_ctxPin) { removedPin = p; break; }
-				std::shared_ptr<Component> ownerComp;
-				for (auto &c : m_board->Components()) if (c.get() == s_ctxComp) { ownerComp = c; break; }
-				if (removedPin && ownerComp) {
-					std::shared_ptr<Net> ownerNet;
-					if (removedPin->net) {
-						for (auto &n : m_board->Nets()) if (n.get() == removedPin->net) { ownerNet = n; break; }
-					}
-					std::string compOriginal = pin_owner_original;
-					std::string pinOriginal  = pin_original_num;
-
-					auto doDelete = [this, removedPin, ownerComp, ownerNet, compOriginal, pinOriginal]() {
-						auto &pins = m_board->Pins();
-						pins.erase(std::remove(pins.begin(), pins.end(), removedPin), pins.end());
-						auto &cp = ownerComp->pins;
-						cp.erase(std::remove(cp.begin(), cp.end(), removedPin), cp.end());
-						if (ownerNet) {
-							auto &npins = ownerNet->pins;
-							npins.erase(std::remove(npins.begin(), npins.end(), removedPin), npins.end());
-						}
-						removedPin->net = nullptr;
-						m_boardState.SetPinDeleted(compOriginal, pinOriginal);
-						m_sizeBucketsDirty = true;
-						m_needsRedraw = true;
-					};
-					auto doRestore = [this, removedPin, ownerComp, ownerNet, compOriginal, pinOriginal]() {
-						m_boardState.RemovePinDeleted(compOriginal, pinOriginal);
-						ownerComp->pins.push_back(removedPin);
-						m_board->Pins().push_back(removedPin);
-						if (ownerNet) {
-							ownerNet->pins.push_back(removedPin);
-							removedPin->net = ownerNet.get();
-						}
-						m_needsRedraw = true;
-					};
-					doDelete();
-					PushUndo("Delete pin " + pinOriginal + " from " + ownerComp->name, doRestore, doDelete);
-				}
+				const auto pin = std::find_if(m_board->Pins().begin(), m_board->Pins().end(),
+				    [&](const std::shared_ptr<Pin> &candidate) { return candidate.get() == s_ctxPin; });
+				if (pin != m_board->Pins().end()) DeletePin(*pin);
 				m_needsRedraw = true; contextbufnew[0] = 0;
 				m_annotationnew_retain = false; m_annotationedit_retain = false;
 				ImGui::CloseCurrentPopup();
@@ -308,7 +392,7 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 							    ownerComp->pins.push_back(removedPin);
 							    m_board->Pins().push_back(removedPin);
 							    if (removedPin->net) removedPin->net->pins.push_back(removedPin);
-							    m_needsRedraw = true;
+							    RefreshRevisionPinNets();
 						    },
 						    [this, removedPin, ownerComp]() {
 							    ClearAllHighlights();

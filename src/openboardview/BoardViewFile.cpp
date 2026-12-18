@@ -1,3 +1,4 @@
+#include "LengthInputs.h"
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
 #include "Board.h"
@@ -18,11 +19,23 @@
 #include "FileFormats/GenCADFile.h"
 #include "FileFormats/XZZPCBFile.h"
 #include "GUI/BackgroundImage.h"
+#include "GUI/DPI.h"
 #include "PDFBridge/PDFFile.h"
+#include "imgui/misc/cpp/imgui_stdlib.h"
 #include "utils.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
 #include <memory>
+
+#ifdef _WIN32
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 void EnsureBoardOutline(BRDFileBase &file) {
@@ -46,6 +59,100 @@ void EnsureBoardOutline(BRDFileBase &file) {
 	file.format.push_back({minX - margin, maxY + margin});
 	file.format.push_back({minX - margin, minY - margin});
 }
+}
+
+std::string BoardView::CreateBoard(filesystem::path filepath, int width, int height) {
+	if (filepath.empty() || filepath.filename().empty() || filepath.filename() == "." || filepath.filename() == "..")
+		return "Enter a board file path.";
+	const int maxDimension = 1000000;
+	if (width < 1 || height < 1 || width > maxDimension || height > maxDimension)
+		return "Width and height must each be between 0.0254 and 25,400 mm.";
+	if (!check_fileext(filepath, ".bvr")) filepath += ".bvr";
+	std::error_code error;
+	filepath = filesystem::absolute(filepath, error);
+	if (error) return "Could not resolve the board file path. " + error.message();
+
+	auto configPath = filepath;
+	configPath.replace_extension("conf");
+	const auto databasePath = filesystem::u8path(BoardState::DatabaseFilename(filepath.string()));
+	for (const auto &companion : {databasePath, configPath}) {
+		const auto status = filesystem::symlink_status(companion, error);
+		if (error && error != std::errc::no_such_file_or_directory)
+			return "Could not check the destination. " + error.message();
+		if (filesystem::exists(status))
+			return "A companion file already exists: " + companion.u8string();
+	}
+
+	const auto w = std::to_string(width);
+	const auto h = std::to_string(height);
+	const auto outline = "BVRAW_FORMAT_3\nOUTLINE_POINTS 0 0 " + w + " 0 " + w + " " + h + " 0 " + h + " 0 0\n";
+
+	// Exclusive creation also protects existing files when the path is shared.
+#ifdef _WIN32
+	const int fd = _wopen(filepath.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+	const int fd = open(filepath.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+#endif
+	if (fd < 0) {
+		if (errno == EEXIST) return "A file already exists at this path.";
+		return "Could not create the board file. " + std::string(std::strerror(errno));
+	}
+
+#ifdef _WIN32
+	const bool wroteOutline = _write(fd, outline.data(), static_cast<unsigned int>(outline.size())) ==
+	                          static_cast<int>(outline.size());
+	const bool closedFile = _close(fd) == 0;
+#else
+	const bool wroteOutline = write(fd, outline.data(), outline.size()) == static_cast<ssize_t>(outline.size());
+	const bool closedFile = close(fd) == 0;
+#endif
+	std::string message;
+	if (!wroteOutline || !closedFile) {
+		message = "Could not write the board outline.";
+	} else {
+		if (LoadFile(filepath) == 0) return {};
+		message = m_error_msg;
+		m_lastFileOpenWasInvalid = false;
+	}
+	filesystem::remove(filepath, error);
+	if (error) message += " Could not remove the incomplete board file. " + error.message();
+	return message;
+}
+
+void BoardView::OpenNewBoardDialog() {
+	std::error_code error;
+	const auto folder = m_validBoard
+	    ? filesystem::u8path(m_lastFileOpenName).parent_path() : filesystem::current_path(error);
+	m_newBoardPath = (folder / "New Board.bvr").u8string();
+	m_newBoardError.clear();
+	ImGui::OpenPopup("New Board");
+}
+
+void BoardView::NewBoardDialog() {
+	if (!ImGui::BeginPopupModal("New Board", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+	ImGui::SetNextItemWidth(DPI(420));
+	if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+	ImGui::InputText("File path", &m_newBoardPath, ImGuiInputTextFlags_AutoSelectAll);
+	ImGui::SetNextItemWidth(DPI(120));
+	float widthMm = m_newBoardWidth * LengthInputs::MmPerMil;
+	if (ImGui::InputFloat("Width (mm)", &widthMm, 0.f, 0.f, "%.3f") && widthMm >= 0.f && widthMm <= 25400.f)
+		m_newBoardWidth = static_cast<int>(widthMm / LengthInputs::MmPerMil + 0.5f);
+	ImGui::SetNextItemWidth(DPI(120));
+	float heightMm = m_newBoardHeight * LengthInputs::MmPerMil;
+	if (ImGui::InputFloat("Height (mm)", &heightMm, 0.f, 0.f, "%.3f") && heightMm >= 0.f && heightMm <= 25400.f)
+		m_newBoardHeight = static_cast<int>(heightMm / LengthInputs::MmPerMil + 0.5f);
+	if (!m_newBoardError.empty()) {
+		ImGui::PushTextWrapPos(DPI(420));
+		ImGui::TextUnformatted(m_newBoardError.c_str());
+		ImGui::PopTextWrapPos();
+	}
+	if (ImGui::Button("Create")) {
+		m_newBoardError = CreateBoard(filesystem::u8path(m_newBoardPath), m_newBoardWidth, m_newBoardHeight);
+		if (m_newBoardError.empty()) ImGui::CloseCurrentPopup();
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("Cancel") || keybindings.isPressed("CloseDialog")) ImGui::CloseCurrentPopup();
+	ImGui::EndPopup();
 }
 
 int BoardView::LoadFile(const filesystem::path &filepath) {
@@ -112,6 +219,14 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 	}
 
 	CancelComponentPlacement();
+	m_placingReferenceShape = false;
+	m_referenceShapePressed = false;
+	m_referenceMoveId = 0;
+	m_referenceShapeWindow = false;
+	CancelDaughterboardOutline();
+	m_hoveredDaughterboardOutline = 0;
+	m_daughterboardMirrorOffset = 0.f;
+	m_daughterboardMirrored = false;
 	m_openAddComponentDialog = false;
 	m_closeAddComponentDialog = true;
 	m_showSearch = false;
@@ -130,6 +245,8 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 	m_componentMoveActive = false;
 	m_componentMoving.reset();
 	m_componentMoveSnapTarget.reset();
+	m_componentPadSnapped = false;
+	for (auto &targets : m_componentPadTargets) targets.clear();
 	m_componentMoveNeighbors.clear();
 	m_componentMoveEdgeSnaps.clear();
 	m_componentMoveSpacingCandidates.clear();
@@ -140,6 +257,14 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 	m_padMoveComp.reset();
 	m_dragging_token = 0;
 	m_draggingLastFrame = false;
+	m_stickyAlignPins = false;
+	m_stickyDeletePin = false;
+	m_stickyQuickResolve = false;
+	m_stickySetNet = false;
+	m_showStickyNetDialog = false;
+	m_stickyNetDraft[0] = 0;
+	m_stickyNetOriginal.clear();
+	m_padConnectionStart.reset();
 	m_stickyBoxSelecting = false;
 	m_undoStack.clear();
 	m_redoStack.clear();

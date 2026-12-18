@@ -1,3 +1,4 @@
+#include "../../../LengthInputs.h"
 #include "BoardSettings.h"
 
 #include "imgui/imgui.h"
@@ -46,7 +47,7 @@ bool BoardSettings::render() {
 
 		if (!configPath.empty()) {
 			ImGui::SetNextItemWidth(DPI(115));
-			if (ImGui::InputFloat("Default one-pin test pad outline size (mils)", &testPadSizeDraft, 0.f, 0.f, "%.2f"))
+			if (LengthInputs::InputMm("Default one-pin test pad outline size (mm)", testPadSizeDraft))
 				testPadSizeSaveFailed = false;
 			ImGui::SetItemTooltip("Circle diameter or square side length. Enter 0 to use the footprint size.");
 			if (testPadSizeSaveFailed) ImGui::TextUnformatted("Could not save the test pad size.");

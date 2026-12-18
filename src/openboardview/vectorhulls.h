@@ -4,6 +4,8 @@
 #include <array>
 #include <vector>
 
+float MinimumPadPitch(std::vector<ImVec2> points, float limit);
+
 void VHRotateV(double *px, double *py, double ox, double oy, double theta);
 ImVec2 VHRotateV(ImVec2 v, double theta);
 ImVec2 VHRotateV(ImVec2 v, ImVec2 o, double theta);

@@ -29,8 +29,16 @@ enum EComponentType : int {
 	kComponentTypeLED,
 	kComponentTypeRFInductor,
 	kComponentTypeFerriteBead,
+	kComponentTypeDiplexer,
+	kComponentTypeFilterFerriteBead,
+	kComponentTypeRFChoke,
 	kComponentTypeCount
 };
+
+inline bool IsFilterType(EComponentType type) {
+	return type == kComponentTypeEMIFilter || type == kComponentTypeDiplexer ||
+	       type == kComponentTypeFilterFerriteBead || type == kComponentTypeRFChoke;
+}
 
 inline bool IsInductorType(EComponentType type) {
 	return type == kComponentTypeInductor || type == kComponentTypeRFInductor ||
@@ -39,7 +47,7 @@ inline bool IsInductorType(EComponentType type) {
 
 inline bool SupportsTolerance(EComponentType type) {
 	return type == kComponentTypeResistor || type == kComponentTypeCapacitor ||
-	       IsInductorType(type) || type == kComponentTypeEMIFilter;
+	       IsInductorType(type) || IsFilterType(type);
 }
 
 inline bool SupportsMaxVoltageRating(EComponentType type) {
@@ -53,6 +61,11 @@ inline bool IsDiodeType(EComponentType type) {
 	       type == kComponentTypePhotodiode ||
 	       type == kComponentTypeVaractorDiode || type == kComponentTypePINDiode ||
 	       type == kComponentTypeLED;
+}
+
+inline bool SupportsComponentValue(EComponentType type) {
+	return type != kComponentTypeDummy && type != kComponentTypeTestPad && type != kComponentTypeConnector &&
+	       type != kComponentTypeTransistor && !IsDiodeType(type) && !IsFilterType(type);
 }
 
 struct ComponentTypeEntry {
@@ -72,3 +85,5 @@ EComponentType ClassifyByRefdes(const std::string &name);
 const ComponentTypeEntry &GetTypeEntry(EComponentType type);
 
 const char *DiodeTypeLabel(EComponentType type);
+// Index for the viewer's two-terminal diode symbol. A non-diode has no direction.
+int DiodeAnodeIndex(EComponentType type, const std::string &value);

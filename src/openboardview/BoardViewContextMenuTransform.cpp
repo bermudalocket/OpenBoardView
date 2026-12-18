@@ -17,13 +17,14 @@ namespace {
 		std::vector<ImVec2> hull;
 		std::vector<Point> pinPositions;
 		std::vector<float> pinDiameters;
-		ImVec2 centerpoint;
+		ImVec2 centerpoint, resizeCenterOffset;
 		ImVec2 omin;
 		ImVec2 omax;
 		Point p1;
 		Point p2;
 		bool outlineDone;
 		bool savedSizeApplied;
+		int resizeWidthEdge;
 	};
 
 	ComponentGeometrySnapshot CaptureGeometry(const std::shared_ptr<Component> &comp) {
@@ -31,12 +32,14 @@ namespace {
 		snapshot.outline = comp->outline;
 		snapshot.hull = comp->hull;
 		snapshot.centerpoint = comp->centerpoint;
+		snapshot.resizeCenterOffset = comp->resizeCenterOffset;
 		snapshot.omin = comp->omin;
 		snapshot.omax = comp->omax;
 		snapshot.p1 = comp->p1;
 		snapshot.p2 = comp->p2;
 		snapshot.outlineDone = comp->outline_done;
 		snapshot.savedSizeApplied = comp->saved_size_applied;
+		snapshot.resizeWidthEdge = comp->resizeWidthEdge;
 		for (const auto &pin : comp->pins) {
 			snapshot.pinPositions.push_back(pin->position);
 			snapshot.pinDiameters.push_back(pin->diameter);
@@ -48,12 +51,14 @@ namespace {
 		comp->outline = snapshot.outline;
 		comp->hull = snapshot.hull;
 		comp->centerpoint = snapshot.centerpoint;
+		comp->resizeCenterOffset = snapshot.resizeCenterOffset;
 		comp->omin = snapshot.omin;
 		comp->omax = snapshot.omax;
 		comp->p1 = snapshot.p1;
 		comp->p2 = snapshot.p2;
 		comp->outline_done = snapshot.outlineDone;
 		comp->saved_size_applied = snapshot.savedSizeApplied;
+		comp->resizeWidthEdge = snapshot.resizeWidthEdge;
 		for (size_t i = 0; i < comp->pins.size() && i < snapshot.pinPositions.size(); ++i) {
 			comp->pins[i]->position = snapshot.pinPositions[i];
 			comp->pins[i]->diameter = snapshot.pinDiameters[i];
@@ -72,7 +77,7 @@ namespace {
 }
 
 bool BoardView::DoResizeComponents(const std::vector<std::shared_ptr<Component>> &components, float width, float height,
-                                   const std::string &package, const std::string &label) {
+                                   const std::string &package, const std::string &label, bool preservePins) {
 	if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.f || height <= 0.f) return false;
 
 	auto save = [this, package](const ComponentResize &change, bool resized) {
@@ -97,10 +102,20 @@ bool BoardView::DoResizeComponents(const std::vector<std::shared_ptr<Component>>
 		const bool hadSize = size != m_boardState.componentSizes.end();
 		const auto oldSize = hadSize ? size->second : BoardState::ComponentSize{};
 		auto oldPackage = m_boardState.componentPackages.find(original);
-		ComponentResize change{part, CaptureGeometry(part), {}, oldSize, {width, height, oldSize.outlineOnly, oldSize.pinScale},
+		auto newSize = oldSize;
+		newSize.w = width;
+		newSize.h = height;
+		ComponentResize change{part, CaptureGeometry(part), {}, oldSize, newSize,
 		                       hadSize, oldPackage == m_boardState.componentPackages.end() ? "" : oldPackage->second};
 
-		if (oldSize.outlineOnly) {
+		if (preservePins || oldSize.fixedPins) {
+			change.newSize.fixedPins = true;
+			if (!oldSize.fixedPins && hadSize) {
+				change.newSize.pinLayoutW = oldSize.w;
+				change.newSize.pinLayoutH = oldSize.h;
+			}
+			if (!ResizeComponentTo(part, width, height, false)) continue;
+		} else if (oldSize.outlineOnly) {
 			const float oldShortSide = std::min(oldSize.w, oldSize.h);
 			if (!std::isfinite(oldShortSide) || oldShortSide <= 0.f) continue;
 			const float scale = std::min(width, height) / oldShortSide;
@@ -153,6 +168,7 @@ bool BoardView::DoRepairComponentOutline(const std::shared_ptr<Component> &part,
 	const BoardState::ComponentSize newSize{width, height, true, oldSize.pinScale};
 
 	if (!RebuildComponentOutline(*part, width, height)) return false;
+	RestoreAlignedPins(*part);
 	if (!m_boardState.SetComponentSize(original, newSize)) {
 		RestoreGeometry(part, oldGeometry);
 		return false;

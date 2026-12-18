@@ -7,11 +7,11 @@ void ClassifyNetPowerGround(Net &net) {
 	up.reserve(net.name.size());
 	for (char c : net.name) up += (char)toupper((unsigned char)c);
 
-	// Ground: contains GND/GROUND/VSS
+	// Ground includes AGND, PGND, and board-specific names containing GND/GROUND/VSS.
 	net.is_ground = (up.find("GND") != std::string::npos ||
 	                 up.find("GROUND") != std::string::npos ||
 	                 up.find("VSS") != std::string::npos);
-	// Distinguish analog ground in labels while keeping the existing ground color.
+	// Retain the analog subtype in circuit data.
 	net.is_analog_ground = (up.find("AGND") != std::string::npos ||
 	                        up.find("ANALOG_GND") != std::string::npos ||
 	                        up.find("ANALOGGROUND") != std::string::npos);
@@ -45,4 +45,17 @@ std::vector<const std::string *> Net::searchableStringDetails() const {
 		}
 	}
 	return result;
+}
+
+int Component::ResizeWidthEdge() const {
+	if (saved_size_applied && resizeWidthEdge >= 0) return resizeWidthEdge;
+	int edge = 0;
+	float longest = 0.f;
+	for (int i = 0; i < 4; ++i) {
+		const auto &a = outline[i], &b = outline[(i + 1) % 4];
+		const float dx = b.x - a.x, dy = b.y - a.y;
+		const float squared = dx * dx + dy * dy;
+		if (squared > longest) { longest = squared; edge = i; }
+	}
+	return edge;
 }

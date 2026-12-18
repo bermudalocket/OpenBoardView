@@ -153,6 +153,7 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 				pin->number = std::to_string(pin_idx);
 			}
 			pin->original_number = pin->number;
+			pin->use_board_pad_name = brd_pin.name_is_pad_number || !brd_pin.snum || !brd_pin.snum[0];
 
 			// Lets us see BGA pad names finally
 			//

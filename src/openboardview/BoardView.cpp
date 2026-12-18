@@ -72,24 +72,3 @@ void BoardView::ClearAllHighlights(void) {
 	m_partHighlighted.clear();
 	m_pinHighlighted.clear();
 }
-
-/** UPDATE Logic region
- *
- *
- *
- *
- */
-
-namespace {
-	struct StickyTypeEntry {
-		const char *label;
-		const char *prefix;
-	};
-	constexpr StickyTypeEntry kStickyTypes[] = {
-		{"R",   "R"}, {"C",  "C"}, {"L",  "L"}, {"D",  "D"},
-		{"IC",  "U"}, {"Q",  "Q"}, {"Y",  "Y"}, {"FL", "FL"},
-		{"TP",  "TP"},
-		{"DNP", nullptr},
-	};
-	constexpr int kNumStickyTypes = std::size(kStickyTypes);
-}

@@ -30,7 +30,6 @@ void BoardView::RenderAnnotationContextMenu(ContextMenuState &context, double tx
 	std::string &net = context.netName;
 	// ── ANNOTATION ──────────────────────────────────────────────
 	{
-		ImGui::Separator();
 		if (m_annotation_clicked_id >= 0) {
 			if (m_annotationedit_retain || (m_annotation_clicked_id >= 0)) {
 				Annotation ann = m_annotations.annotations[m_annotation_clicked_id];
@@ -47,17 +46,20 @@ void BoardView::RenderAnnotationContextMenu(ContextMenuState &context, double tx
 				            ann.part.size() && ann.pin.size() ? ']' : ' ');
 				ImGui::InputTextMultiline("##annotationedit", contextbuf, sizeof(contextbuf),
 				    ImVec2(-1.f, ImGui::GetTextLineHeight() * 4), 0, NULL, contextbuf);
-				// Alignment buttons — take effect immediately without pressing Update
-				ImGui::Text("Align:"); ImGui::SameLine();
-				{
-					int ann_id = m_annotations.annotations[m_annotation_clicked_id].id;
-					if (ImGui::SmallButton("L##aln")) { m_annotations.annotations[m_annotation_clicked_id].align = 0; m_annotations.UpdateAlign(ann_id, 0); m_needsRedraw = true; }
+				const bool canValidate = ImGui::IsItemActive() || !ImGui::IsAnyItemActive();
+				ImGui::TextUnformatted("Align:");
+				const char *alignments[] = {"L##aln", "C##aln", "R##aln"};
+				for (int align = 0; align < 3; ++align) {
 					ImGui::SameLine();
-					if (ImGui::SmallButton("C##aln")) { m_annotations.annotations[m_annotation_clicked_id].align = 1; m_annotations.UpdateAlign(ann_id, 1); m_needsRedraw = true; }
-					ImGui::SameLine();
-					if (ImGui::SmallButton("R##aln")) { m_annotations.annotations[m_annotation_clicked_id].align = 2; m_annotations.UpdateAlign(ann_id, 2); m_needsRedraw = true; }
+					if (ImGui::SmallButton(alignments[align])) {
+						m_annotations.annotations[m_annotation_clicked_id].align = align;
+						m_annotations.UpdateAlign(ann.id, align);
+						m_needsRedraw = true;
+						ImGui::CloseCurrentPopup();
+						return;
+					}
 				}
-				if (ImGui::Button("Update##1") || keybindings.isPressed("Validate")) {
+				if (ImGui::Button("Update##1") || (canValidate && keybindings.isPressed("Validate"))) {
 					m_annotationedit_retain = false;
 					m_annotations.Update(m_annotations.annotations[m_annotation_clicked_id].id, contextbuf);
 					m_annotations.GenerateList();
@@ -85,14 +87,14 @@ void BoardView::RenderAnnotationContextMenu(ContextMenuState &context, double tx
 				m_annotationnew_retain  = true;
 				m_annotation_clicked_id = -1;
 				m_annotationedit_retain = false;
-			} else {
-				ImGui::SameLine();
+				ImGui::SetKeyboardFocusHere();
 			}
 		}
 		if (m_annotationnew_retain) {
 			ImGui::InputTextMultiline("##annotationnew", contextbufnew, sizeof(contextbufnew),
 			    ImVec2(-1.f, ImGui::GetTextLineHeight() * 4), 0, NULL, contextbufnew);
-			if (ImGui::Button("Apply##1") || keybindings.isPressed("Validate")) {
+			const bool canValidate = ImGui::IsItemActive() || !ImGui::IsAnyItemActive();
+			if (ImGui::Button("Apply##1") || (canValidate && keybindings.isPressed("Validate"))) {
 				m_annotationnew_retain = false;
 				// Default label position: 80 screen-pixels up-right in board space
 				double lx = tx + 80.0 / m_scale;

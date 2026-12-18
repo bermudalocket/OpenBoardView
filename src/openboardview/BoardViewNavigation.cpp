@@ -75,6 +75,9 @@ void BoardView::Mirror(void) {
 	for (auto &p : outline) {
 		p->x = max.x - p->x;
 	}
+	m_daughterboardMirrorOffset = max.x - m_daughterboardMirrorOffset;
+	m_daughterboardMirrored = !m_daughterboardMirrored;
+	m_needsRedraw = true;
 
 	for (auto &p : m_board->Pins()) {
 		//	auto p        = pin.get();

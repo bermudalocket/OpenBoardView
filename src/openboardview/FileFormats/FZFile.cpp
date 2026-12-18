@@ -389,6 +389,7 @@ void FZFile::parse(std::vector<char> &buf, const std::array<uint32_t, 44> &fzkey
 				if (name_is_pin_position_id)
 				{
 					pin.name = name;
+					pin.name_is_pad_number = true;
 				}
 				double posx   = READ_DOUBLE();
 				pin.pos.x     = posx * multiplier;
