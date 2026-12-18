@@ -1,5 +1,5 @@
-#include "LengthInputs.h"
 #include "platform.h" // Should be kept first
+#include "LengthInputs.h"
 #include "BoardView.h"
 #include "Board.h"
 #include "BRDBoard.h"
@@ -155,6 +155,86 @@ void BoardView::NewBoardDialog() {
 	ImGui::EndPopup();
 }
 
+void BoardView::ResetBoardSessionState() {
+	CancelComponentPlacement();
+	m_placingReferenceShape = false;
+	m_referenceShapePressed = false;
+	m_referenceMoveId = 0;
+	m_referenceShapeWindow = false;
+	m_referenceError.clear();
+	CancelDaughterboardOutline();
+	m_hoveredDaughterboardOutline = 0;
+	m_daughterboardMirrorOffset = 0.f;
+	m_daughterboardMirrored = false;
+	m_openAddComponentDialog = false;
+	m_closeAddComponentDialog = true;
+	m_showSearch = false;
+	m_showContextMenu = false;
+	m_contextMenu = {};
+	m_showRenameDialog = false;
+	m_showVoltageDialog = false;
+	m_showCxnExportDialog = false;
+	m_cxnExportRoot.reset();
+	m_cxnExportFocusNet = nullptr;
+	m_showFineTuneDialog = false;
+	m_fineTuneCompOriginal.clear();
+	m_fineTuneSelectedPins.clear();
+	m_fineTuneDraggingPin.clear();
+	m_showRevisionDialog = false;
+	m_closeBoardPopups = true;
+	m_annotationDragging = -1;
+	m_annotation_clicked_id = -1;
+	m_componentMoveActive = false;
+	m_packageResizeCancelled = false;
+	m_componentMoving.reset();
+	m_componentMoveSnapTarget.reset();
+	m_componentPadSnapped = false;
+	for (auto &targets : m_componentPadTargets) targets.clear();
+	m_componentMoveNeighbors.clear();
+	m_componentMoveEdgeSnaps.clear();
+	m_componentMoveSpacingCandidates.clear();
+	m_componentMoveSpacingFirst.reset();
+	m_componentMoveSpacingSecond.reset();
+	m_padMoveActive = false;
+	m_padMoving.reset();
+	m_padMoveComp.reset();
+	m_dragging_token = 0;
+	m_draggingLastFrame = false;
+	m_middleDraggingLastFrame = false;
+	ClearStickyModes();
+	m_showStickyNetDialog = false;
+	m_stickyNetDraft[0] = 0;
+	m_stickyNetOriginal.clear();
+	m_undoStack.clear();
+	m_redoStack.clear();
+	m_absorbedComponents.clear();
+	m_undoRedoError.clear();
+	m_componentInfo = {};
+	m_quickEditName.clear();
+	m_quickEditValueRevision.clear();
+	m_quickEditValue.clear();
+	m_quickEditValueSaveFailed = false;
+	m_quickEditProperties = {};
+	m_quickEditICDetails = {};
+	m_quickEditICDetailsSaveFailed = false;
+	m_quickEditAlignPinsFailed = false;
+	m_quickEditResizeFailed = false;
+	m_componentsWithGeometryIssues.clear();
+	m_componentRepairTarget.reset();
+	m_openComponentRepair = false;
+	m_pinSelected.reset();
+	m_pinHighlighted.clear();
+	m_partHighlighted.clear();
+	m_pinHighlightedHovered.reset();
+	currentlyHoveredPin.reset();
+	currentlyHoveredPart.reset();
+	ResetSearch();
+	if (m_partList) m_partList->ClearRows();
+	if (m_netList) m_netList->ClearRows();
+	m_sizeBuckets.clear();
+	m_sizeBucketsDirty = true;
+}
+
 int BoardView::LoadFile(const filesystem::path &filepath) {
 	if (filepath.empty()) return 1;
 	auto fail = [&](const std::string &message) {
@@ -218,88 +298,7 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 		return fail("Could not load saved board state.");
 	}
 
-	CancelComponentPlacement();
-	m_placingReferenceShape = false;
-	m_referenceShapePressed = false;
-	m_referenceMoveId = 0;
-	m_referenceShapeWindow = false;
-	CancelDaughterboardOutline();
-	m_hoveredDaughterboardOutline = 0;
-	m_daughterboardMirrorOffset = 0.f;
-	m_daughterboardMirrored = false;
-	m_openAddComponentDialog = false;
-	m_closeAddComponentDialog = true;
-	m_showSearch = false;
-	m_showContextMenu = false;
-	m_contextMenu = {};
-	m_showRenameDialog = false;
-	m_showVoltageDialog = false;
-	m_showCxnExportDialog = false;
-	m_cxnExportRoot.reset();
-	m_cxnExportFocusNet = nullptr;
-	m_showFineTuneDialog = false;
-	m_fineTuneCompOriginal.clear();
-	m_fineTuneSelectedPins.clear();
-	m_fineTuneDraggingPin.clear();
-	m_showRevisionDialog = false;
-	m_closeBoardPopups = true;
-	m_annotationDragging = -1;
-	m_annotation_clicked_id = -1;
-	m_componentMoveActive = false;
-	m_packageResizeCancelled = false;
-	m_componentMoving.reset();
-	m_componentMoveSnapTarget.reset();
-	m_componentPadSnapped = false;
-	for (auto &targets : m_componentPadTargets) targets.clear();
-	m_componentMoveNeighbors.clear();
-	m_componentMoveEdgeSnaps.clear();
-	m_componentMoveSpacingCandidates.clear();
-	m_componentMoveSpacingFirst.reset();
-	m_componentMoveSpacingSecond.reset();
-	m_padMoveActive = false;
-	m_padMoving.reset();
-	m_padMoveComp.reset();
-	m_dragging_token = 0;
-	m_draggingLastFrame = false;
-	m_middleDraggingLastFrame = false;
-	m_stickyTypeIdx = -1;
-	m_stickyAlignPins = false;
-	m_stickyDeletePin = false;
-	m_stickyQuickResolve = false;
-	m_stickySetNet = false;
-	m_showStickyNetDialog = false;
-	m_stickyNetDraft[0] = 0;
-	m_stickyNetOriginal.clear();
-	m_padConnectionStart.reset();
-	m_stickyBoxSelecting = false;
-	m_undoStack.clear();
-	m_redoStack.clear();
-	m_absorbedComponents.clear();
-	m_undoRedoError.clear();
-	m_componentInfo = {};
-	m_quickEditName.clear();
-	m_quickEditValueRevision.clear();
-	m_quickEditValue.clear();
-	m_quickEditValueSaveFailed = false;
-	m_quickEditProperties = {};
-	m_quickEditICDetails = {};
-	m_quickEditICDetailsSaveFailed = false;
-	m_quickEditAlignPinsFailed = false;
-	m_quickEditResizeFailed = false;
-	m_componentsWithGeometryIssues.clear();
-	m_componentRepairTarget.reset();
-	m_openComponentRepair = false;
-	m_pinSelected.reset();
-	m_pinHighlighted.clear();
-	m_partHighlighted.clear();
-	m_pinHighlightedHovered.reset();
-	currentlyHoveredPin.reset();
-	currentlyHoveredPart.reset();
-	ResetSearch();
-	if (m_partList) m_partList->ClearRows();
-	if (m_netList) m_netList->ClearRows();
-	m_sizeBuckets.clear();
-	m_sizeBucketsDirty = true;
+	ResetBoardSessionState();
 
 	m_annotations.Close();
 	m_annotations.annotations.clear();

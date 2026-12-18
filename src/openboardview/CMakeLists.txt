@@ -280,3 +280,32 @@ install(TARGETS
 	${PROJECT_NAME_LOWER}
 	RUNTIME DESTINATION ${INSTALL_RUNTIME_DIR}
 	BUNDLE DESTINATION ${INSTALL_BUNDLE_DIR})
+
+if(OBV_BUILD_TESTS)
+	add_executable(obv_tests
+		${PROJECT_SOURCE_DIR}/tests/obv_tests.cpp
+		Board.cpp
+		BoardState.cpp
+		BoardStateBOM.cpp
+		ComponentTypes.cpp
+		TransistorClassifier.cpp
+		annotations.cpp
+		utils.cpp
+		vectorhulls.cpp
+	)
+	target_include_directories(obv_tests PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}
+		${CMAKE_CURRENT_SOURCE_DIR}/..
+		${IMGUI_INCLUDE_DIRS}
+	)
+	target_link_libraries(obv_tests PRIVATE
+		SQLite::SQLite3
+		${FILESYSTEM_LIBRARIES}
+	)
+	if(MINGW)
+		target_link_libraries(obv_tests PRIVATE SDL2::SDL2-static)
+	else()
+		target_link_libraries(obv_tests PRIVATE SDL2::SDL2)
+	endif()
+	add_test(NAME obv_tests COMMAND obv_tests)
+endif()

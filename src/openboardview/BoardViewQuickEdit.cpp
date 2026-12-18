@@ -307,11 +307,24 @@ void BoardView::RenderQuickEditValue(Component &component, bool focus) {
 
 void BoardView::RenderQuickEditFootprint(const std::shared_ptr<Component> &component) {
 	if (ImGui::Button("Move")) {
+		ClearStickyModes();
+		m_padMoveActive = false;
+		m_padMoving.reset();
+		m_padMoveComp.reset();
 		m_componentMoving = component;
 		m_componentMoveActive = true;
 		m_componentMoveAccum = {0.f, 0.f};
 		m_componentMoveRotation = 0.f;
 		m_componentMoveAxis = 0;
+		m_componentMoveSnapTarget.reset();
+		m_componentPadSnapped = false;
+		m_componentMoveNeighbors.clear();
+		m_componentMoveEdgeSnaps.clear();
+		m_componentMoveSpacingCandidates.clear();
+		m_componentMoveSpacingSnap = false;
+		m_componentMoveSpacingFirst.reset();
+		m_componentMoveSpacingSecond.reset();
+		m_componentMoveEdgeSnap = false;
 		ImGui::CloseCurrentPopup();
 	}
 

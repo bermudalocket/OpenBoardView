@@ -15,9 +15,9 @@ void BoardView::ReferenceShapeControls() {
 		const float height = m_referenceKind == 2 ? m_referenceWidthMm : m_referenceHeightMm;
 		bool valid = std::isfinite(m_referenceWidthMm) && std::isfinite(height) &&
 		             m_referenceWidthMm > 0 && height > 0 && m_referenceWidthMm <= 25400 && height <= 25400;
-		ImGui::BeginDisabled(!valid || m_placingReferenceShape || m_placingComponent ||
-		                     m_componentMoveActive || m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline);
+		ImGui::BeginDisabled(!valid || HasActiveBoardMode());
 		if (ImGui::Button("Place shape")) {
+			ClearStickyModes();
 			m_referenceMoveId = 0;
 			m_placingReferenceShape = true;
 			m_referenceShapePressed = false;
@@ -35,9 +35,9 @@ void BoardView::ReferenceShapeControls() {
 			            shape.ellipse ? "Ellipse" : "Rectangle", shape.width * 0.0254f, shape.height * 0.0254f,
 			            shape.side == kBoardSideBottom ? "Bottom" : "Top");
 			ImGui::SameLine();
-			ImGui::BeginDisabled(m_placingReferenceShape || m_placingComponent || m_componentMoveActive ||
-			                     m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline);
+			ImGui::BeginDisabled(HasActiveBoardMode());
 			if (ImGui::Button("Move")) {
+				ClearStickyModes();
 				m_referenceMoveId = id;
 				if (m_current_side != shape.side) FlipBoard(1);
 				m_placingReferenceShape = true;
@@ -50,8 +50,23 @@ void BoardView::ReferenceShapeControls() {
 			ImGui::EndDisabled();
 			ImGui::PopID();
 			if (remove) {
-				if (!m_boardState.DeleteReferenceShape(id)) m_referenceError = "Could not delete shape.";
-				m_needsRedraw = true;
+				auto doDelete = [this, id]() {
+					const bool ok = m_boardState.DeleteReferenceShape(id);
+					if (ok) m_needsRedraw = true;
+					return ok;
+				};
+				if (doDelete()) {
+					PushCheckedUndo("Delete reference shape",
+					    [this, id, shape]() {
+						    int64_t savedId = id;
+						    const bool ok = m_boardState.SaveReferenceShape(savedId, shape);
+						    if (ok) m_needsRedraw = true;
+						    return ok;
+					    },
+					    doDelete);
+				} else {
+					m_referenceError = "Could not delete shape.";
+				}
 				break;
 			}
 		}
@@ -87,14 +102,17 @@ bool BoardView::HandleReferenceShapeInput() {
 		m_referenceShapePressed = false;
 		if (place) {
 			BoardState::ReferenceShape shape;
-			if (m_referenceMoveId) {
+			BoardState::ReferenceShape previous{};
+			const bool moving = m_referenceMoveId != 0;
+			if (moving) {
 				const auto found = m_boardState.referenceShapes.find(m_referenceMoveId);
 				if (found == m_boardState.referenceShapes.end()) {
 					m_placingReferenceShape = false;
 					m_referenceMoveId = 0;
 					return true;
 				}
-				shape = found->second;
+				previous = found->second;
+				shape = previous;
 				shape.side = m_current_side;
 			} else {
 				shape.width = m_referenceWidthMm / 0.0254f;
@@ -107,6 +125,20 @@ bool BoardView::HandleReferenceShapeInput() {
 			shape.y = pos.y;
 			int64_t id = m_referenceMoveId;
 			if (m_boardState.SaveReferenceShape(id, shape)) {
+				auto saveShape = [this, id](const BoardState::ReferenceShape &s) {
+					int64_t savedId = id;
+					const bool ok = m_boardState.SaveReferenceShape(savedId, s);
+					if (ok) m_needsRedraw = true;
+					return ok;
+				};
+				PushCheckedUndo(moving ? "Move reference shape" : "Add reference shape",
+				    [this, id, moving, previous, saveShape]() {
+					    if (moving) return saveShape(previous);
+					    const bool ok = m_boardState.DeleteReferenceShape(id);
+					    if (ok) m_needsRedraw = true;
+					    return ok;
+				    },
+				    [shape, saveShape]() { return saveShape(shape); });
 				m_placingReferenceShape = false;
 				m_referenceMoveId = 0;
 				m_needsRedraw = true;

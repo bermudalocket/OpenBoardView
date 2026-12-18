@@ -95,13 +95,30 @@ void BoardView::ShowBOMPane() {
 		ImGui::TextWrapped("No saved parts. Select a component and use Save part in Component Info.");
 		return;
 	}
+	long long deleteId = 0;
 	for (const auto &part : m_boardState.bomParts) {
 		ImGui::PushID(std::to_string(part.id).c_str());
 		if (ImGui::TreeNodeEx("##definition", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", BOMPartLabel(part).c_str())) {
 			ShowBOMPartDetails(part, true);
+			if (ImGui::SmallButton("Delete")) deleteId = part.id;
 			ImGui::TreePop();
 		}
 		ImGui::PopID();
+	}
+	if (deleteId > 0) {
+		const auto it = std::find_if(m_boardState.bomParts.begin(), m_boardState.bomParts.end(),
+		                             [deleteId](const BoardState::BOMPart &p) { return p.id == deleteId; });
+		if (it != m_boardState.bomParts.end()) {
+			const auto snapshot = *it;
+			auto remove = [this, deleteId]() { return m_boardState.DeleteBOMPart(deleteId); };
+			if (remove()) {
+				PushCheckedUndo("Delete BOM definition " + BOMPartLabel(snapshot),
+				    [this, snapshot]() { return m_boardState.SaveBOMPart(snapshot); },
+				    remove);
+			} else {
+				m_undoRedoError = "Could not delete BOM definition.";
+			}
+		}
 	}
 }
 

@@ -150,6 +150,7 @@ public:
 	PartMetadata GetPartMetadata(const std::string &original, const std::string &revision) const;
 	PartPinMetadata GetPartPinMetadata(const std::string &owner, const std::string &number) const;
 	bool SaveBOMPart(BOMPart part);
+	bool DeleteBOMPart(long long id);
 	bool SetPartMetadata(const std::string &original, const std::string &revision, EComponentType typeOverride,
 	                     const PartMetadata &metadata, const PartPinEdits &pins);
 

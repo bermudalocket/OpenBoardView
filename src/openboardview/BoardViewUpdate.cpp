@@ -275,9 +275,7 @@ void BoardView::Update() {
 				if (m_validBoard) m_showSearch = true;
 			}
 
-			if (ImGui::MenuItem("Add Component...", nullptr, false,
-			                    m_validBoard && !m_placingComponent && !m_componentMoveActive && !m_padMoveActive &&
-			                    !m_drawingDaughterboardOutline && !m_transformingDaughterboardOutline))
+			if (ImGui::MenuItem("Add Component...", nullptr, false, m_validBoard && !HasActiveBoardMode()))
 				StartAddComponent();
 			if (m_validBoard && ImGui::MenuItem("Reference Shapes...")) m_referenceShapeWindow = true;
 			if (m_validBoard && ImGui::MenuItem("Board Revisions...")) m_showRevisionDialog = true;
@@ -306,7 +304,7 @@ void BoardView::Update() {
 		}
 		BoardExportDialog();
 		if (m_validBoard) {
-			ImGui::BeginDisabled(m_placingComponent || m_componentMoveActive || m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline);
+			ImGui::BeginDisabled(HasActiveBoardMode());
 			if (ImGui::Button("Add Component")) StartAddComponent();
 			ImGui::EndDisabled();
 		}
@@ -470,32 +468,22 @@ void BoardView::Update() {
 
 		ImGui::SameLine();
 		centerFrameItem();
-		ImGui::BeginDisabled(!m_validBoard || m_placingComponent || m_componentMoveActive ||
-		    m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline);
+		ImGui::BeginDisabled(!m_validBoard || HasActiveBoardMode());
 		if (ImGui::Checkbox("Delete Pin", &m_stickyDeletePin) && m_stickyDeletePin) {
-			m_stickyTypeIdx = -1;
-			m_stickyAlignPins = false;
-			m_stickyQuickResolve = false;
-			m_stickySetNet = false;
-			m_stickyBoxSelecting = false;
-			m_padConnectionStart.reset();
+			ClearStickyModes();
+			m_stickyDeletePin = true;
 		}
 		ImGui::SetItemTooltip("Click pins to delete them. Press Esc to exit.");
 		ImGui::EndDisabled();
 
 		ImGui::SameLine();
 		centerFrameItem();
-		ImGui::BeginDisabled(!m_validBoard || m_placingComponent || m_componentMoveActive ||
-		    m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline);
+		ImGui::BeginDisabled(!m_validBoard || HasActiveBoardMode());
 		if (ImGui::Checkbox("Quick Resolve", &m_stickyQuickResolve)) {
 			m_undoRedoError.clear();
 			if (m_stickyQuickResolve) {
-				m_stickyTypeIdx = -1;
-				m_stickyAlignPins = false;
-				m_stickyDeletePin = false;
-				m_stickySetNet = false;
-				m_stickyBoxSelecting = false;
-				m_padConnectionStart.reset();
+				ClearStickyModes();
+				m_stickyQuickResolve = true;
 			}
 		}
 		ImGui::SetItemTooltip("Click a pin with a net to resolve its temporary connections. Press Esc to exit.");
@@ -503,8 +491,7 @@ void BoardView::Update() {
 
 		ImGui::SameLine();
 		centerFrameItem();
-		ImGui::BeginDisabled(!m_validBoard || m_placingComponent || m_placingReferenceShape ||
-		    m_componentMoveActive || m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline);
+		ImGui::BeginDisabled(!m_validBoard || HasActiveBoardMode());
 		if (ImGui::Button(m_stickySetNet ? "Stop Set Net" : "Set Net...")) {
 			if (m_stickySetNet) m_stickySetNet = false;
 			else m_showStickyNetDialog = true;

@@ -1,5 +1,5 @@
-#include "LengthInputs.h"
 #include "platform.h" // Should be kept first
+#include "LengthInputs.h"
 #include "BoardView.h"
 #include "GUI/DPI.h"
 
@@ -115,7 +115,7 @@ float BoardView::RenderComponentGeometryWarning() {
 		const std::string label = count == 1
 		    ? m_componentsWithGeometryIssues.front()->name + " needs footprint repair"
 		    : std::to_string(count) + " components need footprint repair";
-		ImGui::BeginDisabled(m_componentMoveActive || m_padMoveActive);
+		ImGui::BeginDisabled(HasActiveBoardMode());
 		if (ImGui::Button((label + "##repairFootprint").c_str(), ImVec2(ImGui::GetContentRegionAvail().x, height)))
 			m_openComponentRepair = true;
 		ImGui::EndDisabled();
@@ -130,6 +130,7 @@ void BoardView::FocusComponentForRepair(const std::shared_ptr<Component> &part) 
 	m_componentRepairTarget = part;
 	m_componentRepairFailed = false;
 	ClearAllHighlights();
+	part->visualmode = Component::CVMSelected;
 	m_partHighlighted.push_back(part);
 	if (!BoardElementIsVisible(part)) FlipBoard(1);
 

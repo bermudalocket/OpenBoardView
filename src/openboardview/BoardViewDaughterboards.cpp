@@ -71,21 +71,19 @@ bool OutlineHasArea(const BoardState::DaughterboardOutline &vertices) {
 void BoardView::DaughterboardOutlineMenu() {
 	if (!ImGui::BeginMenu("Daughterboard Outlines")) return;
 
-	const bool busy = m_placingComponent || m_placingReferenceShape || m_componentMoveActive || m_padMoveActive ||
-	    m_dragging_token != 0 || m_stickyBoxSelecting;
-	const bool editing = m_drawingDaughterboardOutline || m_transformingDaughterboardOutline;
-	ImGui::BeginDisabled(busy || editing);
+	const bool busy = HasActiveBoardMode() || m_dragging_token != 0 || m_stickyBoxSelecting;
+	ImGui::BeginDisabled(busy);
 	if (ImGui::MenuItem("Draw outline")) {
+		ClearStickyModes();
 		m_drawingDaughterboardOutline = true;
-		m_padConnectionStart.reset();
 		m_undoRedoError.clear();
 	}
 	if (ImGui::MenuItem("Paste JSON outline")) {
 		BoardState::DaughterboardOutline vertices;
 		if (ParseOutline(ImGui::GetClipboardText(), vertices) && OutlineHasArea(vertices)) {
+			ClearStickyModes();
 			m_daughterboardOutlineDraft = std::move(vertices);
 			m_transformingDaughterboardOutline = true;
-			m_padConnectionStart.reset();
 			m_undoRedoError.clear();
 		} else {
 			m_undoRedoError = "Copy a JSON list of [x, y] vertices enclosing an area, then paste it again.";
@@ -93,14 +91,14 @@ void BoardView::DaughterboardOutlineMenu() {
 	}
 	ImGui::EndDisabled();
 
-	if (ImGui::BeginMenu("Move or resize outline", !busy && !editing && !m_boardState.daughterboardOutlines.empty())) {
+	if (ImGui::BeginMenu("Move or resize outline", !busy && !m_boardState.daughterboardOutlines.empty())) {
 		for (const auto &entry : m_boardState.daughterboardOutlines) {
 			const std::string label = "Outline " + std::to_string(entry.first);
 			if (ImGui::MenuItem(label.c_str())) {
+				ClearStickyModes();
 				m_editingDaughterboardOutline = entry.first;
 				m_daughterboardOutlineDraft = entry.second;
 				m_transformingDaughterboardOutline = true;
-				m_padConnectionStart.reset();
 				m_undoRedoError.clear();
 			}
 			if (ImGui::IsItemHovered()) m_hoveredDaughterboardOutline = entry.first;
@@ -109,7 +107,7 @@ void BoardView::DaughterboardOutlineMenu() {
 	}
 
 	int64_t removeId = 0;
-	if (ImGui::BeginMenu("Remove outline", !busy && !editing &&
+	if (ImGui::BeginMenu("Remove outline", !busy &&
 	                     !m_boardState.daughterboardOutlines.empty())) {
 		for (const auto &entry : m_boardState.daughterboardOutlines) {
 			const std::string label = "Outline " + std::to_string(entry.first);

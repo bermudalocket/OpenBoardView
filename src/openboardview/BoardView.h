@@ -408,6 +408,9 @@ struct BoardView {
 	char m_stickyNetDraft[256] = {};
 	std::string m_stickyNetOriginal;
 	void StickyNetDialog();
+	bool HasActiveBoardMode() const;
+	void ClearStickyModes();
+	void ResetBoardSessionState();
 	std::shared_ptr<Pin> m_padConnectionStart;
 	// Rectangular drag-select for sticky component edits (screen-space coords)
 	bool m_stickyBoxSelecting = false;

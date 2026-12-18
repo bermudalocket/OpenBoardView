@@ -59,9 +59,11 @@ void Config::SetCAEKey(const char *keytext) {
 
 void Config::SetXZZPCBKey(const std::string &keytext) {
 	try {
-		XZZPCBKey = std::stoul(keytext, nullptr, 0);
+		XZZPCBKey = std::stoull(keytext, nullptr, 0);
 		XZZPCBKeyStr = keytext;
-	} catch (const std::invalid_argument &e) {
+	} catch (const std::invalid_argument &) {
+
+	} catch (const std::out_of_range &) {
 
 	}
 }

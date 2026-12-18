@@ -2,7 +2,7 @@
 
 ## Project
 
-This is a personal fork of [OpenBoardView](https://github.com/OpenBoardView/OpenBoardView), a C++11/SDL2/ImGui board-viewer for PCB files. The checkout is currently based on upstream tag `9.95.2` (`build/9.95.2`). Upstream format readers live in `src/openboardview/FileFormats/`; the application UI and board model are under `src/openboardview/`.
+This is a personal fork of [OpenBoardView](https://github.com/OpenBoardView/OpenBoardView), a C++17/SDL2/ImGui board-viewer for PCB files. The checkout is currently based on upstream tag `9.95.2` (`build/9.95.2`). Upstream format readers live in `src/openboardview/FileFormats/`; the application UI and board model are under `src/openboardview/`.
 
 ## Local changes and working tree
 
@@ -22,11 +22,11 @@ The `src/{filesystem,glad,imgui,mpc,stb,utf8,zlib}` directories are submodules. 
 
 ## Build and validation
 
-The documented developer build is `./build.sh` from the repository root. It configures `release_build/`, builds, and installs into this checkout (`bin/` and related packaging paths). `./build.sh --debug` uses `debug_build/`; `--recompile` deletes the selected build directory first, so avoid it unless a clean rebuild is needed. CMake requires SDL2 and platform dependencies; see `README.md` for OS-specific packages. No dedicated project test suite was apparent during initial inspection; when validating a code change, prefer the narrowest relevant build or check and report what was run.
+The documented developer build is `./build.sh` from the repository root. It configures `build-fast/` on Linux (when Ninja, ccache, and mold are available) or `release_build/`, builds, and installs into this checkout (`bin/` and related packaging paths). `./build.sh --debug` uses `build-fast-debug/` or `debug_build/`; `--recompile` deletes the selected build directory first, so avoid it unless a clean rebuild is needed. CMake requires SDL2 and platform dependencies; see `README.md` for OS-specific packages. Headless unit tests live in `tests/obv_tests.cpp` and can be built and run via `cmake --build build-fast --target obv_tests && ctest --test-dir build-fast --output-on-failure`.
 
 ## Conventions and product preferences
 
-- Keep compatibility with the project’s C++11 setting and existing CMake configuration.
+- Keep compatibility with the project’s C++17 setting and existing CMake configuration.
 - Preserve the project's existing formatting in touched files (mostly tabs in C++).
 - Keep persistent keys based on original board-file identifiers, not user-facing aliases.
 - Important actions should remain discoverable through clickable UI controls as well as keyboard shortcuts where practical. The user has a physical keyboard, so shortcuts are fine; this is a preference rather than a hard constraint.

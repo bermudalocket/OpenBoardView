@@ -245,6 +245,21 @@ std::shared_ptr<Pin> BoardView::FindPinAt(const ImVec2 &pos) {
 	return selection;
 }
 
+bool BoardView::HasActiveBoardMode() const {
+	return m_placingComponent || m_placingReferenceShape || m_componentMoveActive ||
+	       m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline;
+}
+
+void BoardView::ClearStickyModes() {
+	m_stickyTypeIdx = -1;
+	m_stickyAlignPins = false;
+	m_stickyDeletePin = false;
+	m_stickyQuickResolve = false;
+	m_stickySetNet = false;
+	m_stickyBoxSelecting = false;
+	m_padConnectionStart.reset();
+}
+
 void BoardView::HandleInput() {
 	if (!m_board || (!m_file)) return;
 	if (HandleComponentPlacementInput()) return;
@@ -255,16 +270,10 @@ void BoardView::HandleInput() {
 	    !m_componentMoveActive && !editingText &&
 	    !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) && keybindings.isPressed("CloseDialog")) {
 		if (m_padConnectionStart || m_stickyQuickResolve) m_undoRedoError.clear();
-		m_padConnectionStart.reset();
+		ClearStickyModes();
 		m_padMoveActive = false;
 		m_padMoving.reset();
 		m_padMoveComp.reset();
-		m_stickyTypeIdx = -1;
-		m_stickyAlignPins = false;
-		m_stickyDeletePin = false;
-		m_stickyQuickResolve = false;
-		m_stickySetNet = false;
-		m_stickyBoxSelecting = false;
 		m_needsRedraw = true;
 		return;
 	}

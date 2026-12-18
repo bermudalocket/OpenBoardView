@@ -1,3 +1,4 @@
+#include "platform.h" // Should be kept first
 #include "../../../LengthInputs.h"
 #include "BoardSettings.h"
 
@@ -6,7 +7,6 @@
 
 #include "GUI/DPI.h"
 #include "confparse.h"
-#include "platform.h"
 
 #include <cmath>
 

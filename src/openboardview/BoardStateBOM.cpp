@@ -103,23 +103,25 @@ bool BoardState::SaveBOMPart(BOMPart part) {
 
 	const auto &data = part.metadata;
 	auto stmt = Prepare(sqldb,
-	    "INSERT INTO bom_parts(type, max_voltage, reference, manufacturer, part_number, value, tolerance, dielectric,"
+	    "INSERT INTO bom_parts(id, type, max_voltage, reference, manufacturer, part_number, value, tolerance, dielectric,"
 	    "package, ic_name, top_mark, transistor_subtype, transistor_r1, transistor_r2, datasheet)"
-	    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);");
-	bool saved = stmt && sqlite3_bind_int(stmt.get(), 1, part.type) == SQLITE_OK &&
-	             sqlite3_bind_double(stmt.get(), 2, data.maxVoltage) == SQLITE_OK;
+	    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);");
+	const int bindId = part.id > 0 ? sqlite3_bind_int64(stmt.get(), 1, part.id) : sqlite3_bind_null(stmt.get(), 1);
+	bool saved = stmt && bindId == SQLITE_OK &&
+	             sqlite3_bind_int(stmt.get(), 2, part.type) == SQLITE_OK &&
+	             sqlite3_bind_double(stmt.get(), 3, data.maxVoltage) == SQLITE_OK;
 	const std::string *fields[] = {
 	    &part.reference, &data.source.manufacturer, &data.source.partNumber, &data.value, &data.tolerance,
 	    &data.dielectric, &data.package, &data.identification.name, &data.identification.topMark,
 	    &data.transistor.subtype, &data.transistor.r1, &data.transistor.r2, &data.datasheet,
 	};
-	int index = 3;
+	int index = 4;
 	for (const auto *field : fields) saved = saved && BindText(stmt.get(), index++, *field);
 	saved = saved && sqlite3_step(stmt.get()) == SQLITE_DONE;
 	stmt.reset();
 	if (!saved) return FinishWrite(sqldb, false);
 
-	part.id = sqlite3_last_insert_rowid(sqldb);
+	if (part.id <= 0) part.id = sqlite3_last_insert_rowid(sqldb);
 	if (!part.pins.empty()) {
 		stmt = Prepare(sqldb, "INSERT INTO bom_part_pins(part, number, function, description, max_voltage) VALUES(?, ?, ?, ?, ?);");
 		for (const auto &entry : part.pins) {
@@ -135,6 +137,20 @@ bool BoardState::SaveBOMPart(BOMPart part) {
 	}
 	if (!FinishWrite(sqldb, saved)) return false;
 	bomParts.push_back(std::move(part));
+	std::sort(bomParts.begin(), bomParts.end(), [](const BOMPart &a, const BOMPart &b) { return a.id < b.id; });
+	return true;
+}
+
+bool BoardState::DeleteBOMPart(long long id) {
+	if (id <= 0 || !sqldb || readOnly) return false;
+	auto stmt = Prepare(sqldb, "DELETE FROM bom_parts WHERE id = ?;");
+	if (!stmt) return false;
+	const bool ok = sqlite3_bind_int64(stmt.get(), 1, id) == SQLITE_OK &&
+	                sqlite3_step(stmt.get()) == SQLITE_DONE &&
+	                sqlite3_changes(sqldb) == 1;
+	if (!ok) return false;
+	bomParts.erase(std::remove_if(bomParts.begin(), bomParts.end(),
+	    [id](const BOMPart &part) { return part.id == id; }), bomParts.end());
 	return true;
 }
 
