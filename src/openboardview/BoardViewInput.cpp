@@ -31,7 +31,10 @@ void BoardView::Zoom(float osd_x, float osd_y, float zoom) {
 
 	// Adjust the scale of the whole view, then get the new coordinates ( as
 	// CoordToScreen utilises m_scale )
-	m_scale        = m_scale * powf(2.0f, zoom);
+	const float nextScale = m_scale * powf(2.0f, zoom);
+	if (std::isfinite(nextScale)) {
+		m_scale = std::max(1e-4f, std::min(1e5f, nextScale));
+	}
 	ImVec2 dtarget = CoordToScreen(coord.x, coord.y);
 
 	ImVec2 td = ScreenToCoord(target.x - dtarget.x, target.y - dtarget.y, 0);
@@ -47,29 +50,29 @@ void BoardView::Pan(int direction, int amount) {
 #define DIR_LEFT 3
 #define DIR_RIGHT 4
 
-	amount = amount / m_scale;
+	float step = static_cast<float>(amount) / m_scale;
 
-	if (io.KeyCtrl) amount /= config.panModifier;
+	if (io.KeyCtrl) step /= config.panModifier;
 
 	switch (direction) {
-		case DIR_UP: amount = -amount; /* fall through */
+		case DIR_UP: step = -step; /* fall through */
 		case DIR_DOWN:
-			if ((m_current_side) && (m_rotation % 2)) amount = -amount;
+			if ((m_current_side) && (m_rotation % 2)) step = -step;
 			switch (m_rotation) {
-				case 0: m_dy += amount; break;
-				case 1: m_dx -= amount; break;
-				case 2: m_dy -= amount; break;
-				case 3: m_dx += amount; break;
+				case 0: m_dy += step; break;
+				case 1: m_dx -= step; break;
+				case 2: m_dy -= step; break;
+				case 3: m_dx += step; break;
 			}
 			break;
-		case DIR_LEFT: amount = -amount; /* fall through */
+		case DIR_LEFT: step = -step; /* fall through */
 		case DIR_RIGHT:
-			if ((m_current_side) && ((m_rotation % 2) == 0)) amount = -amount;
+			if ((m_current_side) && ((m_rotation % 2) == 0)) step = -step;
 			switch (m_rotation) {
-				case 0: m_dx -= amount; break;
-				case 1: m_dy -= amount; break;
-				case 2: m_dx += amount; break;
-				case 3: m_dy += amount; break;
+				case 0: m_dx -= step; break;
+				case 1: m_dy -= step; break;
+				case 2: m_dx += step; break;
+				case 3: m_dy += step; break;
 			}
 			break;
 	}
@@ -248,10 +251,15 @@ void BoardView::HandleInput() {
 
 	const ImGuiIO &io = ImGui::GetIO();
 	const bool editingText = ImGui::GetInputTextState(ImGui::GetActiveID()) != nullptr;
-	if ((m_stickyAlignPins || m_stickyDeletePin || m_stickyQuickResolve || m_stickySetNet || m_padConnectionStart) && !m_componentMoveActive && !m_padMoveActive && !editingText &&
+	if ((m_stickyTypeIdx >= 0 || m_stickyAlignPins || m_stickyDeletePin || m_stickyQuickResolve || m_stickySetNet || m_padConnectionStart || m_padMoveActive) &&
+	    !m_componentMoveActive && !editingText &&
 	    !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) && keybindings.isPressed("CloseDialog")) {
 		if (m_padConnectionStart || m_stickyQuickResolve) m_undoRedoError.clear();
 		m_padConnectionStart.reset();
+		m_padMoveActive = false;
+		m_padMoving.reset();
+		m_padMoveComp.reset();
+		m_stickyTypeIdx = -1;
 		m_stickyAlignPins = false;
 		m_stickyDeletePin = false;
 		m_stickyQuickResolve = false;
@@ -277,6 +285,30 @@ void BoardView::HandleInput() {
 			failedAlignment = part;
 		}
 	};
+
+	// Clean up in-progress drags if the mouse is released after leaving the board canvas.
+	if (!boardHovered) {
+		if (!ImGui::IsMouseDown(0)) {
+			if (m_annotationDragging >= 0) {
+				if (m_annotationDragging < static_cast<int>(m_annotations.annotations.size())) {
+					auto &ann = m_annotations.annotations[m_annotationDragging];
+					m_annotations.UpdatePosition(ann.id, ann.lx, ann.ly);
+				}
+				m_annotationDragging = -1;
+				m_dragging_token     = 0;
+			} else if (m_componentMoveActive && m_componentMoving && m_dragging_token == 3) {
+				CommitComponentMove();
+			} else if (m_dragging_token == 1 || m_dragging_token == 4 || m_dragging_token == 5) {
+				m_dragging_token = 0;
+			}
+			if (m_stickyBoxSelecting) {
+				m_stickyBoxSelecting = false;
+				m_draggingLastFrame  = false;
+				m_needsRedraw        = true;
+			}
+		}
+		if (!ImGui::IsMouseDown(2)) m_middleDraggingLastFrame = false;
+	}
 
 	if (boardHovered) {
 		const ImVec2 click = io.MouseClickedPos[0];
@@ -317,8 +349,10 @@ void BoardView::HandleInput() {
 				// Mouse released — save position and restore normal state.
 				// Must be handled here because the else-if chain below is never
 				// reached while m_annotationDragging >= 0.
-				auto &ann = m_annotations.annotations[m_annotationDragging];
-				m_annotations.UpdatePosition(ann.id, ann.lx, ann.ly);
+				if (m_annotationDragging < static_cast<int>(m_annotations.annotations.size())) {
+					auto &ann = m_annotations.annotations[m_annotationDragging];
+					m_annotations.UpdatePosition(ann.id, ann.lx, ann.ly);
+				}
 				m_annotationDragging = -1;
 				m_dragging_token     = 0;
 			}
@@ -361,7 +395,8 @@ void BoardView::HandleInput() {
 			}
 		} else if (ImGui::IsMouseDragging(0)) {
 			// Claim a drag that starts on one of the selected component's axis handles.
-			if (!m_padConnectionStart && !m_stickyAlignPins && !m_stickyDeletePin && !m_stickyQuickResolve && !m_stickySetNet && m_dragging_token == 0 && m_partHighlighted.size() == 1 && m_partHighlighted[0] &&
+			if (m_stickyTypeIdx < 0 && !m_padConnectionStart && !m_stickyAlignPins && !m_stickyDeletePin && !m_stickyQuickResolve && !m_stickySetNet && m_dragging_token == 0 && m_partHighlighted.size() == 1 && m_partHighlighted[0] &&
+			    BoardElementIsVisible(m_partHighlighted[0]) && !ComponentGeometryIssue(*m_partHighlighted[0]) &&
 			    clickedOnBoard) {
 				auto nearSegment = [](ImVec2 p, ImVec2 a, ImVec2 b) {
 					float dx = b.x - a.x, dy = b.y - a.y;

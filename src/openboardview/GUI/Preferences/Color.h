@@ -16,7 +16,7 @@ private:
 	Confparse &obvconfig;
 	ColorScheme &colorScheme;
 
-	void ColorPreferencesItem(const char *label,
+	bool ColorPreferencesItem(const char *label,
 	                          int label_width,
 	                          const char *butlabel,
 	                          const char *conflabel,

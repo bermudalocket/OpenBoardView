@@ -5,12 +5,12 @@
 #include "imgui/misc/cpp/imgui_stdlib.h"
 
 #include <SDL.h>
-#include <chrono>
 #include <cmath>
 #include <fstream>
-#include <future>
+#include <mutex>
 #include <set>
 #include <system_error>
+#include <thread>
 
 #ifdef _WIN32
 #include <process.h>
@@ -23,10 +23,16 @@ extern char **environ;
 #endif
 
 struct KiCadExportDialog {
+	struct JobState {
+		std::mutex mutex;
+		bool done = false;
+		bool ok = false;
+		std::string result;
+	};
 	KiCadSymbol symbol;
 	std::string folder, validation, status;
 	float zoom = 1.f;
-	std::future<std::string> job;
+	std::shared_ptr<JobState> job;
 	bool exported = false;
 };
 
@@ -182,10 +188,15 @@ void BoardView::ShowKiCadExportControl(const Component &part) {
 	const auto display = ImGui::GetIO().DisplaySize;
 	ImGui::SetNextWindowSize({std::min(DPIF(720), display.x * .94f), std::min(DPIF(600), display.y * .9f)}, ImGuiCond_Appearing);
 	if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
-	if (dialog->job.valid() && dialog->job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-		try { dialog->status = dialog->job.get(); dialog->exported = true; }
-		catch (const std::exception &e) { dialog->status = e.what(); }
+	if (dialog->job) {
+		std::lock_guard<std::mutex> lock(dialog->job->mutex);
+		if (dialog->job->done) {
+			dialog->status = dialog->job->result;
+			dialog->exported = dialog->job->ok;
+			dialog->job.reset();
+		}
 	}
+	const bool jobRunning = static_cast<bool>(dialog->job);
 	ImGui::Text("%s   ·   %zu pins", part.name.c_str(), dialog->symbol.pins.size());
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(DPIF(140));
@@ -196,14 +207,15 @@ void BoardView::ShowKiCadExportControl(const Component &part) {
 		DrawPreview(*dialog);
 	ImGui::EndChild();
 	ImGui::PopStyleColor();
-	ImGui::BeginDisabled(dialog->job.valid() || dialog->exported);
+	ImGui::BeginDisabled(jobRunning || dialog->exported);
 	ImGui::InputText("Export folder", &dialog->folder);
 	ImGui::BeginDisabled(!dialog->validation.empty() || dialog->folder.empty());
 	if (ImGui::Button("Export and open in KiCad")) {
 		const auto symbol = dialog->symbol;
 		const auto folder = dialog->folder;
+		auto state = std::make_shared<KiCadExportDialog::JobState>();
 		try {
-			dialog->job = std::async(std::launch::async, [symbol, folder]() {
+			std::thread([symbol, folder, state]() {
 				struct WakeOnExit {
 					~WakeOnExit() {
 						SDL_Event wake{};
@@ -211,8 +223,20 @@ void BoardView::ShowKiCadExportControl(const Component &part) {
 						SDL_PushEvent(&wake);
 					}
 				} notify;
-				return Export(symbol, folder);
-			});
+				std::string output;
+				bool ok = false;
+				try {
+					output = Export(symbol, folder);
+					ok = true;
+				} catch (const std::exception &e) {
+					output = e.what();
+				}
+				std::lock_guard<std::mutex> lock(state->mutex);
+				state->result = std::move(output);
+				state->ok = ok;
+				state->done = true;
+			}).detach();
+			dialog->job = std::move(state);
 			dialog->status = "Exporting…";
 		} catch (const std::system_error &e) {
 			dialog->status = e.what();
@@ -221,7 +245,7 @@ void BoardView::ShowKiCadExportControl(const Component &part) {
 	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 	ImGui::SameLine();
-	ImGui::BeginDisabled(dialog->job.valid());
+	ImGui::BeginDisabled(jobRunning);
 	if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
 	ImGui::EndDisabled();
 	ImGui::TextWrapped("%s", dialog->validation.empty() ? dialog->status.c_str() : dialog->validation.c_str());

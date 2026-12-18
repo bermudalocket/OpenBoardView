@@ -87,14 +87,22 @@ bool BoardView::HandleReferenceShapeInput() {
 		m_referenceShapePressed = false;
 		if (place) {
 			BoardState::ReferenceShape shape;
-			if (m_referenceMoveId) shape = m_boardState.referenceShapes.at(m_referenceMoveId);
-			else {
+			if (m_referenceMoveId) {
+				const auto found = m_boardState.referenceShapes.find(m_referenceMoveId);
+				if (found == m_boardState.referenceShapes.end()) {
+					m_placingReferenceShape = false;
+					m_referenceMoveId = 0;
+					return true;
+				}
+				shape = found->second;
+				shape.side = m_current_side;
+			} else {
 				shape.width = m_referenceWidthMm / 0.0254f;
 				shape.height = (m_referenceKind == 2 ? m_referenceWidthMm : m_referenceHeightMm) / 0.0254f;
 				shape.ellipse = m_referenceKind != 0;
 				shape.side = m_current_side;
 			}
-			const auto pos = ScreenToCoord(io.MousePos.x, io.MousePos.y);
+			const auto pos = DaughterboardMouseCoord(io.MousePos);
 			shape.x = pos.x;
 			shape.y = pos.y;
 			int64_t id = m_referenceMoveId;
@@ -129,7 +137,7 @@ void BoardView::DrawReferenceShapes() {
 				x = xs[i];
 				y = ys[i];
 			}
-			points[i] = CoordToScreen(shape.x + x * shape.width * 0.5f, shape.y + y * shape.height * 0.5f);
+			points[i] = CoordToScreen(DaughterboardOutlineX(shape.x + x * shape.width * 0.5f), shape.y + y * shape.height * 0.5f);
 		}
 		draw->AddPolyline(points, count, IM_COL32(255, 205, 70, 230), ImDrawFlags_Closed, 2.f);
 	};
@@ -139,14 +147,20 @@ void BoardView::DrawReferenceShapes() {
 			drawShape(entry.second, draw);
 	if (!m_placingReferenceShape || !ImGui::IsWindowHovered()) return;
 	BoardState::ReferenceShape preview;
-	if (m_referenceMoveId) preview = m_boardState.referenceShapes.at(m_referenceMoveId);
-	else {
+	if (m_referenceMoveId) {
+		const auto found = m_boardState.referenceShapes.find(m_referenceMoveId);
+		if (found == m_boardState.referenceShapes.end()) {
+			m_placingReferenceShape = false;
+			m_referenceMoveId = 0;
+			return;
+		}
+		preview = found->second;
+	} else {
 		preview.width = m_referenceWidthMm / 0.0254f;
 		preview.height = (m_referenceKind == 2 ? m_referenceWidthMm : m_referenceHeightMm) / 0.0254f;
 		preview.ellipse = m_referenceKind != 0;
 	}
-	const auto mouse = ImGui::GetMousePos();
-	const auto pos = ScreenToCoord(mouse.x, mouse.y);
+	const auto pos = DaughterboardMouseCoord(ImGui::GetMousePos());
 	preview.x = pos.x;
 	preview.y = pos.y;
 	drawShape(preview, draw);

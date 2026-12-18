@@ -232,8 +232,6 @@ void BoardView::Update() {
 		// Restore original FramePadding after BeginMainMenuBar has captured the
 		// taller bar height — items inside use the original padding, not the expanded one.
 		ImGui::PopStyleVar();
-		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x,
-		                                                        ImGui::GetStyle().FramePadding.y - 4.0f));
 		m_menu_height = ImGui::GetWindowHeight();
 
 		/*
@@ -673,8 +671,9 @@ void BoardView::Update() {
 			m_lastFileOpenWasInvalid = false;
 		}
 
-		ImGui::PopStyleVar(); // inner FramePadding restore
 		ImGui::EndMainMenuBar();
+	} else {
+		ImGui::PopStyleVar();
 	}
 
 	if (open_file) {
@@ -869,8 +868,9 @@ void BoardView::Update() {
 				guide->AddText(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), IM_COL32(255, 220, 70, 255), "edge align");
 		}
 		// Draw a small board-axis move gizmo for the selected component.
-		if (!m_stickyAlignPins && !m_stickyDeletePin && !m_stickyQuickResolve && !m_stickySetNet && !m_padConnectionStart && !m_componentMoveActive &&
+		if (m_stickyTypeIdx < 0 && !m_placingComponent && !m_stickyAlignPins && !m_stickyDeletePin && !m_stickyQuickResolve && !m_stickySetNet && !m_padConnectionStart && !m_componentMoveActive &&
 		    m_partHighlighted.size() == 1 && m_partHighlighted[0] &&
+		    BoardElementIsVisible(m_partHighlighted[0]) &&
 		    !ComponentGeometryIssue(*m_partHighlighted[0])) {
 			std::shared_ptr<Component> comp = m_partHighlighted[0];
 			ImDrawList *gizmo = ImGui::GetWindowDrawList();
@@ -959,15 +959,13 @@ void BoardView::Update() {
 	}
 	ImGui::End();
 	ImGui::PopStyleColor();
-	ImGui::PopStyleVar();
+	ImGui::PopStyleVar(2);
 
 	if (m_drawingDaughterboardOutline || m_transformingDaughterboardOutline) ShowDaughterboardDrawingControls();
 
 	// Overlay
 	RenderOverlay();
 	ComponentRepairDialog();
-
-	ImGui::PopStyleVar();
 
 	ImGui::PopFont();
 

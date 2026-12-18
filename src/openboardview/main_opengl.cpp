@@ -378,14 +378,17 @@ int main(int argc, char **argv) {
 	while (!done) {
 
 		SDL_Event event;
+		bool multiGestureThisFrame = false;
 		while (SDL_PollEvent(&event)) {
 			framesUntilIdle = framesAfterEvent;
 			Renderers::current->processEvent(event);
 
 			if (event.type == SDL_DROPFILE) {
 				app.LoadFile(filesystem::u8path(event.drop.file));
+				SDL_free(event.drop.file);
 			} else if(event.type == SDL_MULTIGESTURE && event.mgesture.numFingers == 2 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-				//Inhibit dragging board area
+				//Inhibit dragging board area during the 2-finger gesture
+				multiGestureThisFrame = true;
 				app.m_dragging_token = -1;
 				//Rotation detected, at least 1°
 				if (fabs(event.mgesture.dTheta) > 3.14 / 180.0) {
@@ -409,6 +412,11 @@ int main(int argc, char **argv) {
 			}
 
 			if (event.type == SDL_QUIT) done = true;
+		}
+
+		// Release the 2-finger gesture drag inhibit once gesture events stop.
+		if (!multiGestureThisFrame && app.m_dragging_token == -1 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+			app.m_dragging_token = 0;
 		}
 
 		// reset rotation angle accumulator
@@ -477,6 +485,8 @@ int main(int argc, char **argv) {
 			static const std::chrono::duration<std::intmax_t, std::ratio<1, FPS>> frameDuration{1};
 			static auto nextFrame = std::chrono::steady_clock::now() + frameDuration;
 
+			const auto now = std::chrono::steady_clock::now();
+			if (nextFrame < now) nextFrame = now;
 			std::this_thread::sleep_until(nextFrame);
 			nextFrame += frameDuration;
 		}

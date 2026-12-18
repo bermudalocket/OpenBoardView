@@ -462,8 +462,9 @@ void ColorScheme::readFromConfig(Confparse &obvconfig) {
 	this->pinSameNetFillColor = byte4swap(obvconfig.ParseHex("pinSameNetFillColor", byte4swap(this->pinSameNetFillColor)));
 	this->pinSameNetColor     = byte4swap(obvconfig.ParseHex("pinSameNetColor", byte4swap(this->pinSameNetColor)));
 
-	this->pinHaloColor   = byte4swap(obvconfig.ParseHex("pinHaloColor", byte4swap(this->pinHaloColor)));
-	this->pinNetWebColor = byte4swap(obvconfig.ParseHex("pinNetWebColor", byte4swap(this->pinNetWebColor)));
+	this->pinHaloColor     = byte4swap(obvconfig.ParseHex("pinHaloColor", byte4swap(this->pinHaloColor)));
+	this->pinNetWebColor   = byte4swap(obvconfig.ParseHex("pinNetWebColor", byte4swap(this->pinNetWebColor)));
+	this->pinNetWebOSColor = byte4swap(obvconfig.ParseHex("pinNetWebOSColor", byte4swap(this->pinNetWebOSColor)));
 	this->pinVoltageMismatchColor     = byte4swap(obvconfig.ParseHex("pinVoltageMismatchColor", byte4swap(this->pinVoltageMismatchColor)));
 	this->pinVoltageMismatchFillColor = byte4swap(obvconfig.ParseHex("pinVoltageMismatchFillColor", byte4swap(this->pinVoltageMismatchFillColor)));
 
@@ -554,6 +555,7 @@ void ColorScheme::writeToConfig(Confparse &obvconfig) {
 	obvconfig.WriteHex("pinNetWebOSColor", byte4swap(this->pinNetWebOSColor));
 	obvconfig.WriteHex("pinVoltageMismatchColor", byte4swap(this->pinVoltageMismatchColor));
 	obvconfig.WriteHex("pinVoltageMismatchFillColor", byte4swap(this->pinVoltageMismatchFillColor));
+	obvconfig.WriteHex("annotationPartAliasColor", byte4swap(this->annotationPartAliasColor));
 	obvconfig.WriteHex("annotationPopupTextColor", byte4swap(this->annotationPopupTextColor));
 	obvconfig.WriteHex("annotationPopupBackgroundColor", byte4swap(this->annotationPopupBackgroundColor));
 	obvconfig.WriteHex("annotationBoxColor", byte4swap(this->annotationBoxColor));

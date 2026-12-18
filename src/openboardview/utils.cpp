@@ -119,14 +119,18 @@ std::string FormatMeasurement(const std::string &raw) {
 	size_t end = raw.find_last_not_of(" \t\r\n");
 	std::string s = raw.substr(start, end - start + 1);
 
-	// Replace 'u'/'U' with UTF-8 μ (U+03BC = 0xCE 0xBC) when followed by
-	// a unit letter, regardless of the unit's casing (e.g. uf, UF, uF, Uf).
+	// Replace 'u'/'U' with UTF-8 μ (U+03BC = 0xCE 0xBC) when preceded by a digit
+	// (ignoring spaces) and followed by a unit letter (e.g. 100uF, 4.7 uH), so
+	// plain words like "buffer" or "UV" are not mangled.
 	std::string result;
 	result.reserve(s.size() + 4);
 	for (size_t i = 0; i < s.size(); i++) {
 		if ((s[i] == 'u' || s[i] == 'U') && i + 1 < s.size()) {
+			size_t prev = i;
+			while (prev > 0 && s[prev - 1] == ' ') --prev;
+			const bool afterDigit = prev > 0 && isdigit((unsigned char)s[prev - 1]);
 			char next = (char)toupper((unsigned char)s[i + 1]);
-			if (next == 'F' || next == 'H' || next == 'V' || next == 'A' || next == 'W') {
+			if (afterDigit && (next == 'F' || next == 'H' || next == 'V' || next == 'A' || next == 'W')) {
 				result += "\xCE\xBC";
 				continue;
 			}
@@ -147,12 +151,15 @@ std::string FormatMeasurement(const std::string &raw) {
 	if (last == 'F' || last == 'H' || last == 'V' || last == 'A' || last == 'W') return s;
 	if (last == 'f' || last == 'h' || last == 'v' || last == 'a' || last == 'w') return s;
 
-	// If the string consists only of digits, decimal points, spaces, and known
-	// SI prefix/resistance designator characters, treat it as ohms and append Ω
+	// If the string contains at least one digit and consists only of digits,
+	// decimal points, spaces, and known SI prefix/resistance designators, treat
+	// it as ohms and append Ω.
+	bool has_digit = false;
 	bool looks_like_resistance = true;
 	for (size_t i = 0; i < s.size(); i++) {
 		uint8_t c = (uint8_t)s[i];
-		if (isdigit(c) || c == '.' || c == ',' || c == ' ') continue;
+		if (isdigit(c)) { has_digit = true; continue; }
+		if (c == '.' || c == ',' || c == ' ') continue;
 		if (c == 'k' || c == 'K' || c == 'M' || c == 'm') continue;
 		if (c == 'n' || c == 'p' || c == 'R' || c == 'G' || c == 'T') continue;
 		// μ is two bytes: 0xCE 0xBC
@@ -161,7 +168,7 @@ std::string FormatMeasurement(const std::string &raw) {
 		break;
 	}
 
-	if (looks_like_resistance) s += "\xCE\xA9"; // Ω
+	if (has_digit && looks_like_resistance) s += "\xCE\xA9"; // Ω
 
 	return s;
 }

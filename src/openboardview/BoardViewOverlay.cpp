@@ -289,7 +289,7 @@ void BoardView::CenterZoomSearchResults(void) {
 	if (!config.centerZoomSearchResults) return;
 
 	min.x = min.y = FLT_MAX;
-	max.x = max.y = FLT_MIN;
+	max.x = max.y = -FLT_MAX;
 
 	for (auto &pp : m_pinHighlighted) {
 		auto &p = pp->position;
@@ -312,7 +312,7 @@ void BoardView::CenterZoomSearchResults(void) {
 	}
 
 	// Bounds check!
-	if ((min.x == FLT_MAX) || (min.y == FLT_MAX) || (max.x == FLT_MIN) || (max.y == FLT_MIN)) return;
+	if ((min.x == FLT_MAX) || (min.y == FLT_MAX) || (max.x == -FLT_MAX) || (max.y == -FLT_MAX)) return;
 
 	if (debug) fprintf(stderr, "CenterzoomSearchResults: bbox[%d]: %0.1f %0.1f - %0.1f %0.1f\n", i, min.x, min.y, max.x, max.y);
 	// fprintf(stderr, "CenterzoomSearchResults: bbox[%d]: %0.1f %0.1f - %0.1f %0.1f\n", i, min.x, min.y, max.x, max.y);
@@ -351,7 +351,7 @@ int BoardView::EPCCheck(void) {
 	// find the orthagonal bounding box
 	// probably can put this as a predefined
 	min.x = min.y = FLT_MAX;
-	max.x = max.y = FLT_MIN;
+	max.x = max.y = -FLT_MAX;
 	for (auto &p : outline) {
 		if (p->x < min.x) min.x = p->x;
 		if (p->y < min.y) min.y = p->y;

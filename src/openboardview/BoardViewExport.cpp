@@ -447,7 +447,7 @@ void BoardView::WriteBoardJSON(std::ostream &out) {
 		if (owner) registerPad(*pin, *owner, nullptr, testPadIndex);
 		++testPadIndex;
 		out << separator << "    {";
-		WritePinFields(out, *pin, pin->original_component_name, state, nets, &originalNets);
+		WritePinFields(out, *pin, owner ? PinOwner(*pin, *owner) : pin->original_component_name, state, nets, &originalNets);
 		out << '}';
 		separator = ",\n";
 	}

@@ -59,36 +59,51 @@ void BoardView::Rotate(int count) {
 
 void BoardView::Mirror(void) {
 	auto &outline = m_board->OutlinePoints();
+	auto &segments = m_board->OutlineSegments();
 	ImVec2 min, max;
 
 	// find the orthagonal bounding box
-	// probably can put this as a predefined
 	min.x = min.y = FLT_MAX;
-	max.x = max.y = FLT_MIN;
+	max.x = max.y = -FLT_MAX;
 	for (auto &p : outline) {
 		if (p->x < min.x) min.x = p->x;
 		if (p->y < min.y) min.y = p->y;
 		if (p->x > max.x) max.x = p->x;
 		if (p->y > max.y) max.y = p->y;
 	}
+	for (const auto &seg : segments) {
+		min.x = std::min({min.x, seg.first.x, seg.second.x});
+		min.y = std::min({min.y, seg.first.y, seg.second.y});
+		max.x = std::max({max.x, seg.first.x, seg.second.x});
+		max.y = std::max({max.y, seg.first.y, seg.second.y});
+	}
+	if (max.x == -FLT_MAX) return;
 
 	for (auto &p : outline) {
 		p->x = max.x - p->x;
 	}
+	for (auto &seg : segments) {
+		seg.first.x  = max.x - seg.first.x;
+		seg.second.x = max.x - seg.second.x;
+	}
 	m_daughterboardMirrorOffset = max.x - m_daughterboardMirrorOffset;
 	m_daughterboardMirrored = !m_daughterboardMirrored;
+	boardMinMaxDone = false;
 	m_needsRedraw = true;
 
 	for (auto &p : m_board->Pins()) {
-		//	auto p        = pin.get();
 		p->position.x = max.x - p->position.x;
 	}
 
 	for (auto &part : m_board->Components()) {
-
 		part->centerpoint.x = max.x - part->centerpoint.x;
-
+		part->p1.x = max.x - part->p1.x;
+		part->p2.x = max.x - part->p2.x;
 		if (part->outline_done) {
+			const float oldMinX = part->omin.x;
+			const float oldMaxX = part->omax.x;
+			part->omin.x = max.x - oldMaxX;
+			part->omax.x = max.x - oldMinX;
 			for (size_t i = 0; i < part->outline.size(); i++) {
 				part->outline[i].x = max.x - part->outline[i].x;
 			}
@@ -100,7 +115,8 @@ void BoardView::Mirror(void) {
 	}
 
 	for (auto &ann : m_annotations.annotations) {
-		ann.x = max.x - ann.x;
+		ann.x  = max.x - ann.x;
+		ann.lx = max.x - ann.lx;
 	}
 }
 
@@ -184,7 +200,7 @@ void BoardView::SearchCompoundNoClear(const char *item) {
 	if (debug) fprintf(stderr, "Searching for '%s'\n", item);
 	if (m_searchComponents) FindComponentNoClear(item);
 	if (m_searchNets) FindNetNoClear(item);
-	if (!m_partHighlighted.empty() && !m_pinHighlighted.empty() && !AnyItemVisible())
+	if ((!m_partHighlighted.empty() || !m_pinHighlighted.empty()) && !AnyItemVisible())
 		FlipBoard(1); // passing 1 to override flipBoard parameter
 }
 

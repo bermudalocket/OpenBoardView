@@ -717,10 +717,10 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 
 inline void BoardView::DrawPins(ImDrawList *draw) {
 
-	uint32_t cmask  = 0xFFFFFFFF;
-	uint32_t omask  = 0x00000000;
-	float threshold = 0;
-	auto io         = ImGui::GetIO();
+	uint32_t cmask      = 0xFFFFFFFF;
+	uint32_t omask      = 0x00000000;
+	float baseThreshold = 0;
+	auto io             = ImGui::GetIO();
 
 	if (!config.showPins) return;
 
@@ -738,9 +738,9 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 	}
 
 	if (config.slowCPU) {
-		threshold      = 2.0f;
+		baseThreshold = 2.0f;
 	}
-	if (config.pinSizeThresholdLow > threshold) threshold = config.pinSizeThresholdLow;
+	if (config.pinSizeThresholdLow > baseThreshold) baseThreshold = config.pinSizeThresholdLow;
 
 	draw->ChannelsSetCurrent(kChannelPins);
 
@@ -757,7 +757,8 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 		bool pin_is_test_pad = pin->type == Pin::kPinTypeTestPad || component->component_type == kComponentTypeTestPad;
 		const float testPadSize = pin_is_test_pad ? DefaultTestPadOutlineSize(*component) : 0.f;
 		const float psz = (testPadSize > 0.f ? testPadSize * 0.5f : pin->diameter) * m_scale;
-		uint32_t fill_color = 0xFFFF8888; // fallback fill colour
+		float threshold       = baseThreshold;
+		uint32_t fill_color   = 0xFFFF8888; // fallback fill colour
 		uint32_t text_color = m_colors.pinDefaultTextColor;
 		float text_size_mult = m_colors.pinDefaultTextSize;
 		uint32_t color      = (m_colors.pinDefaultColor & cmask) | omask;
@@ -1836,15 +1837,18 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 	for (auto &pin : m_board->Pins()) {
 
 		if (pin->type == Pin::kPinTypeTestPad) {
+			if (!BoardElementIsVisible(pin)) continue;
+			const auto owner = pin->GetComponent();
+			const float testPadSize = owner ? DefaultTestPadOutlineSize(*owner) : 0.f;
+			const float radius = testPadSize > 0.f ? testPadSize * 0.5f : pin->diameter;
 			float dx   = pin->position.x - pos.x;
 			float dy   = pin->position.y - pos.y;
 			float dist = dx * dx + dy * dy;
-			if ((dist < (pin->diameter * pin->diameter))) {
-				float pd = pin->diameter * m_scale;
+			if ((dist < (radius * radius))) {
+				float pd = radius * m_scale;
 				const int firstVertex = draw->VtxBuffer.Size;
 
 				draw->AddCircle(CoordToScreen(pin->position.x, pin->position.y), pd, m_colors.pinHaloColor, 32, config.pinHaloThickness);
-				const auto owner = pin->GetComponent();
 				if (owner && m_boardState.IsComponentHidden(owner->original_name)) DimComponentVertices(draw, firstVertex);
 				ImGui::PushFont(nullptr, ImGui::GetFontSize() * m_colors.annotationPopupTextSize);
 				ImGui::PushStyleColor(ImGuiCol_Text, m_colors.annotationPopupTextColor);
@@ -1862,32 +1866,28 @@ void BoardView::DrawPartTooltips(ImDrawList *draw) {
 	for (auto &part : m_board->Components()) {
 		if (!ComponentOutlineIsValid(*part)) continue;
 		if (ComponentOutlineContains(*part, pos)) {
-			currentlyHoveredPart = part;
-			//			fprintf(stderr,"InPart: %s\n", currentlyHoveredPart->name.c_str());
-
 			float min_dist = FLT_MAX;
-			currentlyHoveredPin = nullptr;
+			std::shared_ptr<Pin> hoveredPin = nullptr;
 
-			for (auto &pin : currentlyHoveredPart->pins) {
-				// auto p     = pin;
+			for (auto &pin : part->pins) {
+				if (!BoardElementIsVisible(pin)) {
+					continue;
+				}
 				float dx   = pin->position.x - pos.x;
 				float dy   = pin->position.y - pos.y;
 				float dist = dx * dx + dy * dy;
 
-				if (!BoardElementIsVisible(pin)) {
-					continue;
-				}
-
 				if ((dist < (pin->diameter * pin->diameter)) && (dist < min_dist)) {
-					currentlyHoveredPin = pin;
-					//					fprintf(stderr,"Pinhit: %s\n",pin->number.c_str());
+					hoveredPin = pin;
 					min_dist = dist;
 				} // if in the required diameter
 			}     // for each pin in the part
 
-			if (!BoardElementIsVisible(part) && (!currentlyHoveredPin || !BoardElementIsVisible(currentlyHoveredPin))) {
+			if (!BoardElementIsVisible(part) && (!hoveredPin || !BoardElementIsVisible(hoveredPin))) {
 				continue;
 			}
+			currentlyHoveredPart = part;
+			currentlyHoveredPin  = hoveredPin;
 
 			const int firstVertex = draw->VtxBuffer.Size;
 			if (part->outline_done) {

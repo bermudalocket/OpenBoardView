@@ -84,8 +84,8 @@ std::array<ImVec2, 4> VHMBBCalculate(std::vector<ImVec2> hull, double psz) {
 	// Find the lowest hull point, if it's below the x-axis just bring it up to
 	// compensate
 	// NOTE: we're not modifying the actual hull point, just a copy
-	origin.x = DBL_MAX;
-	origin.y = DBL_MAX;
+	origin.x = FLT_MAX;
+	origin.y = FLT_MAX;
 
 	// find bottom corner
 	for (size_t i = 0; i < hull.size(); i++) {
@@ -111,7 +111,7 @@ std::array<ImVec2, 4> VHMBBCalculate(std::vector<ImVec2> hull, double psz) {
 		cumulative_angle += angle;
 
 		double top, bot, left, right; // bounding rect limits
-		top = right = DBL_MIN;
+		top = right = -DBL_MAX;
 		bot = left = DBL_MAX;
 
 		for (size_t x = 0; x < hull.size(); x++) {

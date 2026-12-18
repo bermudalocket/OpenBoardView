@@ -71,7 +71,7 @@ bool OutlineHasArea(const BoardState::DaughterboardOutline &vertices) {
 void BoardView::DaughterboardOutlineMenu() {
 	if (!ImGui::BeginMenu("Daughterboard Outlines")) return;
 
-	const bool busy = m_placingComponent || m_componentMoveActive || m_padMoveActive ||
+	const bool busy = m_placingComponent || m_placingReferenceShape || m_componentMoveActive || m_padMoveActive ||
 	    m_dragging_token != 0 || m_stickyBoxSelecting;
 	const bool editing = m_drawingDaughterboardOutline || m_transformingDaughterboardOutline;
 	ImGui::BeginDisabled(busy || editing);
