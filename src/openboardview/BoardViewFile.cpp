@@ -157,17 +157,12 @@ void BoardView::NewBoardDialog() {
 
 void BoardView::ResetBoardSessionState() {
 	CancelComponentPlacement();
-	m_placingReferenceShape = false;
-	m_referenceShapePressed = false;
-	m_referenceMoveId = 0;
-	m_referenceShapeWindow = false;
-	m_referenceError.clear();
+	ResetReferenceShapes();
 	CancelDaughterboardOutline();
 	m_hoveredDaughterboardOutline = 0;
 	m_daughterboardMirrorOffset = 0.f;
 	m_daughterboardMirrored = false;
-	m_openAddComponentDialog = false;
-	m_closeAddComponentDialog = true;
+	ResetAddComponentDialog();
 	m_showSearch = false;
 	m_showContextMenu = false;
 	m_contextMenu = {};
@@ -176,10 +171,7 @@ void BoardView::ResetBoardSessionState() {
 	m_showCxnExportDialog = false;
 	m_cxnExportRoot.reset();
 	m_cxnExportFocusNet = nullptr;
-	m_showFineTuneDialog = false;
-	m_fineTuneCompOriginal.clear();
-	m_fineTuneSelectedPins.clear();
-	m_fineTuneDraggingPin.clear();
+	ResetFineTuneDialog();
 	m_showRevisionDialog = false;
 	m_closeBoardPopups = true;
 	m_annotationDragging = -1;

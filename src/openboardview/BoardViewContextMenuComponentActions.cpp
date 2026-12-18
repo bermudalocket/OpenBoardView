@@ -140,10 +140,7 @@ void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, con
 						}
 					}
 				}
-				m_fineTuneCompOriginal = oname;
-				m_fineTuneSelectedPins.clear();
-				m_fineTuneDraggingPin.clear();
-				m_showFineTuneDialog = true;
+				OpenFineTuneDialog(oname);
 				contextbufnew[0] = 0;
 				m_annotationnew_retain = false; m_annotationedit_retain = false;
 				ImGui::CloseCurrentPopup();

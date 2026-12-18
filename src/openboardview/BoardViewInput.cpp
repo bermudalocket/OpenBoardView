@@ -246,7 +246,7 @@ std::shared_ptr<Pin> BoardView::FindPinAt(const ImVec2 &pos) {
 }
 
 bool BoardView::HasActiveBoardMode() const {
-	return m_placingComponent || m_placingReferenceShape || m_componentMoveActive ||
+	return IsPlacingComponent() || IsPlacingReferenceShape() || m_componentMoveActive ||
 	       m_padMoveActive || m_drawingDaughterboardOutline || m_transformingDaughterboardOutline;
 }
 

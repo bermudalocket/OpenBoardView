@@ -544,30 +544,64 @@ void BoardView::CxnExportDialog(void) {
 	ImGui::EndPopup();
 }
 
+struct BoardView::FineTuneState {
+	bool show = false;
+	std::string compOriginal;
+	std::vector<std::string> selectedPins; // pin original_numbers
+	std::string draggingPin;               // "" if not dragging
+	ImVec2 dragStartMouse{0.f, 0.f};
+	ImVec2 dragStartBoardPos{0.f, 0.f};
+	float padding   = 5.f;  // mils, snap-to-edge inset
+	float pitch     = 20.f; // mils, respace spacing
+	float snapDelta = 3.f;  // mils, drag alignment-guide threshold
+	bool  showVSym  = true;
+	bool  showHSym  = true;
+	int   gridRows   = 2;
+	int   gridCols   = 10;
+	float gridRadius = 10.f; // mils, matches "Add Pad here" default
+};
+
+void BoardView::OpenFineTuneDialog(const std::string &compOriginal) {
+	if (!m_fineTune) m_fineTune = std::make_shared<FineTuneState>();
+	m_fineTune->compOriginal = compOriginal;
+	m_fineTune->selectedPins.clear();
+	m_fineTune->draggingPin.clear();
+	m_fineTune->show = true;
+}
+
+void BoardView::ResetFineTuneDialog() {
+	if (!m_fineTune) return;
+	m_fineTune->show = false;
+	m_fineTune->compOriginal.clear();
+	m_fineTune->selectedPins.clear();
+	m_fineTune->draggingPin.clear();
+}
+
 void BoardView::FineTuneDialog(void) {
-	if (!m_showFineTuneDialog) return;
+	if (!m_fineTune || !m_fineTune->show) return;
+	auto &ft = *m_fineTune;
 
 	std::shared_ptr<Component> comp;
 	if (m_board) {
 		for (auto &c : m_board->Components()) {
-			if (c->original_name == m_fineTuneCompOriginal) { comp = c; break; }
+			if (c->original_name == ft.compOriginal) { comp = c; break; }
 		}
 	}
 	if (!comp) {
-		m_showFineTuneDialog = false;
+		ft.show = false;
 		return;
 	}
 
 	ImGuiIO &io = ImGui::GetIO();
 	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 	ImGui::OpenPopup("Fine-Tune Component##finetune");
-	if (!ImGui::BeginPopupModal("Fine-Tune Component##finetune", &m_showFineTuneDialog, ImGuiWindowFlags_AlwaysAutoResize)) return;
+	if (!ImGui::BeginPopupModal("Fine-Tune Component##finetune", &ft.show, ImGuiWindowFlags_AlwaysAutoResize)) return;
 
 	ImGui::Text("Component: %s  (%zu pins)", comp->name.c_str(), comp->pins.size());
 	ImGui::Separator();
 
 	auto isSelected = [&](const std::string &num) {
-		return std::find(m_fineTuneSelectedPins.begin(), m_fineTuneSelectedPins.end(), num) != m_fineTuneSelectedPins.end();
+		return std::find(ft.selectedPins.begin(), ft.selectedPins.end(), num) != ft.selectedPins.end();
 	};
 
 	// ── board-space <-> screen-space transform, fit comp->omin..omax with margin ──
@@ -601,44 +635,44 @@ void BoardView::FineTuneDialog(void) {
 	draw->AddRect(toScreen(comp->omin), toScreen(comp->omax), 0xff888888, 0.f, 0, 1.5f);
 
 	// Symmetry guides
-	if (m_fineTuneShowVSym) {
+	if (ft.showVSym) {
 		float sx = toScreen(comp->centerpoint).x;
 		draw->AddLine(ImVec2(sx, canvasOrigin.y), ImVec2(sx, canvasOrigin.y + canvasSize.y), 0x80ff8800, 1.f);
 	}
-	if (m_fineTuneShowHSym) {
+	if (ft.showHSym) {
 		float sy = toScreen(comp->centerpoint).y;
 		draw->AddLine(ImVec2(canvasOrigin.x, sy), ImVec2(canvasOrigin.x + canvasSize.x, sy), 0x80ff8800, 1.f);
 	}
 
 	// Live drag handling
-	bool isDragging = !m_fineTuneDraggingPin.empty();
+	bool isDragging = !ft.draggingPin.empty();
 	std::shared_ptr<Pin> dragPin;
 	if (isDragging) {
 		for (auto &p : comp->pins) {
-			if (p->original_number == m_fineTuneDraggingPin) { dragPin = p; break; }
+			if (p->original_number == ft.draggingPin) { dragPin = p; break; }
 		}
-		if (!dragPin) { m_fineTuneDraggingPin.clear(); isDragging = false; }
+		if (!dragPin) { ft.draggingPin.clear(); isDragging = false; }
 	}
 
 	if (isDragging && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
 		ImVec2 mouse = ImGui::GetMousePos();
-		ImVec2 mouseDelta(mouse.x - m_fineTuneDragStartMouse.x, mouse.y - m_fineTuneDragStartMouse.y);
+		ImVec2 mouseDelta(mouse.x - ft.dragStartMouse.x, mouse.y - ft.dragStartMouse.y);
 		// Board-space X runs opposite to screen-space X under the mirror applied by toScreen above.
 		float dragXSign = m_current_side ? -1.f : 1.f;
-		ImVec2 candidate(m_fineTuneDragStartBoardPos.x + dragXSign * mouseDelta.x / scale,
-		                  m_fineTuneDragStartBoardPos.y + mouseDelta.y / scale);
+		ImVec2 candidate(ft.dragStartBoardPos.x + dragXSign * mouseDelta.x / scale,
+		                  ft.dragStartBoardPos.y + mouseDelta.y / scale);
 
 		// Snap candidate to any other pin's X/Y within the threshold, drawing a guide line when it does
 		bool snappedX = false, snappedY = false;
 		for (auto &p : comp->pins) {
-			if (p->original_number == m_fineTuneDraggingPin) continue;
-			if (!snappedX && std::abs(p->position.x - candidate.x) < m_fineTuneSnapDelta) {
+			if (p->original_number == ft.draggingPin) continue;
+			if (!snappedX && std::abs(p->position.x - candidate.x) < ft.snapDelta) {
 				candidate.x = p->position.x;
 				snappedX    = true;
 				float sx = toScreen(ImVec2(candidate.x, 0)).x;
 				draw->AddLine(ImVec2(sx, canvasOrigin.y), ImVec2(sx, canvasOrigin.y + canvasSize.y), 0xff00ddff, 1.5f);
 			}
-			if (!snappedY && std::abs(p->position.y - candidate.y) < m_fineTuneSnapDelta) {
+			if (!snappedY && std::abs(p->position.y - candidate.y) < ft.snapDelta) {
 				candidate.y = p->position.y;
 				snappedY    = true;
 				float sy = toScreen(ImVec2(0, candidate.y)).y;
@@ -651,7 +685,7 @@ void BoardView::FineTuneDialog(void) {
 		if (dx != 0.f || dy != 0.f) {
 			// Move the dragged pin plus every other currently-selected pin by the same delta
 			for (auto &p : comp->pins) {
-				bool moveThis = (p->original_number == m_fineTuneDraggingPin) || isSelected(p->original_number);
+				bool moveThis = (p->original_number == ft.draggingPin) || isSelected(p->original_number);
 				if (!moveThis) continue;
 				p->position.x += dx;
 				p->position.y += dy;
@@ -661,7 +695,7 @@ void BoardView::FineTuneDialog(void) {
 		// Mouse released: persist final positions in a single transaction
 		std::vector<BoardState::UserComponentPin> movedPads;
 		for (auto &p : comp->pins) {
-			bool moved = (p->original_number == m_fineTuneDraggingPin) || isSelected(p->original_number);
+			bool moved = (p->original_number == ft.draggingPin) || isSelected(p->original_number);
 			if (!moved) continue;
 			BoardState::UserComponentPin ucp;
 			ucp.comp_name = comp->original_name;
@@ -672,7 +706,7 @@ void BoardView::FineTuneDialog(void) {
 			movedPads.push_back(std::move(ucp));
 		}
 		m_boardState.UpsertUserComponentPins(movedPads);
-		m_fineTuneDraggingPin.clear();
+		ft.draggingPin.clear();
 	}
 
 	// Draw pins + hit-test clicks
@@ -680,7 +714,7 @@ void BoardView::FineTuneDialog(void) {
 		ImVec2 spos  = toScreen(ImVec2(p->position.x, p->position.y));
 		float srad   = std::max(3.f, p->diameter * 0.5f * scale);
 		bool sel     = isSelected(p->original_number);
-		bool dragged = (p->original_number == m_fineTuneDraggingPin);
+		bool dragged = (p->original_number == ft.draggingPin);
 		uint32_t col = dragged ? 0xff00ddff : (sel ? 0xff00ff00 : 0xffcccccc);
 		draw->AddCircleFilled(spos, srad, col & 0x66ffffff);
 		draw->AddCircle(spos, srad, col, 16, dragged ? 2.5f : 1.5f);
@@ -691,14 +725,14 @@ void BoardView::FineTuneDialog(void) {
 		if (ImGui::IsWindowHovered() && dist2 < std::max(srad * srad, 36.f) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 			if (io.KeyCtrl) {
 				if (sel)
-					m_fineTuneSelectedPins.erase(std::remove(m_fineTuneSelectedPins.begin(), m_fineTuneSelectedPins.end(), p->original_number), m_fineTuneSelectedPins.end());
+					ft.selectedPins.erase(std::remove(ft.selectedPins.begin(), ft.selectedPins.end(), p->original_number), ft.selectedPins.end());
 				else
-					m_fineTuneSelectedPins.push_back(p->original_number);
+					ft.selectedPins.push_back(p->original_number);
 			} else {
-				m_fineTuneSelectedPins.assign(1, p->original_number);
-				m_fineTuneDraggingPin       = p->original_number;
-				m_fineTuneDragStartMouse    = mouse;
-				m_fineTuneDragStartBoardPos = ImVec2(p->position.x, p->position.y);
+				ft.selectedPins.assign(1, p->original_number);
+				ft.draggingPin       = p->original_number;
+				ft.dragStartMouse    = mouse;
+				ft.dragStartBoardPos = ImVec2(p->position.x, p->position.y);
 			}
 		}
 	}
@@ -706,19 +740,19 @@ void BoardView::FineTuneDialog(void) {
 	ImGui::EndChild();
 
 	// ── Controls ──────────────────────────────────────────────────
-	ImGui::Text("Selected: %zu pin(s)", m_fineTuneSelectedPins.size());
+	ImGui::Text("Selected: %zu pin(s)", ft.selectedPins.size());
 	ImGui::SameLine();
 	if (ImGui::Button("Select All Pins##ftselectall")) {
-		m_fineTuneSelectedPins.clear();
-		for (auto &p : comp->pins) m_fineTuneSelectedPins.push_back(p->original_number);
+		ft.selectedPins.clear();
+		for (auto &p : comp->pins) ft.selectedPins.push_back(p->original_number);
 	}
 	ImGui::SameLine();
-	ImGui::BeginDisabled(m_fineTuneSelectedPins.empty());
+	ImGui::BeginDisabled(ft.selectedPins.empty());
 	if (ImGui::Button("Delete Selected##ftdeletesel")) {
 		m_sizeBucketsDirty = true;
 		std::unordered_set<std::string> removed;
-		if (m_boardState.RemoveUserComponentPins(comp->original_name, m_fineTuneSelectedPins)) {
-			removed.insert(m_fineTuneSelectedPins.begin(), m_fineTuneSelectedPins.end());
+		if (m_boardState.RemoveUserComponentPins(comp->original_name, ft.selectedPins)) {
+			removed.insert(ft.selectedPins.begin(), ft.selectedPins.end());
 		}
 		ClearAllHighlights();
 		auto &pins = comp->pins;
@@ -731,8 +765,8 @@ void BoardView::FineTuneDialog(void) {
 		auto &boardPins = m_board->Pins();
 		boardPins.erase(std::remove_if(boardPins.begin(), boardPins.end(),
 		    [&](const std::shared_ptr<Pin> &p) { return p->GetComponent() == comp && removed.count(p->original_number); }), boardPins.end());
-		m_fineTuneSelectedPins.clear();
-		m_fineTuneDraggingPin.clear();
+		ft.selectedPins.clear();
+		ft.draggingPin.clear();
 		m_needsRedraw = true;
 	}
 	ImGui::EndDisabled();
@@ -760,7 +794,7 @@ void BoardView::FineTuneDialog(void) {
 		for (auto &p : comp->pins) {
 			if (isSelected(p->original_number)) { sizeBuf = p->diameter; break; }
 		}
-		ImGui::BeginDisabled(m_fineTuneSelectedPins.empty());
+		ImGui::BeginDisabled(ft.selectedPins.empty());
 		ImGui::SetNextItemWidth(120);
 		if (LengthInputs::DragMm("Pin size (mm)##ftsize", sizeBuf, 0.5f, 1.f, 200.f)) {
 			m_sizeBucketsDirty = true;
@@ -782,9 +816,9 @@ void BoardView::FineTuneDialog(void) {
 	// Respace evenly along the selection's dominant axis
 	{
 		ImGui::SetNextItemWidth(120);
-		LengthInputs::DragMm("Pitch (mm)##ftpitch", m_fineTunePitch, 1.f, 1.f, 500.f);
+		LengthInputs::DragMm("Pitch (mm)##ftpitch", ft.pitch, 1.f, 1.f, 500.f);
 		ImGui::SameLine();
-		ImGui::BeginDisabled(m_fineTuneSelectedPins.size() < 2);
+		ImGui::BeginDisabled(ft.selectedPins.size() < 2);
 		if (ImGui::Button("Respace##ftrespace")) {
 			std::vector<std::shared_ptr<Pin>> sel;
 			for (auto &p : comp->pins) if (isSelected(p->original_number)) sel.push_back(p);
@@ -805,7 +839,7 @@ void BoardView::FineTuneDialog(void) {
 					std::sort(sel.begin(), sel.end(), [](auto &a, auto &b) { return a->position.y < b->position.y; });
 				// Never let the spread exceed the component's own body size.
 				float maxSpan = horizontal ? (comp->omax.x - comp->omin.x) : (comp->omax.y - comp->omin.y);
-				float pitch   = std::min(m_fineTunePitch, maxSpan / (sel.size() - 1));
+				float pitch   = std::min(ft.pitch, maxSpan / (sel.size() - 1));
 				float span    = (sel.size() - 1) * pitch;
 				for (size_t i = 0; i < sel.size(); ++i) {
 					if (horizontal) {
@@ -825,22 +859,22 @@ void BoardView::FineTuneDialog(void) {
 	// Snap to nearest body edge, inset by padding
 	{
 		ImGui::SetNextItemWidth(120);
-		LengthInputs::DragMm("Edge padding (mm)##ftpad", m_fineTunePadding, 0.5f, 0.f, 200.f);
+		LengthInputs::DragMm("Edge padding (mm)##ftpad", ft.padding, 0.5f, 0.f, 200.f);
 		ImGui::SameLine();
 		if (ImGui::Button("Snap to edges##ftsnap")) {
 			std::vector<std::shared_ptr<Pin>> targets;
 			for (auto &p : comp->pins)
-				if (m_fineTuneSelectedPins.empty() || isSelected(p->original_number)) targets.push_back(p);
+				if (ft.selectedPins.empty() || isSelected(p->original_number)) targets.push_back(p);
 			for (auto &p : targets) {
 				float dL = std::abs(p->position.x - comp->omin.x);
 				float dR = std::abs(comp->omax.x - p->position.x);
 				float dT = std::abs(p->position.y - comp->omin.y);
 				float dB = std::abs(comp->omax.y - p->position.y);
 				float dmin = std::min({dL, dR, dT, dB});
-				if (dmin == dL)      p->position.x = comp->omin.x + m_fineTunePadding;
-				else if (dmin == dR) p->position.x = comp->omax.x - m_fineTunePadding;
-				else if (dmin == dT) p->position.y = comp->omin.y + m_fineTunePadding;
-				else                 p->position.y = comp->omax.y - m_fineTunePadding;
+				if (dmin == dL)      p->position.x = comp->omin.x + ft.padding;
+				else if (dmin == dR) p->position.x = comp->omax.x - ft.padding;
+				else if (dmin == dT) p->position.y = comp->omin.y + ft.padding;
+				else                 p->position.y = comp->omax.y - ft.padding;
 			}
 			persistPins(targets);
 		}
@@ -853,29 +887,29 @@ void BoardView::FineTuneDialog(void) {
 		ImGui::Separator();
 		ImGui::Text("Generate Grid Pattern");
 		ImGui::SetNextItemWidth(80);
-		ImGui::DragInt("Rows##ftgridrows", &m_fineTuneGridRows, 1, 1, 200);
+		ImGui::DragInt("Rows##ftgridrows", &ft.gridRows, 1, 1, 200);
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(80);
-		ImGui::DragInt("Cols##ftgridcols", &m_fineTuneGridCols, 1, 1, 200);
+		ImGui::DragInt("Cols##ftgridcols", &ft.gridCols, 1, 1, 200);
 
 		ImGui::SetNextItemWidth(120);
-		LengthInputs::DragMm("Pitch (mm)##ftgridpitch", m_fineTunePitch, 1.f, 1.f, 500.f);
+		LengthInputs::DragMm("Pitch (mm)##ftgridpitch", ft.pitch, 1.f, 1.f, 500.f);
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(120);
-		LengthInputs::DragMm("Padding (mm)##ftgridpad", m_fineTunePadding, 0.5f, 0.f, 200.f);
+		LengthInputs::DragMm("Padding (mm)##ftgridpad", ft.padding, 0.5f, 0.f, 200.f);
 
 		ImGui::SetNextItemWidth(120);
-		LengthInputs::DragMm("Radius (mm)##ftgridradius", m_fineTuneGridRadius, 0.5f, 1.f, 200.f);
+		LengthInputs::DragMm("Radius (mm)##ftgridradius", ft.gridRadius, 0.5f, 1.f, 200.f);
 
 		if (ImGui::Button("Generate Grid##ftgengrid")) {
 			m_sizeBucketsDirty = true;
-			int rows = std::max(1, m_fineTuneGridRows);
-			int cols = std::max(1, m_fineTuneGridCols);
+			int rows = std::max(1, ft.gridRows);
+			int cols = std::max(1, ft.gridCols);
 
-			float availW = std::max(0.f, (comp->omax.x - comp->omin.x) - 2.f * m_fineTunePadding);
-			float availH = std::max(0.f, (comp->omax.y - comp->omin.y) - 2.f * m_fineTunePadding);
-			float pitchX = (cols > 1) ? std::min(m_fineTunePitch, availW / (cols - 1)) : m_fineTunePitch;
-			float pitchY = (rows > 1) ? std::min(m_fineTunePitch, availH / (rows - 1)) : m_fineTunePitch;
+			float availW = std::max(0.f, (comp->omax.x - comp->omin.x) - 2.f * ft.padding);
+			float availH = std::max(0.f, (comp->omax.y - comp->omin.y) - 2.f * ft.padding);
+			float pitchX = (cols > 1) ? std::min(ft.pitch, availW / (cols - 1)) : ft.pitch;
+			float pitchY = (rows > 1) ? std::min(ft.pitch, availH / (rows - 1)) : ft.pitch;
 
 			float startX = comp->centerpoint.x - (cols - 1) * pitchX * 0.5f;
 			float startY = comp->centerpoint.y - (rows - 1) * pitchY * 0.5f;
@@ -894,7 +928,7 @@ void BoardView::FineTuneDialog(void) {
 					ucp.number    = std::to_string(++maxNum);
 					ucp.x         = startX + c * pitchX;
 					ucp.y         = startY + r * pitchY;
-					ucp.diameter  = m_fineTuneGridRadius;
+					ucp.diameter  = ft.gridRadius;
 					gridPads.push_back(std::move(ucp));
 				}
 			}
@@ -918,13 +952,13 @@ void BoardView::FineTuneDialog(void) {
 		}
 	}
 
-	ImGui::Checkbox("Show vertical guide##ftvsym", &m_fineTuneShowVSym);
+	ImGui::Checkbox("Show vertical guide##ftvsym", &ft.showVSym);
 	ImGui::SameLine();
-	ImGui::Checkbox("Show horizontal guide##fthsym", &m_fineTuneShowHSym);
+	ImGui::Checkbox("Show horizontal guide##fthsym", &ft.showHSym);
 
 	ImGui::Separator();
 	if (ImGui::Button("Done##ftdone") || keybindings.isPressed("CloseDialog")) {
-		m_showFineTuneDialog = false;
+		ft.show = false;
 		ImGui::CloseCurrentPopup();
 	}
 
@@ -1112,8 +1146,7 @@ void BoardView::RevisionDialog() {
 		if (ImGui::Button("Delete selected") && !m_revisionSelected.empty() && m_boardState.RemoveRevision(m_revisionSelected)) {
 			const std::string revision = m_revisionSelected;
 			for (auto &comp : m_board->Components()) if (comp->revision == revision) comp->revision.clear();
-			if (m_componentDraft.body.revision == revision) m_componentDraft.body.revision.clear();
-			if (m_pendingFootprint.body.revision == revision) m_pendingFootprint.body.revision.clear();
+			ClearAddComponentRevision(revision);
 			if (m_contextRevision == revision) m_contextRevision.clear();
 			m_revisionSelected.clear();
 			RefreshRevisionPinNets();

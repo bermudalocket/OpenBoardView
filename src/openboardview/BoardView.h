@@ -417,57 +417,29 @@ struct BoardView {
 	ImVec2 m_stickyBoxStart{};
 	ImVec2 m_stickyBoxCurrent{};
 
-	enum class ComponentPadLayout { Horizontal, Vertical, TwoRows, FourSides, BallGrid };
-	struct ComponentDraft {
-		BoardState::UserComponent body;
-		ComponentPadLayout layout = ComponentPadLayout::Horizontal;
-		int pinCount = 2;
-		int rows = 4, cols = 4;
-		float pitch = 50.f;
-		float rowSpacing = 0.f; // Zero places two rows on the package edges.
-		std::array<int, 4> qfnSideCounts{{4, 4, 4, 4}}; // Left, bottom, right, top as viewed from the component side.
-		bool qfnOverrideSides = false;
-		bool qfnManualSize = false;
-		bool qfnExposedPad = false;
-		std::string qfnExposedPadLabel = "EP";
-		float ballPitchMm = 0.508f, ballDiameterMm = 0.254f, ballMarginMm = 0.508f;
-		bool explicitBgaSize = false;
-		float bgaWidthMm = 2.54f, bgaHeightMm = 2.54f;
-		int firstPosition = 0;
-		std::string firstLabel = "1";
-	};
-	struct ComponentFootprint {
-		BoardState::UserComponent body;
-		std::vector<BoardState::UserComponentPin> pads;
-	};
-	ComponentDraft m_componentDraft;
-	ComponentFootprint m_pendingFootprint;
-	bool m_openAddComponentDialog = false;
-	bool m_closeAddComponentDialog = false;
-	bool m_placingComponent = false;
-	bool m_componentPlacementPressed = false;
-	const char *m_componentPlacementError = nullptr;
+	struct AddComponentState;
+	std::shared_ptr<AddComponentState> m_addComponent;
+	bool IsPlacingComponent() const;
 	void StartAddComponent();
-	void ReferenceShapeControls();
-	bool HandleReferenceShapeInput();
-	void DrawReferenceShapes();
-	bool m_referenceShapeWindow = false;
-	bool m_placingReferenceShape = false;
-	bool m_referenceShapePressed = false;
-	float m_referenceWidthMm = 5.f, m_referenceHeightMm = 5.f;
-	int m_referenceKind = 0;
-	int64_t m_referenceMoveId = 0;
-	std::string m_referenceError;
-
+	void ResetAddComponentDialog();
+	void ClearAddComponentRevision(const std::string &revision);
 	void AddComponentDialog();
 	void ComponentPlacementControls();
 	void CancelComponentPlacement();
 	bool HandleComponentPlacementInput();
 	void DrawComponentPlacement();
-	const char *BuildComponentFootprint(ComponentFootprint &footprint) const;
 	void PlaceComponent(const ImVec2 &center);
 	bool ComponentNameInUse(const std::string &name) const;
 	std::string NextComponentRefdes(const std::string &prefix) const;
+
+	struct ReferenceShapeState;
+	std::shared_ptr<ReferenceShapeState> m_referenceShape;
+	bool IsPlacingReferenceShape() const;
+	void OpenReferenceShapeWindow();
+	void ResetReferenceShapes();
+	void ReferenceShapeControls();
+	bool HandleReferenceShapeInput();
+	void DrawReferenceShapes();
 	bool m_showRevisionDialog = false;
 	char m_revisionNameBuf[128] = {};
 	std::string m_revisionSelected;
@@ -507,20 +479,10 @@ struct BoardView {
 	std::string BuildSubgraphJSON(const std::shared_ptr<Component> &root);
 
 	// Fine-tune editor for user-added components (pin drag/align/respace/snap)
-	bool m_showFineTuneDialog = false;
-	std::string m_fineTuneCompOriginal;
-	std::vector<std::string> m_fineTuneSelectedPins; // pin original_numbers
-	std::string m_fineTuneDraggingPin;               // "" if not dragging
-	ImVec2 m_fineTuneDragStartMouse{0.f, 0.f};
-	ImVec2 m_fineTuneDragStartBoardPos{0.f, 0.f};
-	float m_fineTunePadding   = 5.f;  // mils, snap-to-edge inset
-	float m_fineTunePitch     = 20.f; // mils, respace spacing
-	float m_fineTuneSnapDelta = 3.f;  // mils, drag alignment-guide threshold
-	bool  m_fineTuneShowVSym  = true;
-	bool  m_fineTuneShowHSym  = true;
-	int   m_fineTuneGridRows   = 2;
-	int   m_fineTuneGridCols   = 10;
-	float m_fineTuneGridRadius = 10.f; // mils, matches "Add Pad here" default
+	struct FineTuneState;
+	std::shared_ptr<FineTuneState> m_fineTune;
+	void OpenFineTuneDialog(const std::string &compOriginal);
+	void ResetFineTuneDialog();
 	void FineTuneDialog(void);
 	int AnnotationIsHovered(void);
 	bool m_annotationnew_retain   = false;

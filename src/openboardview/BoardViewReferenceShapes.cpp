@@ -5,28 +5,57 @@
 #include <algorithm>
 #include <cmath>
 
+struct BoardView::ReferenceShapeState {
+	bool window = false;
+	bool placing = false;
+	bool pressed = false;
+	float widthMm = 5.f, heightMm = 5.f;
+	int kind = 0;
+	int64_t moveId = 0;
+	std::string error;
+};
+
+bool BoardView::IsPlacingReferenceShape() const {
+	return m_referenceShape && m_referenceShape->placing;
+}
+
+void BoardView::OpenReferenceShapeWindow() {
+	if (!m_referenceShape) m_referenceShape = std::make_shared<ReferenceShapeState>();
+	m_referenceShape->window = true;
+}
+
+void BoardView::ResetReferenceShapes() {
+	if (!m_referenceShape) return;
+	m_referenceShape->placing = false;
+	m_referenceShape->pressed = false;
+	m_referenceShape->moveId = 0;
+	m_referenceShape->window = false;
+	m_referenceShape->error.clear();
+}
+
 void BoardView::ReferenceShapeControls() {
-	if (!m_referenceShapeWindow) return;
-	if (ImGui::Begin("Reference Shapes", &m_referenceShapeWindow, ImGuiWindowFlags_AlwaysAutoResize)) {
+	if (!m_referenceShape || !m_referenceShape->window) return;
+	auto &rs = *m_referenceShape;
+	if (ImGui::Begin("Reference Shapes", &rs.window, ImGuiWindowFlags_AlwaysAutoResize)) {
 		const char *kinds[] = {"Rectangle", "Ellipse", "Circle"};
-		ImGui::Combo("Shape", &m_referenceKind, kinds, 3);
-		ImGui::InputFloat(m_referenceKind == 2 ? "Diameter (mm)" : "Width (mm)", &m_referenceWidthMm, 0.f, 0.f, "%.3f");
-		if (m_referenceKind != 2)
-			ImGui::InputFloat("Height (mm)", &m_referenceHeightMm, 0.f, 0.f, "%.3f");
-		const float height = m_referenceKind == 2 ? m_referenceWidthMm : m_referenceHeightMm;
-		bool valid = std::isfinite(m_referenceWidthMm) && std::isfinite(height) &&
-		             m_referenceWidthMm > 0 && height > 0 && m_referenceWidthMm <= 25400 && height <= 25400;
+		ImGui::Combo("Shape", &rs.kind, kinds, 3);
+		ImGui::InputFloat(rs.kind == 2 ? "Diameter (mm)" : "Width (mm)", &rs.widthMm, 0.f, 0.f, "%.3f");
+		if (rs.kind != 2)
+			ImGui::InputFloat("Height (mm)", &rs.heightMm, 0.f, 0.f, "%.3f");
+		const float height = rs.kind == 2 ? rs.widthMm : rs.heightMm;
+		bool valid = std::isfinite(rs.widthMm) && std::isfinite(height) &&
+		             rs.widthMm > 0 && height > 0 && rs.widthMm <= 25400 && height <= 25400;
 		ImGui::BeginDisabled(!valid || HasActiveBoardMode());
 		if (ImGui::Button("Place shape")) {
 			ClearStickyModes();
-			m_referenceMoveId = 0;
-			m_placingReferenceShape = true;
-			m_referenceShapePressed = false;
-			m_referenceError.clear();
-			m_referenceShapeWindow = false;
+			rs.moveId = 0;
+			rs.placing = true;
+			rs.pressed = false;
+			rs.error.clear();
+			rs.window = false;
 		}
 		ImGui::EndDisabled();
-		if (!m_referenceError.empty()) ImGui::TextUnformatted(m_referenceError.c_str());
+		if (!rs.error.empty()) ImGui::TextUnformatted(rs.error.c_str());
 		ImGui::Separator();
 		for (auto it = m_boardState.referenceShapes.begin(); it != m_boardState.referenceShapes.end(); ++it) {
 			const auto id = it->first;
@@ -39,12 +68,12 @@ void BoardView::ReferenceShapeControls() {
 			ImGui::BeginDisabled(HasActiveBoardMode());
 			if (ImGui::Button("Move")) {
 				ClearStickyModes();
-				m_referenceMoveId = id;
+				rs.moveId = id;
 				if (m_current_side != shape.side) FlipBoard(1);
-				m_placingReferenceShape = true;
-				m_referenceShapePressed = false;
-				m_referenceError.clear();
-				m_referenceShapeWindow = false;
+				rs.placing = true;
+				rs.pressed = false;
+				rs.error.clear();
+				rs.window = false;
 			}
 			ImGui::SameLine();
 			bool remove = ImGui::Button("Delete");
@@ -66,7 +95,7 @@ void BoardView::ReferenceShapeControls() {
 					    },
 					    doDelete);
 				} else {
-					m_referenceError = "Could not delete shape.";
+					rs.error = "Could not delete shape.";
 				}
 				break;
 			}
@@ -76,13 +105,14 @@ void BoardView::ReferenceShapeControls() {
 }
 
 bool BoardView::HandleReferenceShapeInput() {
-	if (!m_placingReferenceShape) return false;
+	if (!m_referenceShape || !m_referenceShape->placing) return false;
+	auto &rs = *m_referenceShape;
 	const bool hovered = ImGui::IsWindowHovered();
 	if ((ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) ||
 	    (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
-		m_placingReferenceShape = false;
-		m_referenceShapePressed = false;
-		m_referenceMoveId = 0;
+		rs.placing = false;
+		rs.pressed = false;
+		rs.moveId = 0;
 		return true;
 	}
 	const ImGuiIO &io = ImGui::GetIO();
@@ -97,34 +127,34 @@ bool BoardView::HandleReferenceShapeInput() {
 		}
 		if (io.MouseWheel != 0.f) Zoom(io.MousePos.x, io.MousePos.y, io.MouseWheel * config.zoomFactor);
 	}
-	if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) m_referenceShapePressed = hovered;
+	if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) rs.pressed = hovered;
 	if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-		bool place = hovered && m_referenceShapePressed && io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < io.MouseDragThreshold * io.MouseDragThreshold;
-		m_referenceShapePressed = false;
+		bool place = hovered && rs.pressed && io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < io.MouseDragThreshold * io.MouseDragThreshold;
+		rs.pressed = false;
 		if (place) {
 			BoardState::ReferenceShape shape;
 			BoardState::ReferenceShape previous{};
-			const bool moving = m_referenceMoveId != 0;
+			const bool moving = rs.moveId != 0;
 			if (moving) {
-				const auto found = m_boardState.referenceShapes.find(m_referenceMoveId);
+				const auto found = m_boardState.referenceShapes.find(rs.moveId);
 				if (found == m_boardState.referenceShapes.end()) {
-					m_placingReferenceShape = false;
-					m_referenceMoveId = 0;
+					rs.placing = false;
+					rs.moveId = 0;
 					return true;
 				}
 				previous = found->second;
 				shape = previous;
 				shape.side = m_current_side;
 			} else {
-				shape.width = m_referenceWidthMm / LengthInputs::MmPerMil;
-				shape.height = (m_referenceKind == 2 ? m_referenceWidthMm : m_referenceHeightMm) / LengthInputs::MmPerMil;
-				shape.ellipse = m_referenceKind != 0;
+				shape.width = rs.widthMm / LengthInputs::MmPerMil;
+				shape.height = (rs.kind == 2 ? rs.widthMm : rs.heightMm) / LengthInputs::MmPerMil;
+				shape.ellipse = rs.kind != 0;
 				shape.side = m_current_side;
 			}
 			const auto pos = DaughterboardMouseCoord(io.MousePos);
 			shape.x = pos.x;
 			shape.y = pos.y;
-			int64_t id = m_referenceMoveId;
+			int64_t id = rs.moveId;
 			if (m_boardState.SaveReferenceShape(id, shape)) {
 				auto saveShape = [this, id](const BoardState::ReferenceShape &s) {
 					int64_t savedId = id;
@@ -140,14 +170,14 @@ bool BoardView::HandleReferenceShapeInput() {
 					    return ok;
 				    },
 				    [shape, saveShape]() { return saveShape(shape); });
-				m_placingReferenceShape = false;
-				m_referenceMoveId = 0;
+				rs.placing = false;
+				rs.moveId = 0;
 				m_needsRedraw = true;
 			} else {
-				m_referenceError = "Could not save shape.";
-				m_referenceShapeWindow = true;
-				m_placingReferenceShape = false;
-				m_referenceMoveId = 0;
+				rs.error = "Could not save shape.";
+				rs.window = true;
+				rs.placing = false;
+				rs.moveId = 0;
 			}
 		}
 	}
@@ -175,23 +205,26 @@ void BoardView::DrawReferenceShapes() {
 		draw->AddPolyline(points, count, IM_COL32(255, 205, 70, 230), ImDrawFlags_Closed, 2.f);
 	};
 	auto *draw = ImGui::GetWindowDrawList();
+	const bool placing = m_referenceShape && m_referenceShape->placing;
+	const int64_t moveId = m_referenceShape ? m_referenceShape->moveId : 0;
 	for (const auto &entry : m_boardState.referenceShapes)
-		if (entry.second.side == m_current_side && (!m_placingReferenceShape || entry.first != m_referenceMoveId))
+		if (entry.second.side == m_current_side && (!placing || entry.first != moveId))
 			drawShape(entry.second, draw);
-	if (!m_placingReferenceShape || !ImGui::IsWindowHovered()) return;
+	if (!placing || !ImGui::IsWindowHovered()) return;
+	auto &rs = *m_referenceShape;
 	BoardState::ReferenceShape preview;
-	if (m_referenceMoveId) {
-		const auto found = m_boardState.referenceShapes.find(m_referenceMoveId);
+	if (rs.moveId) {
+		const auto found = m_boardState.referenceShapes.find(rs.moveId);
 		if (found == m_boardState.referenceShapes.end()) {
-			m_placingReferenceShape = false;
-			m_referenceMoveId = 0;
+			rs.placing = false;
+			rs.moveId = 0;
 			return;
 		}
 		preview = found->second;
 	} else {
-		preview.width = m_referenceWidthMm / LengthInputs::MmPerMil;
-		preview.height = (m_referenceKind == 2 ? m_referenceWidthMm : m_referenceHeightMm) / LengthInputs::MmPerMil;
-		preview.ellipse = m_referenceKind != 0;
+		preview.width = rs.widthMm / LengthInputs::MmPerMil;
+		preview.height = (rs.kind == 2 ? rs.widthMm : rs.heightMm) / LengthInputs::MmPerMil;
+		preview.ellipse = rs.kind != 0;
 	}
 	const auto pos = DaughterboardMouseCoord(ImGui::GetMousePos());
 	preview.x = pos.x;

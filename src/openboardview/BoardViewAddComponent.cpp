@@ -12,6 +12,30 @@
 #include <utility>
 
 namespace {
+	enum class ComponentPadLayout { Horizontal, Vertical, TwoRows, FourSides, BallGrid };
+	struct ComponentDraft {
+		BoardState::UserComponent body;
+		ComponentPadLayout layout = ComponentPadLayout::Horizontal;
+		int pinCount = 2;
+		int rows = 4, cols = 4;
+		float pitch = 50.f;
+		float rowSpacing = 0.f; // Zero places two rows on the package edges.
+		std::array<int, 4> qfnSideCounts{{4, 4, 4, 4}}; // Left, bottom, right, top as viewed from the component side.
+		bool qfnOverrideSides = false;
+		bool qfnManualSize = false;
+		bool qfnExposedPad = false;
+		std::string qfnExposedPadLabel = "EP";
+		float ballPitchMm = 0.508f, ballDiameterMm = 0.254f, ballMarginMm = 0.508f;
+		bool explicitBgaSize = false;
+		float bgaWidthMm = 2.54f, bgaHeightMm = 2.54f;
+		int firstPosition = 0;
+		std::string firstLabel = "1";
+	};
+	struct ComponentFootprint {
+		BoardState::UserComponent body;
+		std::vector<BoardState::UserComponentPin> pads;
+	};
+
 	constexpr int kMaxPads = 256;
 	constexpr int kMaxBalls = 4096;
 	constexpr float kMilsPerMm = 1.f / LengthInputs::MmPerMil;
@@ -19,7 +43,7 @@ namespace {
 	const char *const kCorners[] = {"Top left", "Top right", "Bottom right", "Bottom left"};
 	const char *const kLayouts[] = {"Horizontal row", "Vertical row", "Two rows", "QFN", "Ball grid (BGA)"};
 	constexpr int kFirstQfnEdge[] = {0, 3, 2, 1};
-	using PadLayout = BoardView::ComponentPadLayout;
+	using PadLayout = ComponentPadLayout;
 
 	struct FootprintPreset {
 		const char *name;
@@ -28,22 +52,22 @@ namespace {
 		float width, height, pitch;
 	};
 	constexpr FootprintPreset kPresets[] = {
-		{"0201", BoardView::ComponentPadLayout::Horizontal, 2, 20.f, 10.f, 0.f},
-		{"0402", BoardView::ComponentPadLayout::Horizontal, 2, 40.f, 20.f, 0.f},
-		{"0603", BoardView::ComponentPadLayout::Horizontal, 2, 60.f, 30.f, 0.f},
-		{"0805", BoardView::ComponentPadLayout::Horizontal, 2, 80.f, 50.f, 0.f},
-		{"1206", BoardView::ComponentPadLayout::Horizontal, 2, 120.f, 60.f, 0.f},
-		{"1210", BoardView::ComponentPadLayout::Horizontal, 2, 120.f, 100.f, 0.f},
-		{"2010", BoardView::ComponentPadLayout::Horizontal, 2, 200.f, 100.f, 0.f},
-		{"2512", BoardView::ComponentPadLayout::Horizontal, 2, 250.f, 120.f, 0.f},
-		{"SOT-23", BoardView::ComponentPadLayout::TwoRows, 3, 115.f, 52.f, 37.4f},
-		{"SOT-23-5", BoardView::ComponentPadLayout::TwoRows, 5, 115.f, 64.f, 37.4f},
+		{"0201", ComponentPadLayout::Horizontal, 2, 20.f, 10.f, 0.f},
+		{"0402", ComponentPadLayout::Horizontal, 2, 40.f, 20.f, 0.f},
+		{"0603", ComponentPadLayout::Horizontal, 2, 60.f, 30.f, 0.f},
+		{"0805", ComponentPadLayout::Horizontal, 2, 80.f, 50.f, 0.f},
+		{"1206", ComponentPadLayout::Horizontal, 2, 120.f, 60.f, 0.f},
+		{"1210", ComponentPadLayout::Horizontal, 2, 120.f, 100.f, 0.f},
+		{"2010", ComponentPadLayout::Horizontal, 2, 200.f, 100.f, 0.f},
+		{"2512", ComponentPadLayout::Horizontal, 2, 250.f, 120.f, 0.f},
+		{"SOT-23", ComponentPadLayout::TwoRows, 3, 115.f, 52.f, 37.4f},
+		{"SOT-23-5", ComponentPadLayout::TwoRows, 5, 115.f, 64.f, 37.4f},
 		{"SOD-323", PadLayout::Horizontal, 2, 1.70f * kMilsPerMm, 1.25f * kMilsPerMm, 0.f},
 		{"SOT-23-6", PadLayout::TwoRows, 6, 2.90f * kMilsPerMm, 1.60f * kMilsPerMm, 0.95f * kMilsPerMm},
 		{"SOIC-8", PadLayout::TwoRows, 8, 4.90f * kMilsPerMm, 3.90f * kMilsPerMm, 1.27f * kMilsPerMm},
 	};
 
-	void ApplyPackagePreset(BoardView::ComponentDraft &draft, const FootprintPreset &preset) {
+	void ApplyPackagePreset(ComponentDraft &draft, const FootprintPreset &preset) {
 		draft.layout = preset.layout;
 		draft.pinCount = preset.count;
 		draft.body.w = preset.width;
@@ -53,7 +77,7 @@ namespace {
 		draft.firstPosition = preset.layout == PadLayout::TwoRows ? 3 : 0;
 	}
 
-	void StartQfn(BoardView::ComponentDraft &draft) {
+	void StartQfn(ComponentDraft &draft) {
 		draft.layout = PadLayout::FourSides;
 		draft.pinCount = 16;
 		draft.pitch = 0.5f * kMilsPerMm;
@@ -73,7 +97,7 @@ namespace {
 		return counts;
 	}
 
-	void EditQfnPins(BoardView::ComponentDraft &draft) {
+	void EditQfnPins(ComponentDraft &draft) {
 		ImGui::InputInt("Perimeter pins", &draft.pinCount, 0);
 		if (ImGui::Checkbox("Override side counts", &draft.qfnOverrideSides) && draft.qfnOverrideSides)
 			draft.qfnSideCounts = DefaultQfnSideCounts(draft.pinCount, draft.firstPosition);
@@ -130,7 +154,7 @@ namespace {
 	}
 
 	template <typename Project>
-	void DrawFootprint(ImDrawList &draw, const BoardView::ComponentFootprint &footprint, float scale, Project project) {
+	void DrawFootprint(ImDrawList &draw, const ComponentFootprint &footprint, float scale, Project project) {
 		const float halfWidth = footprint.body.w * 0.5f;
 		const float halfHeight = footprint.body.h * 0.5f;
 		const ImVec2 outline[] = {
@@ -154,7 +178,7 @@ namespace {
 		}
 	}
 
-	void DrawDialogPreview(const BoardView::ComponentFootprint &footprint) {
+	void DrawDialogPreview(const ComponentFootprint &footprint) {
 		const ImVec2 origin = ImGui::GetCursorScreenPos();
 		const float width = ImGui::GetContentRegionAvail().x;
 		const float height = DPI(112);
@@ -178,11 +202,8 @@ namespace {
 		});
 		draw.PopClipRect();
 	}
-}
-
-const char *BoardView::BuildComponentFootprint(ComponentFootprint &footprint) const {
-	const auto &draft = m_componentDraft;
-	footprint.body = draft.body;
+	const char *BuildComponentFootprint(const ComponentDraft &draft, ComponentFootprint &footprint) {
+		footprint.body = draft.body;
 	footprint.body.name = TrimRefdes(draft.body.name);
 	footprint.pads.clear();
 
@@ -352,6 +373,33 @@ const char *BoardView::BuildComponentFootprint(ComponentFootprint &footprint) co
 	}
 	return nullptr;
 }
+} // namespace
+
+struct BoardView::AddComponentState {
+	ComponentDraft draft;
+	ComponentFootprint pendingFootprint;
+	bool openDialog = false;
+	bool closeDialog = false;
+	bool placing = false;
+	bool placementPressed = false;
+	const char *placementError = nullptr;
+};
+
+bool BoardView::IsPlacingComponent() const {
+	return m_addComponent && m_addComponent->placing;
+}
+
+void BoardView::ResetAddComponentDialog() {
+	if (!m_addComponent) return;
+	m_addComponent->openDialog = false;
+	m_addComponent->closeDialog = true;
+}
+
+void BoardView::ClearAddComponentRevision(const std::string &revision) {
+	if (!m_addComponent) return;
+	if (m_addComponent->draft.body.revision == revision) m_addComponent->draft.body.revision.clear();
+	if (m_addComponent->pendingFootprint.body.revision == revision) m_addComponent->pendingFootprint.body.revision.clear();
+}
 
 bool BoardView::ComponentNameInUse(const std::string &name) const {
 	auto matches = [&](const std::shared_ptr<Component> &part) {
@@ -375,18 +423,21 @@ std::string BoardView::NextComponentRefdes(const std::string &prefix) const {
 }
 
 void BoardView::StartAddComponent() {
-	m_componentDraft = ComponentDraft{};
-	m_componentDraft.body.side = m_current_side;
-	m_componentDraft.body.revision = m_boardState.activeRevision;
-	m_openAddComponentDialog = true;
-	m_closeAddComponentDialog = false;
+	if (!m_addComponent) m_addComponent = std::make_shared<AddComponentState>();
+	m_addComponent->draft = ComponentDraft{};
+	m_addComponent->draft.body.side = m_current_side;
+	m_addComponent->draft.body.revision = m_boardState.activeRevision;
+	m_addComponent->openDialog = true;
+	m_addComponent->closeDialog = false;
 }
 
 void BoardView::AddComponentDialog() {
-	const bool opening = m_openAddComponentDialog;
+	if (!m_addComponent) return;
+	auto &ac = *m_addComponent;
+	const bool opening = ac.openDialog;
 	if (opening) {
 		ImGui::OpenPopup("Add Component");
-		m_openAddComponentDialog = false;
+		ac.openDialog = false;
 	}
 	const ImVec2 display = ImGui::GetIO().DisplaySize;
 	const float width = std::max(1.f, std::min(float(DPI(500)), display.x - DPI(16)));
@@ -395,14 +446,14 @@ void BoardView::AddComponentDialog() {
 	ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.f), ImVec2(width, display.y));
 	if (!ImGui::BeginPopupModal("Add Component", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
 		return;
-	if (m_closeAddComponentDialog || !m_validBoard) {
-		m_closeAddComponentDialog = false;
+	if (ac.closeDialog || !m_validBoard) {
+		ac.closeDialog = false;
 		ImGui::CloseCurrentPopup();
 		ImGui::EndPopup();
 		return;
 	}
 
-	auto &draft = m_componentDraft;
+	auto &draft = ac.draft;
 	ImGui::PushItemWidth(DPI(175));
 	struct QuickPreset {
 		const char *button;
@@ -525,7 +576,7 @@ void BoardView::AddComponentDialog() {
 	ImGui::PopItemWidth();
 
 	ComponentFootprint footprint;
-	const char *error = BuildComponentFootprint(footprint);
+	const char *error = BuildComponentFootprint(draft, footprint);
 	if (!error) {
 		DrawDialogPreview(footprint);
 		if (draft.layout == PadLayout::BallGrid || draft.layout == PadLayout::FourSides) {
@@ -547,17 +598,11 @@ void BoardView::AddComponentDialog() {
 	}
 	ImGui::BeginDisabled(error || footprint.body.name.empty());
 	if (ImGui::Button("Place on board")) {
-		m_pendingFootprint = std::move(footprint);
-		m_componentPlacementError = nullptr;
-		m_placingComponent = true;
-		m_componentPlacementPressed = false;
-		m_stickyTypeIdx = -1;
-		m_stickyAlignPins = false;
-		m_stickyDeletePin = false;
-		m_stickyQuickResolve = false;
-		m_stickySetNet = false;
-		m_padConnectionStart.reset();
-		m_stickyBoxSelecting = false;
+		ac.pendingFootprint = std::move(footprint);
+		ac.placementError = nullptr;
+		ac.placing = true;
+		ac.placementPressed = false;
+		ClearStickyModes();
 		if (m_current_side != draft.body.side) FlipBoard(1);
 		ImGui::CloseCurrentPopup();
 		m_needsRedraw = true;
@@ -571,7 +616,9 @@ void BoardView::AddComponentDialog() {
 }
 
 void BoardView::ComponentPlacementControls() {
-	const auto &body = m_pendingFootprint.body;
+	if (!m_addComponent) return;
+	auto &ac = *m_addComponent;
+	const auto &body = ac.pendingFootprint.body;
 	if (ImGui::SmallButton("Cancel")) {
 		CancelComponentPlacement();
 		return;
@@ -579,7 +626,7 @@ void BoardView::ComponentPlacementControls() {
 	ImGui::SameLine();
 	if (ImGui::SmallButton("Edit footprint")) {
 		CancelComponentPlacement();
-		m_openAddComponentDialog = true;
+		ac.openDialog = true;
 		return;
 	}
 	ImGui::SameLine();
@@ -587,23 +634,26 @@ void BoardView::ComponentPlacementControls() {
 		if (ImGui::SmallButton(body.side == kBoardSideTop ? "Show top side" : "Show bottom side")) FlipBoard(1);
 		ImGui::SameLine();
 		ImGui::TextUnformatted("Switch to the component's side to place it.");
-	} else if (m_componentPlacementError) {
-		ImGui::TextColored(ImVec4(1.f, 0.67f, 0.36f, 1.f), "%s", m_componentPlacementError);
+	} else if (ac.placementError) {
+		ImGui::TextColored(ImVec4(1.f, 0.67f, 0.36f, 1.f), "%s", ac.placementError);
 	} else {
 		ImGui::Text("Click to place %s  |  Esc or right-click to cancel", body.name.c_str());
 	}
 }
 
 void BoardView::CancelComponentPlacement() {
-	if (m_placingComponent) m_needsRedraw = true;
-	m_placingComponent = false;
-	m_componentPlacementPressed = false;
-	m_componentPlacementError = nullptr;
-	m_pendingFootprint = ComponentFootprint{};
+	if (!m_addComponent) return;
+	auto &ac = *m_addComponent;
+	if (ac.placing) m_needsRedraw = true;
+	ac.placing = false;
+	ac.placementPressed = false;
+	ac.placementError = nullptr;
+	ac.pendingFootprint = ComponentFootprint{};
 }
 
 bool BoardView::HandleComponentPlacementInput() {
-	if (!m_placingComponent) return false;
+	if (!m_addComponent || !m_addComponent->placing) return false;
+	auto &ac = *m_addComponent;
 	const bool hovered = ImGui::IsWindowHovered();
 	const ImGuiIO &io = ImGui::GetIO();
 	if ((ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) ||
@@ -622,26 +672,28 @@ bool BoardView::HandleComponentPlacementInput() {
 		}
 		if (io.MouseWheel != 0.f) Zoom(io.MousePos.x, io.MousePos.y, io.MouseWheel * config.zoomFactor);
 	}
-	const bool canPlace = hovered && m_current_side == m_pendingFootprint.body.side;
-	if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) m_componentPlacementPressed = canPlace;
+	const bool canPlace = hovered && m_current_side == ac.pendingFootprint.body.side;
+	if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) ac.placementPressed = canPlace;
 	if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-		const bool clicked = m_componentPlacementPressed && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left);
-		m_componentPlacementPressed = false;
+		const bool clicked = ac.placementPressed && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left);
+		ac.placementPressed = false;
 		if (canPlace && clicked) PlaceComponent(ScreenToCoord(io.MousePos.x, io.MousePos.y));
 	}
 	return true;
 }
 
 void BoardView::DrawComponentPlacement() {
-	if (!m_placingComponent || !ImGui::IsWindowHovered() || m_current_side != m_pendingFootprint.body.side)
+	if (!m_addComponent || !m_addComponent->placing || !ImGui::IsWindowHovered() ||
+	    m_current_side != m_addComponent->pendingFootprint.body.side)
 		return;
+	const auto &ac = *m_addComponent;
 	const ImVec2 mouse = ImGui::GetMousePos();
 	const ImVec2 position = ScreenToCoord(mouse.x, mouse.y);
 	// The board renderer caches its draw-list buffers, so draw the moving preview separately.
 	const ImDrawList *boardDraw = ImGui::GetWindowDrawList();
 	ImDrawList &overlay = *ImGui::GetForegroundDrawList();
 	overlay.PushClipRect(boardDraw->GetClipRectMin(), boardDraw->GetClipRectMax(), true);
-	DrawFootprint(overlay, m_pendingFootprint, m_scale, [&](float x, float y) {
+	DrawFootprint(overlay, ac.pendingFootprint, m_scale, [&](float x, float y) {
 		return CoordToScreen(position.x + x, position.y + y);
 	});
 	overlay.PopClipRect();
@@ -663,10 +715,12 @@ std::shared_ptr<Pin> BoardView::MakeUserComponentPin(const std::shared_ptr<Compo
 }
 
 void BoardView::PlaceComponent(const ImVec2 &center) {
-	ComponentFootprint footprint = m_pendingFootprint;
+	if (!m_addComponent) return;
+	auto &ac = *m_addComponent;
+	ComponentFootprint footprint = ac.pendingFootprint;
 	auto &body = footprint.body;
 	if (ComponentNameInUse(body.name)) {
-		m_componentPlacementError = "That reference designator is in use. Edit the footprint to change it.";
+		ac.placementError = "That reference designator is in use. Edit the footprint to change it.";
 		return;
 	}
 	body.x = center.x;
@@ -677,7 +731,7 @@ void BoardView::PlaceComponent(const ImVec2 &center) {
 	}
 	// Store explicit pad positions for every layout, including BGA orientation.
 	if (!m_boardState.CreateUserComponent(body, footprint.pads, kComponentTypeCount, true)) {
-		m_componentPlacementError = "Could not save the component. Click to retry or edit the footprint.";
+		ac.placementError = "Could not save the component. Click to retry or edit the footprint.";
 		return;
 	}
 

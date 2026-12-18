@@ -74,7 +74,7 @@ struct PackageResizeHandles {
 	}
 
 	bool HandleInput(BoardView &view) {
-		if (view.m_partHighlighted.size() != 1 || view.m_placingComponent || view.m_componentMoveActive ||
+		if (view.m_partHighlighted.size() != 1 || view.IsPlacingComponent() || view.m_componentMoveActive ||
 		    view.m_padMoveActive || view.m_stickyAlignPins || view.m_stickyDeletePin ||
 		    view.m_stickyQuickResolve || view.m_stickySetNet || view.m_padConnectionStart ||
 		    view.m_stickyTypeIdx >= 0 || view.m_dragging_token != 0)
@@ -278,7 +278,7 @@ void BoardView::Update() {
 
 			if (ImGui::MenuItem("Add Component...", nullptr, false, m_validBoard && !HasActiveBoardMode()))
 				StartAddComponent();
-			if (m_validBoard && ImGui::MenuItem("Reference Shapes...")) m_referenceShapeWindow = true;
+			if (m_validBoard && ImGui::MenuItem("Reference Shapes...")) OpenReferenceShapeWindow();
 			if (m_validBoard && ImGui::MenuItem("Board Revisions...")) m_showRevisionDialog = true;
 
 			ImGui::Separator();
@@ -701,9 +701,9 @@ void BoardView::Update() {
 	ImGui::SetNextWindowPos(ImVec2(0, io.DisplaySize.y - m_status_height));
 	ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, m_status_height));
 	ImGui::Begin("status", nullptr, flags | ImGuiWindowFlags_NoFocusOnAppearing);
-	if (m_placingReferenceShape) {
+	if (IsPlacingReferenceShape()) {
 		ImGui::TextUnformatted("Click to place reference shape. Esc or right-click to cancel.");
-	} else if (m_placingComponent) {
+	} else if (IsPlacingComponent()) {
 		ComponentPlacementControls();
 	} else if (!m_undoRedoError.empty()) {
 		ImGui::TextUnformatted(m_undoRedoError.c_str());
@@ -856,7 +856,7 @@ void BoardView::Update() {
 				guide->AddText(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), IM_COL32(255, 220, 70, 255), "edge align");
 		}
 		// Draw a small board-axis move gizmo for the selected component.
-		if (m_stickyTypeIdx < 0 && !m_placingComponent && !m_stickyAlignPins && !m_stickyDeletePin && !m_stickyQuickResolve && !m_stickySetNet && !m_padConnectionStart && !m_componentMoveActive &&
+		if (m_stickyTypeIdx < 0 && !IsPlacingComponent() && !m_stickyAlignPins && !m_stickyDeletePin && !m_stickyQuickResolve && !m_stickySetNet && !m_padConnectionStart && !m_componentMoveActive &&
 		    m_partHighlighted.size() == 1 && m_partHighlighted[0] &&
 		    BoardElementIsVisible(m_partHighlighted[0]) &&
 		    !ComponentGeometryIssue(*m_partHighlighted[0])) {
