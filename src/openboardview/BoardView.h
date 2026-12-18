@@ -32,6 +32,7 @@
 #include <unordered_map>
 #include <vector>
 
+struct KiCadExportDialog;
 struct BRDPart;
 class BRDFile;
 
@@ -532,6 +533,7 @@ struct BoardView {
 	void ShowComponentInfo();
 	void ShowComponentDetails(const std::shared_ptr<Component> &part);
 	void ShowComponentPins(const std::shared_ptr<Component> &part);
+	void ShowKiCadExportControl(const Component &part);
 	void ShowBOMPane();
 	void ShowBOMControls(const std::shared_ptr<Component> &part);
 	bool ApplyBOMPart(const Component &part, const BoardState::BOMPart &definition);
@@ -543,6 +545,7 @@ struct BoardView {
 		ComponentPropertyEditors properties;
 		const char *subgraphExportStatus = nullptr;
 		std::string bomStatus;
+		std::shared_ptr<KiCadExportDialog> kicad;
 	};
 	ComponentInfoEditor m_componentInfo;
 	void ShowSidebar();

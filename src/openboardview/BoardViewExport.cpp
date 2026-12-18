@@ -1,5 +1,6 @@
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
+#include "KiCadSymbol.h"
 #include "GUI/DPI.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "utils.h"
@@ -693,4 +694,17 @@ void BoardView::BoardExportDialog() {
 	ImGui::SameLine();
 	if (ImGui::Button("Close") || keybindings.isPressed("CloseDialog")) ImGui::CloseCurrentPopup();
 	ImGui::EndPopup();
+}
+
+void KiCadSymbol::Write(std::ostream &out) const {
+	out.imbue(std::locale::classic());
+	out << "{\"reference\":" << JsonString{reference} << ",\"value\":" << JsonString{value}
+	    << ",\"width\":" << width << ",\"height\":" << height << ",\"pin_length\":" << pinLength << ",\"pins\":[";
+	for (size_t i = 0; i < pins.size(); ++i) {
+		const auto &pin = pins[i];
+		if (i) out << ',';
+		out << "{\"number\":" << JsonString{pin.number} << ",\"name\":" << JsonString{pin.name}
+		    << ",\"x\":" << pin.x << ",\"y\":" << pin.y << ",\"right\":" << (pin.right ? "true" : "false") << '}';
+	}
+	out << "]}";
 }

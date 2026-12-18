@@ -26,6 +26,14 @@ replacement for the "Test_Link" software and "Landrex".
 - Works with multiple concurrent instances
 
 
+### Export an IC to KiCad
+
+Select an IC and click **Export to KiCad** in **Component Info**. The preview shows the pad numbers and pin names that will appear on the schematic. Saved pin functions take precedence over board pin names and net names. Pins have the KiCad electrical type *unspecified*.
+
+Choose the parent folder and click **Export and open in KiCad**. Each export gets a new folder containing a schematic with the IC placed, a reusable symbol library, and its project library table. The default location is beside the board file.
+
+The exporter uses Python 3 and the KiCad Schematic Editor (`eeschema`). With KiCad 11 and compatible `kicad-python` bindings installed in that interpreter, it places the symbol through the schematic API. KiCad 9 and 10 open the generated schematic directly. On Linux, make `python3`, `eeschema`, and `kicad-cli` available on PATH.
+
 ### TODO
 
 - Decode more board formats

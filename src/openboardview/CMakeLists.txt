@@ -83,6 +83,7 @@ set(SOURCES
 	BoardViewDialogs.cpp
 	BoardViewEdits.cpp
 	BoardViewExport.cpp
+	BoardViewKiCad.cpp
 	BoardViewFile.cpp
 	BoardViewInput.cpp
 	BoardViewOverlay.cpp
@@ -177,6 +178,15 @@ endif()
 	)
 endif()
 
+
+# SDL_GetBasePath locates the exporter alongside the executable (Resources on macOS).
+set(KICAD_EXPORTER "${PROJECT_SOURCE_DIR}/utilities/kicad_export.py")
+if(APPLE)
+	list(APPEND ASSETS "${KICAD_EXPORTER}")
+else()
+	configure_file("${KICAD_EXPORTER}" "${CMAKE_CURRENT_BINARY_DIR}/kicad_export.py" COPYONLY)
+	install(FILES "${KICAD_EXPORTER}" DESTINATION ${INSTALL_RUNTIME_DIR})
+endif()
 
 # Must be defined in the same directory as the add_executable including the file
 set_source_files_properties(${ASSETS} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)

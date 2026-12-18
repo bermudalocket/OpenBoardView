@@ -439,6 +439,7 @@ void BoardView::ShowComponentDetails(const std::shared_ptr<Component> &part) {
 		m_needsRedraw = true;
 	}
 	ImGui::TextWrapped("%s · %s", GetTypeEntry(part->component_type).displayName, part->mount_type_str().c_str());
+	if (part->component_type == kComponentTypeIC) ShowKiCadExportControl(*part);
 	if (!part->is_dummy()) {
 		if (ImGui::Button("Export Subgraph")) {
 			const std::string json = BuildSubgraphJSON(part);
