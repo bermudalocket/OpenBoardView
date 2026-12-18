@@ -104,10 +104,22 @@ if(ENABLE_GLES2)
 endif()
 
 # workaround for OpenGL include for OpenGL2, need to be glad rather than gl itself
+# Write the patched backend into the build directory (only when changed) so we never
+# dirty the src/imgui submodule or force libimgui.a to rebuild on every configure.
+set(IMGUI_OPENGL2_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/imgui_impl_opengl2.cpp")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends/imgui_impl_opengl2.cpp" input)
 string(REPLACE "OpenGL/gl.h" "glad/glad.h" input "${input}")
 string(REPLACE "GL/gl.h" "glad/glad.h" input "${input}")
-file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends/imgui_impl_opengl2.cpp" "${input}")
+set(IMGUI_OPENGL2_WRITE TRUE)
+if(EXISTS "${IMGUI_OPENGL2_GENERATED}")
+	file(READ "${IMGUI_OPENGL2_GENERATED}" existing_input)
+	if(existing_input STREQUAL input)
+		set(IMGUI_OPENGL2_WRITE FALSE)
+	endif()
+endif()
+if(IMGUI_OPENGL2_WRITE)
+	file(WRITE "${IMGUI_OPENGL2_GENERATED}" "${input}")
+endif()
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/imgui
 	${GLAD_INCLUDE_DIRS}
@@ -124,7 +136,7 @@ set(SOURCES
 
 if(ENABLE_GL1)
 	LIST(APPEND SOURCES
-		imgui/backends/imgui_impl_opengl2.cpp
+		${IMGUI_OPENGL2_GENERATED}
 	)
 endif()
 if(ENABLE_GL3)
@@ -134,6 +146,7 @@ if(ENABLE_GL3)
 endif()
 
 add_library(imgui STATIC ${SOURCES})
+target_include_directories(imgui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends)
 target_link_libraries(imgui
 	${GLAD_LIBRARIES}
 )
