@@ -92,6 +92,11 @@ if(NOT MSVC)
 endif()
 set(CMAKE_CXX_STANDARD 11)
 
+option(OBV_USE_MOLD "Link OpenBoardView with mold" OFF)
+if(OBV_USE_MOLD)
+	string(APPEND CMAKE_EXE_LINKER_FLAGS " -fuse-ld=mold")
+endif()
+
 # Inject variables into version.h
 configure_file("${PROJECT_SOURCE_DIR}/src/openboardview/version.in.h"
 			   "${PROJECT_BINARY_DIR}/include/version.h"

@@ -2,6 +2,8 @@
 /Release
 /release_build/
 /build/
+/build-fast/
+/build-fast-debug/
 /bin/
 /lib/
 test

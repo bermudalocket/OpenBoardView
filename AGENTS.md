@@ -31,3 +31,5 @@ The documented developer build is `./build.sh` from the repository root. It conf
 - Keep persistent keys based on original board-file identifiers, not user-facing aliases.
 - Important actions should remain discoverable through clickable UI controls as well as keyboard shortcuts where practical. The user has a physical keyboard, so shortcuts are fine; this is a preference rather than a hard constraint.
 - Consult `README.md` for upstream build and usage details. `CLAUDE.md` contains a small user preference note; this file is the Codex/project guidance.
+
+- Always expose physical dimensions in millimeters (mm) in user-facing inputs and displays. Internal board coordinates may remain in mils.
