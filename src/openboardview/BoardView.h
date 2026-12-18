@@ -705,14 +705,16 @@ struct BoardView {
 
 	// Returns true if the part is shown on the currently displayed side of the
 	// board.
-	bool BoardElementIsVisible(const std::shared_ptr<BoardElement> be);
+	bool BoardElementIsVisible(const std::shared_ptr<Component> &comp) const;
+	bool BoardElementIsVisible(const std::shared_ptr<Pin> &pin) const;
+	bool BoardElementIsVisible(const std::shared_ptr<BoardElement> &be) const;
 	bool IsVisibleScreen(float x, float y, float radius);
 	// Returns true if the circle described by screen coordinates x, y, and radius
 	// is visible in the
 	// ImGuiIO screen rect.
 	// bool IsVisibleScreen(float x, float y, float radius = 0.0f);
 
-	bool PartIsHighlighted(const std::shared_ptr<Component> component);
+	bool PartIsHighlighted(const std::shared_ptr<Component> &component) const;
 	void FindNet(const char *net);
 	void FindNetNoClear(const char *name);
 	void FindComponent(const char *name);

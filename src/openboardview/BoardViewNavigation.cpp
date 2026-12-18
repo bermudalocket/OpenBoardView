@@ -127,13 +127,10 @@ void BoardView::SetTarget(float x, float y) {
 	m_dy += coord.y - y;
 }
 
-bool BoardView::PartIsHighlighted(const std::shared_ptr<Component> component) {
-	bool highlighted = contains(component, m_partHighlighted);
-
-	// is any pin of this part selected?
-	if (m_pinSelected) highlighted |= m_pinSelected->GetComponent() == component;
-
-	return highlighted;
+bool BoardView::PartIsHighlighted(const std::shared_ptr<Component> &component) const {
+	if (!component) return false;
+	if (m_pinSelected && m_pinSelected->GetComponent() == component) return true;
+	return std::find(m_partHighlighted.begin(), m_partHighlighted.end(), component) != m_partHighlighted.end();
 }
 
 bool BoardView::AnyItemVisible(void) {

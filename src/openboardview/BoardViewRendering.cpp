@@ -750,6 +750,15 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 	highlighted.reserve(m_pinHighlighted.size());
 	for (const auto &pin : m_pinHighlighted) highlighted.insert(pin.get());
 
+	std::unordered_set<const Component *> highlightedParts;
+	if (!m_partHighlighted.empty() || m_pinSelected) {
+		highlightedParts.reserve(m_partHighlighted.size() + 1);
+		for (const auto &part : m_partHighlighted) highlightedParts.insert(part.get());
+		if (m_pinSelected) {
+			if (auto selectedComp = m_pinSelected->GetComponent()) highlightedParts.insert(selectedComp.get());
+		}
+	}
+
 	for (const auto &pin : m_board->Pins()) {
 		if (pin->board_side != m_current_side && pin->board_side != kBoardSideBoth) continue;
 		const auto component = pin->GetComponent();
@@ -775,6 +784,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 		if (!m_pinSelected && !pinHighlighted && psz < threshold) continue;
 
 		const int firstVertex = draw->VtxBuffer.Size;
+		const bool partHighlighted = !highlightedParts.empty() && highlightedParts.count(component.get());
 		// color & text depending on app state & pin type
 
 		{
@@ -796,7 +806,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			/*
 			 * If the part is selected, as part of search or otherwise
 			 */
-			if (PartIsHighlighted(component)) {
+			if (partHighlighted) {
 				color          = m_colors.pinDefaultColor;
 				text_color     = m_colors.pinDefaultTextColor;
 				text_size_mult = m_colors.pinDefaultTextSize;
@@ -988,7 +998,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 				// with annotations except when a rail like 3V3 fans out to several named balls.
 				std::string func_str;
 				if (component && !pin->original_number.empty() &&
-				    (component->visualmode == component->CVMSelected || PartIsHighlighted(component))) {
+				    (component->visualmode == component->CVMSelected || partHighlighted)) {
 					const std::string &owner = pin->original_component_name.empty() ? component->original_name : pin->original_component_name;
 					auto fit = m_boardState.pinFunctions.find(owner + ":" + pin->original_number);
 					if (fit != m_boardState.pinFunctions.end()) func_str = fit->second;
@@ -1492,8 +1502,23 @@ static void DrawRevisionAsterisk(ImDrawList *draw, const std::array<ImVec2, 4> &
 inline void BoardView::DrawParts(ImDrawList *draw) {
 	uint32_t color = m_colors.partOutlineColor;
 	draw->ChannelsSetCurrent(kChannelPolylines);
-	if (config.pinSelectMasks && (m_pinSelected || !m_pinHighlighted.empty())) {
+	const bool masked = config.pinSelectMasks && (m_pinSelected || !m_pinHighlighted.empty());
+	if (masked) {
 		color = (m_colors.partOutlineColor & m_colors.selectedMaskParts) | m_colors.orMaskParts;
+	}
+	const float viewLeft   = m_sidebar_width;
+	const float viewRight  = m_sidebar_width + m_board_surface.x;
+	const float viewTop    = m_menu_height;
+	const float viewBottom = m_menu_height + m_board_surface.y;
+	const float baseCullPad = std::max(DPIF(12.f), m_colors.partOutlineThickness * 2.f);
+
+	std::unordered_set<const Component *> highlightedParts;
+	if (!m_partHighlighted.empty() || m_pinSelected) {
+		highlightedParts.reserve(m_partHighlighted.size() + 1);
+		for (const auto &part : m_partHighlighted) highlightedParts.insert(part.get());
+		if (m_pinSelected) {
+			if (auto selectedComp = m_pinSelected->GetComponent()) highlightedParts.insert(selectedComp.get());
+		}
 	}
 
 	m_componentsWithGeometryIssues.clear();
@@ -1502,9 +1527,11 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 		PrepareComponentGeometry(part);
 
 		if (!ComponentIsPresentInActiveRevision(part.get())) continue;
+		const bool highlighted = !highlightedParts.empty() && highlightedParts.count(part.get());
+		const bool sideVisible = part->board_side == m_current_side || part->board_side == kBoardSideBoth;
 		if (ComponentGeometryIssue(*part)) {
 			m_componentsWithGeometryIssues.push_back(part);
-			if (part == m_componentRepairTarget && PartIsHighlighted(part) && BoardElementIsVisible(part)) {
+			if (part == m_componentRepairTarget && highlighted && sideVisible) {
 				const ImVec2 center = ComponentRepairPosition(*part);
 				ImVec2 pos = CoordToScreen(center.x, center.y);
 				if (std::isfinite(pos.x) && std::isfinite(pos.y)) {
@@ -1516,21 +1543,34 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 			}
 			if (!ComponentOutlineIsValid(*part)) continue;
 		}
-		if (!BoardElementIsVisible(part) && !PartIsHighlighted(part)) continue;
+		if (!sideVisible && !highlighted) continue;
 
 		if (part->outline_done) {
-			const int firstVertex = draw->VtxBuffer.Size;
-
 			/*
 			 * Draw the bounding box for the part
 			 */
 			auto outline = ComponentDisplayOutline(*part);
 			for (auto &point : outline) point = CoordToScreen(point.x, point.y);
 			const auto &a = outline[0], &b = outline[1], &c = outline[2], &d = outline[3];
+			const float minx = std::min({a.x, b.x, c.x, d.x});
+			const float miny = std::min({a.y, b.y, c.y, d.y});
+			const float maxx = std::max({a.x, b.x, c.x, d.x});
+			const float maxy = std::max({a.y, b.y, c.y, d.y});
+			if (!highlighted) {
+				float cullPad = baseCullPad;
+				if (part->component_type == kComponentTypeCapacitor && part->expanse > 90) {
+					cullPad = std::max(cullPad, static_cast<float>((part->expanse / 3.0) * m_scale));
+				}
+				if (maxx + cullPad < viewLeft || minx - cullPad > viewRight ||
+				    maxy + cullPad < viewTop  || miny - cullPad > viewBottom) {
+					continue;
+				}
+			}
+
+			const int firstVertex = draw->VtxBuffer.Size;
 
 			const int status = m_boardState.GetComponentState(part->original_name, m_boardState.activeRevision);
 			const bool part_is_empty = status == BoardState::kRevisionEmpty;
-			bool masked        = config.pinSelectMasks && (m_pinSelected || m_pinHighlighted.size());
 			auto masked_color  = [&](uint32_t c) -> uint32_t {
 				return masked ? (c & m_colors.selectedMaskParts) | m_colors.orMaskParts : c;
 			};
@@ -1560,7 +1600,6 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 
 			const bool round = TestPadPackageOutline(*part) == BoardState::kTestPadOutlineCircle;
 			const bool fill = config.fillParts && !config.slowCPU;
-			const bool highlighted = PartIsHighlighted(part);
 			const ImU32 hatch = fill && copperBypassed ? masked_color(IM_COL32(197, 120, 64, 155)) : 0;
 			DrawPackageOutline(draw, outline, round, fill ? part_fill_color : 0,
 			                   part_outline_color, part_outline_thickness, highlighted ? 0 : hatch);
@@ -1659,10 +1698,6 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 					if (config.showPartName && SupportsComponentValue(part->component_type) && !componentValue.empty())
 						measurement = FormatMeasurement(componentValue);
 
-					float minx = std::min({a.x, b.x, c.x, d.x});
-					float miny = std::min({a.y, b.y, c.y, d.y});
-					float maxx = std::max({a.x, b.x, c.x, d.x});
-					float maxy = std::max({a.y, b.y, c.y, d.y});
 					float maxwidth = (maxx - minx) * 0.7f;
 					float maxheight = (maxy - miny) * 0.7f;
 					ImVec2 center = CoordToScreen(part->centerpoint.x, part->centerpoint.y);
@@ -1708,7 +1743,7 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 						              line.badge ? m_colors.annotationPopupTextColor : m_colors.partTextColor, line.label);
 						y += line.size.y;
 					}
-					if (config.showPartName && !part->top_mark.empty() && PartIsHighlighted(part)) {
+					if (config.showPartName && !part->top_mark.empty() && highlighted) {
 						ImVec2 markUnit = font->CalcTextSizeA(1.f, FLT_MAX, 0.f, part->top_mark.c_str());
 						float markSize = std::min({ImGui::GetFontSize() * 0.6f,
 						                          maxwidth / std::max(markUnit.x, 1.f),
@@ -1772,7 +1807,7 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 				/*
 				 * Draw the highlighted text for selected part
 				 */
-				if (PartIsHighlighted(part)) {
+				if (highlighted) {
 					std::string mcode = part->PartNumber();
 
 					ImFont *hlFont  = ImGui::GetIO().Fonts->Fonts[0];
@@ -2272,21 +2307,33 @@ ImVec2 BoardView::ScreenToCoord(float x, float y, float w) {
 	return ImVec2(tx, ty);
 }
 
-bool BoardView::BoardElementIsVisible(const std::shared_ptr<BoardElement> be) {
-	if (!be) return true; // no element? => no board side info
+bool BoardView::BoardElementIsVisible(const std::shared_ptr<Component> &comp) const {
+	if (!comp) return true;
+	if (comp->board_side != m_current_side && comp->board_side != kBoardSideBoth) return false;
+	return ComponentIsPresentInActiveRevision(comp.get());
+}
 
-	std::shared_ptr<Component> comp = std::dynamic_pointer_cast<Component>(be);
-	if (!comp) {
-		auto pin = std::dynamic_pointer_cast<Pin>(be);
-		if (pin) comp = pin->GetComponent();
+bool BoardView::BoardElementIsVisible(const std::shared_ptr<Pin> &pin) const {
+	if (!pin) return true;
+	if (pin->board_side != m_current_side && pin->board_side != kBoardSideBoth) return false;
+	if (auto comp = pin->GetComponent()) {
+		if (!ComponentIsPresentInActiveRevision(comp.get())) return false;
 	}
-	if (comp && !ComponentIsPresentInActiveRevision(comp.get())) return false;
+	return true;
+}
 
-	if (be->board_side == m_current_side) return true;
-
-	if (be->board_side == kBoardSideBoth) return true;
-
-	return false;
+bool BoardView::BoardElementIsVisible(const std::shared_ptr<BoardElement> &be) const {
+	if (!be) return true; // no element? => no board side info
+	if (be->board_side != m_current_side && be->board_side != kBoardSideBoth) return false;
+	if (auto *comp = dynamic_cast<const Component *>(be.get())) {
+		return ComponentIsPresentInActiveRevision(comp);
+	}
+	if (auto *pin = dynamic_cast<const Pin *>(be.get())) {
+		if (auto comp = pin->GetComponent()) {
+			return ComponentIsPresentInActiveRevision(comp.get());
+		}
+	}
+	return true;
 }
 
 inline bool BoardView::IsVisibleScreen(float x, float y, float radius) {

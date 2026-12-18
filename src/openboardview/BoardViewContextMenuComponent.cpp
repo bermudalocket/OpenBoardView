@@ -363,9 +363,7 @@ void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVe
 		// assignments, so the components do not need to share a net.
 		if (s_ctxComp->pins.size() == 1) {
 			const auto &terminal = s_ctxComp->pins.front();
-			std::vector<std::shared_ptr<Component>> candidates;
-			for (auto &neighbor : m_board->Components()) candidates.push_back(neighbor);
-			for (auto &neighbor : candidates) {
+			for (const auto &neighbor : m_board->Components()) {
 				if (neighbor == s_ctxComp || neighbor->pins.size() != 1 || !BoardElementIsVisible(neighbor)) continue;
 				auto otherTerminal = neighbor->pins.front();
 				float dx = otherTerminal->position.x - terminal->position.x;
