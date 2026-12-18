@@ -195,6 +195,39 @@ void TestBoardStateAndAnnotationsPersistence() {
 		okBga.name = "U_BGA1";
 		EXPECT(bs.CreateUserBGA(okBga, {{"U_BGA1", "A1", 10.f, 20.f, 5.f}}));
 
+		// Multi-merge offset retention across RemoveComponentMerge.
+		EXPECT(bs.SetComponentMerge("R1", "R4", off));
+		EXPECT(bs.SetComponentMerge("R1", "R5", off));
+		EXPECT(bs.RemoveComponentMerge("R1", "R4"));
+		EXPECT(bs.mergedComponentOffsets.count("R1") == 1);
+		EXPECT(bs.RemoveComponentMerge("R1", "R5"));
+		EXPECT(bs.mergedComponentOffsets.count("R1") == 1); // R2/R3 still merged into R1
+		BoardState::ComponentOffset cOff{7.f, -3.f, 0.f, false};
+		EXPECT(bs.SetComponentMerge("C1", "C2", cOff));
+		EXPECT(bs.mergedComponentOffsets.count("C1") == 1);
+		EXPECT(bs.RemoveComponentMerge("C1", "C2"));
+		EXPECT(bs.mergedComponentOffsets.count("C1") == 0);
+
+		// Revision component state must reject nonexistent revisions and kRevisionDefault.
+		EXPECT(!bs.SetRevisionComponentState("NoSuchRev", "R1", BoardState::kRevisionAbsent));
+		EXPECT(bs.AddRevision("RevA"));
+		EXPECT(bs.SetRevisionComponentState("RevA", "R1", BoardState::kRevisionAbsent));
+		EXPECT(!bs.SetRevisionComponentState("RevA", "R1", BoardState::kRevisionDefault));
+		EXPECT(bs.RemoveRevisionComponentState("RevA", "R1"));
+
+		// Clearing fields on a fresh board without a sidecar must succeed without creating a .sqlite3 file.
+		{
+			const std::string freshBoard = (tmp.path / "nosidecar.brd").string();
+			BoardState fresh;
+			fresh.SetFilename(freshBoard);
+			EXPECT(fresh.Load());
+			EXPECT(fresh.RemoveComponentRename("R1"));
+			EXPECT(fresh.RemoveNetRename("GND"));
+			EXPECT(fresh.RemoveComponentMerge("R1", "R2"));
+			EXPECT(fresh.Database() == nullptr);
+			EXPECT(!std::filesystem::exists(BoardState::DatabaseFilename(freshBoard)));
+		}
+
 		// BOM save + DeleteBOMPart + ON DELETE CASCADE + undo restore with explicit ID.
 		BoardState::BOMPart bom;
 		bom.reference = "U1";

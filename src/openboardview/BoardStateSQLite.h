@@ -60,4 +60,35 @@ inline bool FinishSavepoint(sqlite3 *db, const char *name, bool ok) {
 	return false;
 }
 
+inline bool StepDone(sqlite3 *db, sqlite3_stmt *stmt, const char *context = nullptr) {
+	const int rc = sqlite3_step(stmt);
+	if (rc != SQLITE_DONE) {
+		SDL_LogError(SDL_LOG_CATEGORY_ERROR, "SQLite step failed%s: %s",
+		             context ? context : "", db ? sqlite3_errmsg(db) : sqlite3_errstr(rc));
+		return false;
+	}
+	return true;
+}
+
+inline bool ExecText1(sqlite3 *db, const char *sql, const std::string &a) {
+	auto stmt = Prepare(db, sql);
+	return stmt && BindText(stmt.get(), 1, a) && StepDone(db, stmt.get());
+}
+
+inline bool ExecText2(sqlite3 *db, const char *sql, const std::string &a, const std::string &b) {
+	auto stmt = Prepare(db, sql);
+	return stmt && BindText(stmt.get(), 1, a) && BindText(stmt.get(), 2, b) && StepDone(db, stmt.get());
+}
+
+inline bool ExecTextInt(sqlite3 *db, const char *sql, const std::string &a, int b) {
+	auto stmt = Prepare(db, sql);
+	return stmt && BindText(stmt.get(), 1, a) && sqlite3_bind_int(stmt.get(), 2, b) == SQLITE_OK &&
+	       StepDone(db, stmt.get());
+}
+
+inline bool ExecInt64(sqlite3 *db, const char *sql, int64_t a) {
+	auto stmt = Prepare(db, sql);
+	return stmt && sqlite3_bind_int64(stmt.get(), 1, a) == SQLITE_OK && StepDone(db, stmt.get());
+}
+
 } // namespace BoardStateSQLite

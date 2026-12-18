@@ -342,7 +342,6 @@ public:
 	bool SetPinAlignments(const std::string &component, const PinAlignments &alignments,
 	                      const std::unordered_map<std::string, std::string> &pinAliases);
 	bool SetComponentPackage(const std::string &comp_original, const std::string &package);
-	bool RemoveComponentOffset(const std::string &comp_original);
 
 	bool SetPinNet(const std::string &comp_original, const std::string &pin_original, const std::string &net_name);
 	bool RemovePinNet(const std::string &comp_original, const std::string &pin_original);
