@@ -201,6 +201,8 @@ void BoardView::ResetBoardSessionState() {
 	m_redoStack.clear();
 	m_absorbedComponents.clear();
 	m_undoRedoError.clear();
+	m_undoRedoStatus.clear();
+	m_undoRedoStatusUntil = 0.0;
 	m_componentInfo = {};
 	m_quickEditName.clear();
 	m_quickEditValueRevision.clear();

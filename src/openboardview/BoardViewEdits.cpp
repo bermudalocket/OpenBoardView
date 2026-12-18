@@ -541,6 +541,8 @@ void BoardView::PushCheckedUndo(const std::string &label, std::function<bool()> 
 	if (m_undoStack.size() > kUndoStackCap) m_undoStack.pop_front();
 	m_redoStack.clear();
 	m_undoRedoError.clear();
+	m_undoRedoStatus.clear();
+	m_undoRedoStatusUntil = 0.0;
 }
 
 void BoardView::Undo() {
@@ -551,11 +553,16 @@ void BoardView::Undo() {
 	const bool success = action.undo();
 	m_undoRedoInProgress = false;
 	m_undoRedoError = success ? std::string() : "Could not undo " + action.label + ". You can retry.";
-	(success ? m_redoStack : m_undoStack).push_back(std::move(action));
 	if (success) {
+		m_undoRedoStatus = "Undid: " + action.label;
+		m_undoRedoStatusUntil = ImGui::GetTime() + 4.0;
 		m_sizeBucketsDirty = true;
 		++m_searchDetailsVersion;
+	} else {
+		m_undoRedoStatus.clear();
+		m_undoRedoStatusUntil = 0.0;
 	}
+	(success ? m_redoStack : m_undoStack).push_back(std::move(action));
 	m_needsRedraw = true;
 }
 
@@ -567,11 +574,16 @@ void BoardView::Redo() {
 	const bool success = action.redo();
 	m_undoRedoInProgress = false;
 	m_undoRedoError = success ? std::string() : "Could not redo " + action.label + ". You can retry.";
-	(success ? m_undoStack : m_redoStack).push_back(std::move(action));
 	if (success) {
+		m_undoRedoStatus = "Redid: " + action.label;
+		m_undoRedoStatusUntil = ImGui::GetTime() + 4.0;
 		m_sizeBucketsDirty = true;
 		++m_searchDetailsVersion;
+	} else {
+		m_undoRedoStatus.clear();
+		m_undoRedoStatusUntil = 0.0;
 	}
+	(success ? m_undoStack : m_redoStack).push_back(std::move(action));
 	m_needsRedraw = true;
 }
 

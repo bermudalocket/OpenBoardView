@@ -709,8 +709,14 @@ void BoardView::HandleInput() {
 		m_undoRedoError = "Could not save pin alignment for " + failedAlignment->name + ". You can retry.";
 
 	if ((!io.WantCaptureKeyboard)) {
-
-		if (keybindings.isPressed("Mirror")) {
+		const bool canUndoRedo = m_validBoard && !m_transformingDaughterboardOutline &&
+		                         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+		// Check Redo before Undo so Ctrl+Shift+Z does not match Ctrl+Z first.
+		if (canUndoRedo && keybindings.isPressed("Redo")) {
+			Redo();
+		} else if (canUndoRedo && keybindings.isPressed("Undo")) {
+			Undo();
+		} else if (keybindings.isPressed("Mirror")) {
 			Mirror();
 			CenterView();
 			m_needsRedraw = true;

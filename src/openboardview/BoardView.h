@@ -328,8 +328,7 @@ struct BoardView {
 
 	// Undo/redo: each action stores closures that replay the same mutation
 	// functions used for normal edits (rather than a distinct Command class
-	// per action type). Buttons only (this build is on-screen-keyboard-only,
-	// no Ctrl+Z) -- see the Undo/Redo toolbar buttons in the main menu bar.
+	// per action type). Triggered via the Undo/Redo toolbar buttons or keybindings.
 	struct UndoAction {
 		std::string label;
 		std::function<bool()> undo;
@@ -340,6 +339,8 @@ struct BoardView {
 	std::unordered_map<std::string, std::shared_ptr<Component>> m_absorbedComponents;
 	bool m_undoRedoInProgress = false;
 	std::string m_undoRedoError;
+	std::string m_undoRedoStatus;
+	double m_undoRedoStatusUntil = 0.0;
 	static constexpr size_t kUndoStackCap = 100;
 	void PushUndo(const std::string &label, std::function<void()> undo, std::function<void()> redo);
 	void PushCheckedUndo(const std::string &label, std::function<bool()> undo, std::function<bool()> redo);

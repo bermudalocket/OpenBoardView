@@ -20,7 +20,7 @@ const std::unordered_map<std::string, std::string> KeyBindings::deserializeName 
 	{"Equals", "="}
 };
 
-const std::array<std::pair<const std::string, const std::string>, 26> KeyBindings::descriptions{{
+const std::array<std::pair<const std::string, const std::string>, 29> KeyBindings::descriptions{{
 	{"Open", "Load file"},
 	{"Quit", "Quit"},
 	{"CloseDialog", "Close dialog/popup"},
@@ -47,6 +47,9 @@ const std::array<std::pair<const std::string, const std::string>, 26> KeyBinding
 	{"PartList", "Select Part List"},
 	{"NetList", "Select Net List"},
 	{"TogglePins", "Show/hide pins"},
+	{"", ""}, // Separator for display
+	{"Undo", "Undo last edit"},
+	{"Redo", "Redo last edit"},
 }};
 
 KeyBindings::KeyBindings() {
@@ -92,6 +95,8 @@ void KeyBindings::reset() {
 	keybindings["PartList"] = {KeyBinding(ImGuiKey_K)};
 	keybindings["TogglePins"] = {KeyBinding(ImGuiKey_P)};
 	keybindings["Clear"] = {KeyBinding(ImGuiKey_Escape)};
+	keybindings["Undo"] = {KeyBinding(ImGuiKey_Z, {ImGuiKey_ModCtrl})};
+	keybindings["Redo"] = {KeyBinding(ImGuiKey_Y, {ImGuiKey_ModCtrl}), KeyBinding(ImGuiKey_Z, {ImGuiKey_ModCtrl, ImGuiKey_ModShift})};
 }
 
 

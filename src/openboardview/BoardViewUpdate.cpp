@@ -512,15 +512,29 @@ void BoardView::Update() {
 		ImGui::BeginDisabled(m_undoStack.empty() || m_transformingDaughterboardOutline);
 		if (ImGui::Button("Undo")) Undo();
 		ImGui::EndDisabled();
-		if (!m_undoStack.empty() && ImGui::IsItemHovered())
-			ImGui::SetTooltip("Undo: %s", m_undoStack.back().label.c_str());
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+			const std::string shortcut = keybindings.getKeyNames("Undo");
+			if (m_transformingDaughterboardOutline)
+				ImGui::SetTooltip("Finish or cancel outline transform to undo");
+			else if (!m_undoStack.empty())
+				ImGui::SetTooltip("Undo: %s  %s", m_undoStack.back().label.c_str(), shortcut.c_str());
+			else
+				ImGui::SetTooltip("Nothing to undo  %s", shortcut.c_str());
+		}
 		ImGui::SameLine();
 		centerFrameItem();
 		ImGui::BeginDisabled(m_redoStack.empty() || m_transformingDaughterboardOutline);
 		if (ImGui::Button("Redo")) Redo();
 		ImGui::EndDisabled();
-		if (!m_redoStack.empty() && ImGui::IsItemHovered())
-			ImGui::SetTooltip("Redo: %s", m_redoStack.back().label.c_str());
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+			const std::string shortcut = keybindings.getKeyNames("Redo");
+			if (m_transformingDaughterboardOutline)
+				ImGui::SetTooltip("Finish or cancel outline transform to redo");
+			else if (!m_redoStack.empty())
+				ImGui::SetTooltip("Redo: %s  %s", m_redoStack.back().label.c_str(), shortcut.c_str());
+			else
+				ImGui::SetTooltip("Nothing to redo  %s", shortcut.c_str());
+		}
 
 		// ── zoom ──────────────────────────────────────────────────────────
 		ImGui::SameLine();
@@ -701,12 +715,16 @@ void BoardView::Update() {
 	ImGui::SetNextWindowPos(ImVec2(0, io.DisplaySize.y - m_status_height));
 	ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, m_status_height));
 	ImGui::Begin("status", nullptr, flags | ImGuiWindowFlags_NoFocusOnAppearing);
+	if (!m_undoRedoStatus.empty() && ImGui::GetTime() >= m_undoRedoStatusUntil) {
+		m_undoRedoStatus.clear();
+		m_undoRedoStatusUntil = 0.0;
+	}
 	if (IsPlacingReferenceShape()) {
 		ImGui::TextUnformatted("Click to place reference shape. Esc or right-click to cancel.");
 	} else if (IsPlacingComponent()) {
 		ComponentPlacementControls();
 	} else if (!m_undoRedoError.empty()) {
-		ImGui::TextUnformatted(m_undoRedoError.c_str());
+		ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.40f, 1.0f), "%s", m_undoRedoError.c_str());
 	} else if (m_padConnectionStart) {
 		const auto owner = m_padConnectionStart->GetComponent();
 		ImGui::Text("Connection from %s pad %s. Click another pad or press Esc to cancel.",
@@ -719,6 +737,8 @@ void BoardView::Update() {
 		ImGui::Text("Set Net: %s. Click pins to assign. Esc to exit.", m_stickyNetOriginal.c_str());
 	} else if (m_stickyQuickResolve) {
 		ImGui::TextUnformatted("Quick Resolve active. Click a pin with a net. Esc to exit.");
+	} else if (!m_undoRedoStatus.empty()) {
+		ImGui::TextColored(ImVec4(0.55f, 0.90f, 0.65f, 1.0f), "%s", m_undoRedoStatus.c_str());
 	} else if (m_file && m_board && m_pinSelected) {
 		auto pin = m_pinSelected;
 		if (pin->net) {
