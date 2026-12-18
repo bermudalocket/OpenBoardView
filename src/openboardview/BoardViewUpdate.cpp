@@ -6,6 +6,7 @@
 #include "GUI/DPI.h"
 #include "GUI/Fonts.h"
 #include "GUI/widgets.h"
+#include "LengthInputs.h"
 #include "NetList.h"
 #include "PartList.h"
 #include "annotations.h"
@@ -170,7 +171,7 @@ struct PackageResizeHandles {
 		const ImU32 color = IM_COL32(75, 190, 255, 255);
 		if (preview) {
 			draw->AddQuad(corners[0], corners[1], corners[2], corners[3], color, DPIF(2.f));
-			ImGui::SetTooltip("%.3f × %.3f mm", previewSize.x * 0.0254f, previewSize.y * 0.0254f);
+			ImGui::SetTooltip("%.3f × %.3f mm", previewSize.x * LengthInputs::MmPerMil, previewSize.y * LengthInputs::MmPerMil);
 		}
 		const float r = DPIF(3.5f);
 		for (int i = 0; i < handleCount; ++i) {
@@ -747,7 +748,7 @@ void BoardView::Update() {
 		}
 
 		if (config.showPosition == true) {
-			ImGui::Text("Position: %0.3f\", %0.3f\" (%0.2f, %0.2fmm)", pos.x / 1000, pos.y / 1000, pos.x * 0.0254, pos.y * 0.0254);
+			ImGui::Text("Position: %.2f, %.2f mm", pos.x * LengthInputs::MmPerMil, pos.y * LengthInputs::MmPerMil);
 			ImGui::SameLine();
 		}
 
@@ -933,7 +934,7 @@ void BoardView::Update() {
 			    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
 			    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
 			    ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
-			ImGui::Text("Moving pad %s — click to place, snap=5", m_padMoving->number.c_str());
+			ImGui::Text("Moving pad %s — click to place, snap=0.127 mm", m_padMoving->number.c_str());
 			ImGui::SameLine();
 			if (ImGui::SmallButton("Cancel##padmovecancel")) {
 				m_padMoveActive = false;

@@ -5,6 +5,7 @@
 #include "GUI/DPI.h"
 #include "GUI/Fonts.h"
 #include "GUI/widgets.h"
+#include "LengthInputs.h"
 #include "utils.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -223,7 +224,7 @@ void BoardView::RebuildSizeBuckets() {
 		});
 		if (bucket == buckets.end()) {
 			char label[80];
-			snprintf(label, sizeof(label), "Other (%.3f x %.3f mm)", size.first * 0.0254f, size.second * 0.0254f);
+			snprintf(label, sizeof(label), "Other (%.3f x %.3f mm)", size.first * LengthInputs::MmPerMil, size.second * LengthInputs::MmPerMil);
 			buckets.push_back({label, size.first, size.second, false, {}});
 			bucket = buckets.end() - 1;
 		}
@@ -409,7 +410,7 @@ void BoardView::ShowComponentInfo() {
 		ImGui::Text("Parts: %zu", m_board->Components().size());
 		ImGui::NextColumn();
 		ImGui::Text("Nets: %zu", m_board->Nets().size());
-		ImGui::TextWrapped("Size: %0.2f x %0.2f\"", m_boardWidth / 1000.0f, m_boardHeight / 1000.0f);
+		ImGui::TextWrapped("Size: %.2f x %.2f mm", m_boardWidth * LengthInputs::MmPerMil, m_boardHeight * LengthInputs::MmPerMil);
 		ImGui::Columns(1);
 		ImGui::Separator();
 		if (ImGui::Checkbox("Zoom on selected net", &config.infoPanelCenterZoomNets)) {

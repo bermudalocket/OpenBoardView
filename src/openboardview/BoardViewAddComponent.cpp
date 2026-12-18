@@ -1,6 +1,7 @@
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
 #include "GUI/DPI.h"
+#include "LengthInputs.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 
@@ -13,7 +14,7 @@
 namespace {
 	constexpr int kMaxPads = 256;
 	constexpr int kMaxBalls = 4096;
-	constexpr float kMilsPerMm = 100.f / 2.54f;
+	constexpr float kMilsPerMm = 1.f / LengthInputs::MmPerMil;
 	const char *const kSides[] = {"Top", "Bottom"};
 	const char *const kCorners[] = {"Top left", "Top right", "Bottom right", "Bottom left"};
 	const char *const kLayouts[] = {"Horizontal row", "Vertical row", "Two rows", "QFN", "Ball grid (BGA)"};
@@ -70,11 +71,6 @@ namespace {
 		for (int i = 0; i < count % 4; ++i)
 			++counts[(kFirstQfnEdge[firstPosition] + extraEdges[i]) % 4];
 		return counts;
-	}
-
-	void InputLengthMm(const char *label, float &mils) {
-		float mm = mils / kMilsPerMm;
-		if (ImGui::InputFloat(label, &mm, 0.f, 0.f, "%.3f")) mils = mm * kMilsPerMm;
 	}
 
 	void EditQfnPins(BoardView::ComponentDraft &draft) {
@@ -490,11 +486,11 @@ void BoardView::AddComponentDialog() {
 			}
 			ImGui::Combo("A1 corner", &draft.firstPosition, kCorners, 4);
 		} else if (draft.layout == PadLayout::FourSides) {
-			InputLengthMm("Pin pitch (mm)", draft.pitch);
+			LengthInputs::InputMm("Pin pitch (mm)", draft.pitch);
 			ImGui::Checkbox("Set QFN body dimensions", &draft.qfnManualSize);
 			if (draft.qfnManualSize) {
-				InputLengthMm("Body width (mm)", draft.body.w);
-				InputLengthMm("Body height (mm)", draft.body.h);
+				LengthInputs::InputMm("Body width (mm)", draft.body.w);
+				LengthInputs::InputMm("Body height (mm)", draft.body.h);
 			}
 			ImGui::Combo("First pad corner", &draft.firstPosition, kCorners, 4);
 			ImGui::InputText("First pad label", &draft.firstLabel);
@@ -505,10 +501,10 @@ void BoardView::AddComponentDialog() {
 				ImGui::EndCombo();
 			}
 			ImGui::InputInt("Pad count", &draft.pinCount);
-			InputLengthMm("Body width (mm)", draft.body.w);
-			InputLengthMm("Body height (mm)", draft.body.h);
+			LengthInputs::InputMm("Body width (mm)", draft.body.w);
+			LengthInputs::InputMm("Body height (mm)", draft.body.h);
 			if (draft.pinCount > 1) {
-				InputLengthMm("Pad pitch (mm)", draft.pitch);
+				LengthInputs::InputMm("Pad pitch (mm)", draft.pitch);
 				if (draft.layout == PadLayout::Horizontal || draft.layout == PadLayout::Vertical)
 					ImGui::SetItemTooltip("Use 0 to fit the end pads just inside the body.");
 				if (draft.layout == PadLayout::Horizontal) {
@@ -518,7 +514,7 @@ void BoardView::AddComponentDialog() {
 					const char *positions[] = {"Top", "Bottom"};
 					ImGui::Combo("First pad", &draft.firstPosition, positions, 2);
 				} else {
-					InputLengthMm("Row spacing (mm)", draft.rowSpacing);
+					LengthInputs::InputMm("Row spacing (mm)", draft.rowSpacing);
 					ImGui::SetItemTooltip("Use 0 to fit the pad rows just inside the body.");
 					ImGui::Combo("First pad corner", &draft.firstPosition, kCorners, 4);
 				}

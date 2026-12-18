@@ -12,6 +12,7 @@
 #include "GUI/DPI.h"
 #include "GUI/Fonts.h"
 #include "GUI/widgets.h"
+#include "LengthInputs.h"
 
 namespace Preferences {
 
@@ -168,7 +169,7 @@ void Program::render() {
 		if (ImGui::CollapsingHeader("Quick value buttons", ImGuiTreeNodeFlags_DefaultOpen)) {
 			ImGui::TextDisabled("Smart unit appends Ω, F, or H for resistor, capacitor, or inductor components.");
 			if (ImGui::BeginChild("##quickValueButtons", ImVec2(DPI(700), DPI(190)), true)) {
-				ImGui::TextDisabled(""); ImGui::SameLine(DPI(58)); ImGui::TextDisabled("Label"); ImGui::SameLine(DPI(170)); ImGui::TextDisabled("Value"); ImGui::SameLine(DPI(282)); ImGui::TextDisabled("Action");
+				ImGui::TextUnformatted(""); ImGui::SameLine(DPI(58)); ImGui::TextDisabled("Label"); ImGui::SameLine(DPI(170)); ImGui::TextDisabled("Value"); ImGui::SameLine(DPI(282)); ImGui::TextDisabled("Action");
 				for (size_t i = 0; i < config.quickValueButtons.size(); ++i) {
 					QuickValueButton &button = config.quickValueButtons[i];
 					ImGui::PushID(static_cast<int>(i));
@@ -216,9 +217,9 @@ void Program::render() {
 		}
 
 		if (ImGui::CollapsingHeader("Quick resize buttons", ImGuiTreeNodeFlags_DefaultOpen)) {
-			ImGui::TextDisabled("Dimensions use the board's coordinate units. Pin count 0 applies to any component.");
+			ImGui::TextDisabled("Dimensions are in millimeters (mm). Pin count 0 applies to any component.");
 			if (ImGui::BeginChild("##quickResizeButtons", ImVec2(DPI(700), DPI(190)), true)) {
-				ImGui::TextDisabled(""); ImGui::SameLine(DPI(58)); ImGui::TextDisabled("Label"); ImGui::SameLine(DPI(170)); ImGui::TextDisabled("Width"); ImGui::SameLine(DPI(254)); ImGui::TextDisabled("Height"); ImGui::SameLine(DPI(338)); ImGui::TextDisabled("Pins");
+				ImGui::TextUnformatted(""); ImGui::SameLine(DPI(58)); ImGui::TextDisabled("Label"); ImGui::SameLine(DPI(170)); ImGui::TextDisabled("Width (mm)"); ImGui::SameLine(DPI(268)); ImGui::TextDisabled("Height (mm)"); ImGui::SameLine(DPI(366)); ImGui::TextDisabled("Pins");
 				for (size_t i = 0; i < config.quickResizeButtons.size(); ++i) {
 					QuickResizeButton &button = config.quickResizeButtons[i];
 					ImGui::PushID(static_cast<int>(i));
@@ -238,11 +239,11 @@ void Program::render() {
 					ImGui::InputText("##label", &button.label);
 					ImGui::SameLine();
 					ImGui::SetNextItemWidth(DPI(90));
-					ImGui::InputFloat("##width", &button.width, 0.01f, 0.1f, "%.2f");
+					LengthInputs::InputMm("##width", button.width);
 					if (!(button.width > 0.f)) button.width = 1.f;
 					ImGui::SameLine();
 					ImGui::SetNextItemWidth(DPI(90));
-					ImGui::InputFloat("##height", &button.height, 0.01f, 0.1f, "%.2f");
+					LengthInputs::InputMm("##height", button.height);
 					if (!(button.height > 0.f)) button.height = 1.f;
 					ImGui::SameLine();
 					ImGui::SetNextItemWidth(DPI(70));

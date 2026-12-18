@@ -7,6 +7,7 @@
 #include "GUI/DPI.h"
 #include "GUI/Fonts.h"
 #include "GUI/widgets.h"
+#include "LengthInputs.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -38,8 +39,8 @@ void BoardView::RenderAnnotationContextMenu(ContextMenuState &context, double tx
 					m_annotationedit_retain = true;
 					m_annotationnew_retain  = false;
 				}
-				ImGui::Text("%c(%0.0f,%0.0f) %s, %s%c%s%c",
-				            m_current_side ? 'B' : 'T', tx, ty,
+				ImGui::Text("%c(%.2f, %.2f mm) %s, %s%c%s%c",
+				            m_current_side ? 'B' : 'T', tx * LengthInputs::MmPerMil, ty * LengthInputs::MmPerMil,
 				            ann.net.c_str(), ann.part.c_str(),
 				            ann.part.size() && ann.pin.size() ? '[' : ' ',
 				            ann.pin.c_str(),
@@ -74,8 +75,8 @@ void BoardView::RenderAnnotationContextMenu(ContextMenuState &context, double tx
 			}
 		}
 		if ((m_annotation_clicked_id < 0) && (m_annotationnew_retain == false)) {
-			ImGui::Text("%c(%0.0f,%0.0f) %s %s%c%s%c",
-			            m_current_side ? 'B' : 'T', tx, ty,
+			ImGui::Text("%c(%.2f, %.2f mm) %s %s%c%s%c",
+			            m_current_side ? 'B' : 'T', tx * LengthInputs::MmPerMil, ty * LengthInputs::MmPerMil,
 			            net.c_str(), partn.c_str(),
 			            partn.empty() || pin.empty() ? ' ' : '[',
 			            pin.c_str(),

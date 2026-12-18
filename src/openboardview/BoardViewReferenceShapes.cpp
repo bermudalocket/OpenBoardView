@@ -1,5 +1,6 @@
 #include "platform.h"
 #include "BoardView.h"
+#include "LengthInputs.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,7 +33,7 @@ void BoardView::ReferenceShapeControls() {
 			const auto shape = it->second;
 			ImGui::PushID(static_cast<int>(id));
 			ImGui::Text("#%lld  %s  %.3f x %.3f mm  %s", static_cast<long long>(id),
-			            shape.ellipse ? "Ellipse" : "Rectangle", shape.width * 0.0254f, shape.height * 0.0254f,
+			            shape.ellipse ? "Ellipse" : "Rectangle", shape.width * LengthInputs::MmPerMil, shape.height * LengthInputs::MmPerMil,
 			            shape.side == kBoardSideBottom ? "Bottom" : "Top");
 			ImGui::SameLine();
 			ImGui::BeginDisabled(HasActiveBoardMode());
@@ -115,8 +116,8 @@ bool BoardView::HandleReferenceShapeInput() {
 				shape = previous;
 				shape.side = m_current_side;
 			} else {
-				shape.width = m_referenceWidthMm / 0.0254f;
-				shape.height = (m_referenceKind == 2 ? m_referenceWidthMm : m_referenceHeightMm) / 0.0254f;
+				shape.width = m_referenceWidthMm / LengthInputs::MmPerMil;
+				shape.height = (m_referenceKind == 2 ? m_referenceWidthMm : m_referenceHeightMm) / LengthInputs::MmPerMil;
 				shape.ellipse = m_referenceKind != 0;
 				shape.side = m_current_side;
 			}
@@ -188,8 +189,8 @@ void BoardView::DrawReferenceShapes() {
 		}
 		preview = found->second;
 	} else {
-		preview.width = m_referenceWidthMm / 0.0254f;
-		preview.height = (m_referenceKind == 2 ? m_referenceWidthMm : m_referenceHeightMm) / 0.0254f;
+		preview.width = m_referenceWidthMm / LengthInputs::MmPerMil;
+		preview.height = (m_referenceKind == 2 ? m_referenceWidthMm : m_referenceHeightMm) / LengthInputs::MmPerMil;
 		preview.ellipse = m_referenceKind != 0;
 	}
 	const auto pos = DaughterboardMouseCoord(ImGui::GetMousePos());
