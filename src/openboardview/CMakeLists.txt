@@ -68,6 +68,8 @@ set(SOURCES
 	utils.cpp
 	BoardState.cpp
 	BoardStateBOM.cpp
+	BoardStateSchema.cpp
+	BoardStateUserGeometry.cpp
 	BoardView.cpp
 	BoardViewAddComponent.cpp
 	BoardViewBoard.cpp
@@ -287,6 +289,8 @@ if(OBV_BUILD_TESTS)
 		Board.cpp
 		BoardState.cpp
 		BoardStateBOM.cpp
+		BoardStateSchema.cpp
+		BoardStateUserGeometry.cpp
 		ComponentTypes.cpp
 		TransistorClassifier.cpp
 		annotations.cpp
