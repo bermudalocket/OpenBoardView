@@ -24,9 +24,34 @@ struct NetVoltageEntry {
 
 class BoardState {
 private:
+	struct SQLiteHandle {
+		sqlite3 *ptr = nullptr;
+		SQLiteHandle() = default;
+		~SQLiteHandle();
+		SQLiteHandle(const SQLiteHandle &) = delete;
+		SQLiteHandle &operator=(const SQLiteHandle &) = delete;
+		SQLiteHandle(SQLiteHandle &&other) noexcept : ptr(other.ptr) { other.ptr = nullptr; }
+		SQLiteHandle &operator=(SQLiteHandle &&other) noexcept {
+			if (this != &other) {
+				Reset();
+				ptr = other.ptr;
+				other.ptr = nullptr;
+			}
+			return *this;
+		}
+		bool Reset();
+		operator sqlite3 *() const noexcept { return ptr; }
+		explicit operator bool() const noexcept { return ptr != nullptr; }
+		sqlite3 **Out() noexcept {
+			Reset();
+			return &ptr;
+		}
+	};
+
 	std::string filename;
-	sqlite3 *sqldb = nullptr;
+	SQLiteHandle sqldb;
 	bool initialized = false;
+	bool readOnly = false;
 	std::unordered_map<std::string, std::unordered_set<std::string>> hiddenComponentsByRevision;
 	std::unordered_map<std::string, std::unordered_map<std::string, std::string>> revisionComponentMeasurements;
 	std::unordered_map<std::string, std::string> capacitorDielectrics; // keyed by original component name
@@ -38,11 +63,25 @@ private:
 	bool Init();
 	bool Open(bool create);
 	bool InitBOM();
+	bool InitAnnotations();
 	bool LoadBOM();
 	bool LoadDaughterboardOutlines();
 	bool LoadReferenceShapes();
+	void ClearLoadedState();
+	bool PurgeComponentMetadata(const std::string &original);
 
 public:
+	BoardState() = default;
+	~BoardState() = default;
+	BoardState(const BoardState &) = delete;
+	BoardState &operator=(const BoardState &) = delete;
+	BoardState(BoardState &&) noexcept = default;
+	BoardState &operator=(BoardState &&) noexcept = default;
+
+	sqlite3 *Database() const { return sqldb; }
+	sqlite3 *EnsureDatabase(bool create);
+	bool IsReadOnly() const { return readOnly; }
+
 	static std::string DatabaseFilename(const std::string &filename);
 
 	struct OutlineVertex { float x, y; };
@@ -333,10 +372,12 @@ public:
 	};
 	std::vector<UserComponentPin> userComponentPins;
 	bool CreateUserComponent(const UserComponent &uc, const std::vector<UserComponentPin> &pads,
-	                         EComponentType type = kComponentTypeCount);
+	                         EComponentType type = kComponentTypeCount, bool clearStaleMetadata = false);
 	bool CreateUserBGA(const UserBGA &bga, const std::vector<UserComponentPin> &pads);
 	bool RemoveUserComponentWithPins(const std::string &name, bool bga = false);
 	bool SaveUserPadSnapshot(const std::string &name, const std::vector<UserComponentPin> &pads);
+	bool UpsertUserComponentPins(const std::vector<UserComponentPin> &pads);
+	bool RemoveUserComponentPins(const std::string &comp_name, const std::vector<std::string> &numbers);
 	bool AddUserComponentPin(const UserComponentPin &p);
 	bool RemoveUserComponentPin(const std::string &comp_name, const std::string &number);
 	bool RemoveAllUserComponentPins(const std::string &comp_name);

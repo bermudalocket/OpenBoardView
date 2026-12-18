@@ -681,7 +681,7 @@ void BoardView::PlaceComponent(const ImVec2 &center) {
 		pad.y += center.y;
 	}
 	// Store explicit pad positions for every layout, including BGA orientation.
-	if (!m_boardState.CreateUserComponent(body, footprint.pads)) {
+	if (!m_boardState.CreateUserComponent(body, footprint.pads, kComponentTypeCount, true)) {
 		m_componentPlacementError = "Could not save the component. Click to retry or edit the footprint.";
 		return;
 	}

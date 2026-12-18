@@ -151,31 +151,51 @@ void BoardView::VoltageDialog() {
 		auto oldVoltIt = m_boardState.netVoltages.find(voltOriginal);
 		NetVoltageEntry oldVolt = (oldVoltIt != m_boardState.netVoltages.end()) ? oldVoltIt->second : NetVoltageEntry{};
 		bool hadVolt = oldVoltIt != m_boardState.netVoltages.end();
-		auto applyVolt = [this, voltOriginal](bool present, NetVoltageEntry v) {
-			if (!present) m_boardState.RemoveNetVoltage(voltOriginal);
-			else          m_boardState.SetNetVoltage(voltOriginal, v.has_expected, v.expected, v.has_actual, v.actual);
+		auto applyVolt = [this, voltOriginal](bool present, NetVoltageEntry v) -> bool {
+			const bool ok = !present
+			    ? m_boardState.RemoveNetVoltage(voltOriginal)
+			    : m_boardState.SetNetVoltage(voltOriginal, v.has_expected, v.expected, v.has_actual, v.actual);
+			if (ok) m_needsRedraw = true;
+			return ok;
+		};
+		auto parseFloat = [](const char *text, bool &present, float &out) -> bool {
+			while (*text == ' ' || *text == '\t') ++text;
+			if (*text == '\0') {
+				present = false;
+				out = 0.0f;
+				return true;
+			}
+			char *end = nullptr;
+			const float val = std::strtof(text, &end);
+			if (end == text || !std::isfinite(val)) return false;
+			while (*end == ' ' || *end == '\t') ++end;
+			if (*end != '\0') return false;
+			present = true;
+			out = val;
+			return true;
 		};
 		if (ImGui::Button("Apply")) {
 			NetVoltageEntry newVolt;
-			newVolt.has_expected = (m_voltageExpectedBuf[0] != '\0');
-			newVolt.has_actual   = (m_voltageActualBuf[0] != '\0');
-			newVolt.expected     = newVolt.has_expected ? (float)atof(m_voltageExpectedBuf) : 0.0f;
-			newVolt.actual       = newVolt.has_actual   ? (float)atof(m_voltageActualBuf)   : 0.0f;
-			applyVolt(true, newVolt);
-			PushUndo("Set voltage: " + voltOriginal,
-			    [applyVolt, hadVolt, oldVolt]() { applyVolt(hadVolt, oldVolt); },
-			    [applyVolt, newVolt]() { applyVolt(true, newVolt); });
-			m_needsRedraw = true;
-			ImGui::CloseCurrentPopup();
+			const bool validExpected = parseFloat(m_voltageExpectedBuf, newVolt.has_expected, newVolt.expected);
+			const bool validActual   = parseFloat(m_voltageActualBuf, newVolt.has_actual, newVolt.actual);
+			if (validExpected && validActual) {
+				const bool newPresent = newVolt.has_expected || newVolt.has_actual;
+				if (applyVolt(newPresent, newVolt)) {
+					PushCheckedUndo("Set voltage: " + voltOriginal,
+					    [applyVolt, hadVolt, oldVolt]() { return applyVolt(hadVolt, oldVolt); },
+					    [applyVolt, newPresent, newVolt]() { return applyVolt(newPresent, newVolt); });
+					ImGui::CloseCurrentPopup();
+				}
+			}
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Clear")) {
-			applyVolt(false, {});
-			PushUndo("Clear voltage: " + voltOriginal,
-			    [applyVolt, hadVolt, oldVolt]() { applyVolt(hadVolt, oldVolt); },
-			    [applyVolt]() { applyVolt(false, {}); });
-			m_needsRedraw = true;
-			ImGui::CloseCurrentPopup();
+			if (applyVolt(false, {})) {
+				PushCheckedUndo("Clear voltage: " + voltOriginal,
+				    [applyVolt, hadVolt, oldVolt]() { return applyVolt(hadVolt, oldVolt); },
+				    [applyVolt]() { return applyVolt(false, {}); });
+				ImGui::CloseCurrentPopup();
+			}
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Cancel")) {
@@ -638,7 +658,8 @@ void BoardView::FineTuneDialog(void) {
 			}
 		}
 	} else if (isDragging) {
-		// Mouse released: persist final positions
+		// Mouse released: persist final positions in a single transaction
+		std::vector<BoardState::UserComponentPin> movedPads;
 		for (auto &p : comp->pins) {
 			bool moved = (p->original_number == m_fineTuneDraggingPin) || isSelected(p->original_number);
 			if (!moved) continue;
@@ -648,8 +669,9 @@ void BoardView::FineTuneDialog(void) {
 			ucp.x         = p->position.x;
 			ucp.y         = p->position.y;
 			ucp.diameter  = p->diameter;
-			m_boardState.AddUserComponentPin(ucp);
+			movedPads.push_back(std::move(ucp));
 		}
+		m_boardState.UpsertUserComponentPins(movedPads);
 		m_fineTuneDraggingPin.clear();
 	}
 
@@ -695,8 +717,9 @@ void BoardView::FineTuneDialog(void) {
 	if (ImGui::Button("Delete Selected##ftdeletesel")) {
 		m_sizeBucketsDirty = true;
 		std::unordered_set<std::string> removed;
-		for (const auto &num : m_fineTuneSelectedPins)
-			if (m_boardState.RemoveUserComponentPin(comp->original_name, num)) removed.insert(num);
+		if (m_boardState.RemoveUserComponentPins(comp->original_name, m_fineTuneSelectedPins)) {
+			removed.insert(m_fineTuneSelectedPins.begin(), m_fineTuneSelectedPins.end());
+		}
 		ClearAllHighlights();
 		auto &pins = comp->pins;
 		pins.erase(std::remove_if(pins.begin(), pins.end(),
@@ -714,18 +737,24 @@ void BoardView::FineTuneDialog(void) {
 	}
 	ImGui::EndDisabled();
 
-	auto persistPin = [&](std::shared_ptr<Pin> &p) {
+	auto persistPins = [&](const std::vector<std::shared_ptr<Pin>> &pinsToSave) {
+		if (pinsToSave.empty()) return;
 		m_sizeBucketsDirty = true;
-		BoardState::UserComponentPin ucp;
-		ucp.comp_name = comp->original_name;
-		ucp.number    = p->original_number;
-		ucp.x         = p->position.x;
-		ucp.y         = p->position.y;
-		ucp.diameter  = p->diameter;
-		m_boardState.AddUserComponentPin(ucp);
+		std::vector<BoardState::UserComponentPin> batch;
+		batch.reserve(pinsToSave.size());
+		for (const auto &p : pinsToSave) {
+			BoardState::UserComponentPin ucp;
+			ucp.comp_name = comp->original_name;
+			ucp.number    = p->original_number;
+			ucp.x         = p->position.x;
+			ucp.y         = p->position.y;
+			ucp.diameter  = p->diameter;
+			batch.push_back(std::move(ucp));
+		}
+		m_boardState.UpsertUserComponentPins(batch);
 	};
 
-	// Pin size override — applies to the current selection
+	// Pin size override — applies to the current selection; persist once when edit completes
 	{
 		float sizeBuf = 0.f;
 		for (auto &p : comp->pins) {
@@ -734,11 +763,18 @@ void BoardView::FineTuneDialog(void) {
 		ImGui::BeginDisabled(m_fineTuneSelectedPins.empty());
 		ImGui::SetNextItemWidth(120);
 		if (LengthInputs::DragMm("Pin size (mm)##ftsize", sizeBuf, 0.5f, 1.f, 200.f)) {
+			m_sizeBucketsDirty = true;
 			for (auto &p : comp->pins) {
-				if (!isSelected(p->original_number)) continue;
-				p->diameter = sizeBuf;
-				persistPin(p);
+				if (isSelected(p->original_number)) p->diameter = sizeBuf;
 			}
+			m_needsRedraw = true;
+		}
+		if (ImGui::IsItemDeactivatedAfterEdit()) {
+			std::vector<std::shared_ptr<Pin>> edited;
+			for (auto &p : comp->pins) {
+				if (isSelected(p->original_number)) edited.push_back(p);
+			}
+			persistPins(edited);
 		}
 		ImGui::EndDisabled();
 	}
@@ -752,33 +788,35 @@ void BoardView::FineTuneDialog(void) {
 		if (ImGui::Button("Respace##ftrespace")) {
 			std::vector<std::shared_ptr<Pin>> sel;
 			for (auto &p : comp->pins) if (isSelected(p->original_number)) sel.push_back(p);
-			float minX = sel[0]->position.x, maxX = sel[0]->position.x;
-			float minY = sel[0]->position.y, maxY = sel[0]->position.y;
-			float cx = 0.f, cy = 0.f;
-			for (auto &p : sel) {
-				minX = std::min(minX, p->position.x); maxX = std::max(maxX, p->position.x);
-				minY = std::min(minY, p->position.y); maxY = std::max(maxY, p->position.y);
-				cx += p->position.x; cy += p->position.y;
-			}
-			cx /= sel.size(); cy /= sel.size();
-			bool horizontal = (maxX - minX) >= (maxY - minY);
-			if (horizontal)
-				std::sort(sel.begin(), sel.end(), [](auto &a, auto &b) { return a->position.x < b->position.x; });
-			else
-				std::sort(sel.begin(), sel.end(), [](auto &a, auto &b) { return a->position.y < b->position.y; });
-			// Never let the spread exceed the component's own body size.
-			float maxSpan = horizontal ? (comp->omax.x - comp->omin.x) : (comp->omax.y - comp->omin.y);
-			float pitch   = (sel.size() > 1) ? std::min(m_fineTunePitch, maxSpan / (sel.size() - 1)) : m_fineTunePitch;
-			float span    = (sel.size() - 1) * pitch;
-			for (size_t i = 0; i < sel.size(); ++i) {
-				if (horizontal) {
-					sel[i]->position.x = std::clamp(cx - span * 0.5f + i * pitch, comp->omin.x, comp->omax.x);
-					sel[i]->position.y = cy;
-				} else {
-					sel[i]->position.x = cx;
-					sel[i]->position.y = std::clamp(cy - span * 0.5f + i * pitch, comp->omin.y, comp->omax.y);
+			if (sel.size() >= 2) {
+				float minX = sel[0]->position.x, maxX = sel[0]->position.x;
+				float minY = sel[0]->position.y, maxY = sel[0]->position.y;
+				float cx = 0.f, cy = 0.f;
+				for (auto &p : sel) {
+					minX = std::min(minX, p->position.x); maxX = std::max(maxX, p->position.x);
+					minY = std::min(minY, p->position.y); maxY = std::max(maxY, p->position.y);
+					cx += p->position.x; cy += p->position.y;
 				}
-				persistPin(sel[i]);
+				cx /= sel.size(); cy /= sel.size();
+				bool horizontal = (maxX - minX) >= (maxY - minY);
+				if (horizontal)
+					std::sort(sel.begin(), sel.end(), [](auto &a, auto &b) { return a->position.x < b->position.x; });
+				else
+					std::sort(sel.begin(), sel.end(), [](auto &a, auto &b) { return a->position.y < b->position.y; });
+				// Never let the spread exceed the component's own body size.
+				float maxSpan = horizontal ? (comp->omax.x - comp->omin.x) : (comp->omax.y - comp->omin.y);
+				float pitch   = std::min(m_fineTunePitch, maxSpan / (sel.size() - 1));
+				float span    = (sel.size() - 1) * pitch;
+				for (size_t i = 0; i < sel.size(); ++i) {
+					if (horizontal) {
+						sel[i]->position.x = std::clamp(cx - span * 0.5f + i * pitch, comp->omin.x, comp->omax.x);
+						sel[i]->position.y = cy;
+					} else {
+						sel[i]->position.x = cx;
+						sel[i]->position.y = std::clamp(cy - span * 0.5f + i * pitch, comp->omin.y, comp->omax.y);
+					}
+				}
+				persistPins(sel);
 			}
 		}
 		ImGui::EndDisabled();
@@ -803,8 +841,8 @@ void BoardView::FineTuneDialog(void) {
 				else if (dmin == dR) p->position.x = comp->omax.x - m_fineTunePadding;
 				else if (dmin == dT) p->position.y = comp->omin.y + m_fineTunePadding;
 				else                 p->position.y = comp->omax.y - m_fineTunePadding;
-				persistPin(p);
 			}
+			persistPins(targets);
 		}
 	}
 
@@ -847,28 +885,29 @@ void BoardView::FineTuneDialog(void) {
 				try { int n = std::stoi(p->original_number); if (n > maxNum) maxNum = n; } catch (...) {}
 			}
 
+			std::vector<BoardState::UserComponentPin> gridPads;
+			gridPads.reserve(static_cast<size_t>(rows) * static_cast<size_t>(cols));
 			for (int r = 0; r < rows; ++r) {
 				for (int c = 0; c < cols; ++c) {
-					std::string num = std::to_string(++maxNum);
-					float px = startX + c * pitchX;
-					float py = startY + r * pitchY;
-
 					BoardState::UserComponentPin ucp;
 					ucp.comp_name = comp->original_name;
-					ucp.number    = num;
-					ucp.x         = px;
-					ucp.y         = py;
+					ucp.number    = std::to_string(++maxNum);
+					ucp.x         = startX + c * pitchX;
+					ucp.y         = startY + r * pitchY;
 					ucp.diameter  = m_fineTuneGridRadius;
-					m_boardState.AddUserComponentPin(ucp);
-
+					gridPads.push_back(std::move(ucp));
+				}
+			}
+			if (m_boardState.UpsertUserComponentPins(gridPads)) {
+				for (const auto &ucp : gridPads) {
 					auto pin             = std::make_shared<Pin>();
 					pin->type            = Pin::kPinTypeComponent;
-					pin->number          = num;
-					pin->original_number = num;
-					pin->name            = num;
-					pin->position.x      = px;
-					pin->position.y      = py;
-					pin->diameter        = m_fineTuneGridRadius;
+					pin->number          = ucp.number;
+					pin->original_number = ucp.number;
+					pin->name            = ucp.number;
+					pin->position.x      = ucp.x;
+					pin->position.y      = ucp.y;
+					pin->diameter        = ucp.diameter;
 					pin->net             = nullptr;
 					pin->component       = comp;
 					comp->pins.push_back(pin);
@@ -1018,7 +1057,7 @@ std::shared_ptr<Component> BoardView::DuplicateComponent(Component *src) {
 		pads.push_back({newName, number, newCx + srcPin->position.x - src->centerpoint.x,
 		                newCy + srcPin->position.y - src->centerpoint.y, srcPin->diameter});
 	}
-	if (!m_boardState.CreateUserComponent(uc, pads, src->component_type)) {
+	if (!m_boardState.CreateUserComponent(uc, pads, src->component_type, true)) {
 		m_undoRedoError = "Could not duplicate " + src->name + ". You can retry.";
 		return nullptr;
 	}

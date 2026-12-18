@@ -591,18 +591,31 @@ void BoardView::ApplyRenames() {
 		auto &nets = m_board->Nets();
 		std::unordered_map<std::string, std::shared_ptr<Net>> originals;
 		for (const auto &net : nets) originals.emplace(net->original_name, net);
+		auto resolveRoot = [&](std::string name) {
+			std::unordered_set<std::string> visited;
+			while (visited.insert(name).second) {
+				const auto it = m_boardState.netMergeSurvivors.find(name);
+				if (it == m_boardState.netMergeSurvivors.end()) break;
+				name = it->second;
+			}
+			return name;
+		};
+		std::unordered_set<std::string> absorbedRoots;
 		for (const auto &entry : m_boardState.netMergeSurvivors) {
-			savedSurvivors.insert(entry.second);
-			auto survivor = originals.find(entry.second);
+			const std::string rootName = resolveRoot(entry.second);
+			if (rootName == entry.first) continue;
+			absorbedRoots.insert(entry.first);
+			savedSurvivors.insert(rootName);
+			auto survivor = originals.find(rootName);
 			if (survivor == originals.end()) {
 				auto net = std::make_shared<Net>();
-				net->original_name = entry.second;
-				const auto alias = m_boardState.netRenames.find(entry.second);
-				net->name = alias == m_boardState.netRenames.end() ? entry.second : alias->second;
+				net->original_name = rootName;
+				const auto alias = m_boardState.netRenames.find(rootName);
+				net->name = alias == m_boardState.netRenames.end() ? rootName : alias->second;
 				net->board_side = kBoardSideBoth;
 				ClassifyNetPowerGround(*net);
 				nets.push_back(net);
-				survivor = originals.emplace(entry.second, net).first;
+				survivor = originals.emplace(rootName, net).first;
 			}
 			const auto member = originals.find(entry.first);
 			if (member != originals.end() && member->second != survivor->second)
@@ -611,7 +624,7 @@ void BoardView::ApplyRenames() {
 				survivor->second->merged_original_names.push_back(entry.first);
 		}
 		nets.erase(std::remove_if(nets.begin(), nets.end(), [&](const std::shared_ptr<Net> &net) {
-			return m_boardState.netMergeSurvivors.count(net->original_name) != 0;
+			return absorbedRoots.count(net->original_name) != 0;
 		}), nets.end());
 	}
 	// A persisted rename can make two originally-distinct nets share a display name (same as

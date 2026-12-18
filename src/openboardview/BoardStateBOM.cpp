@@ -1,33 +1,18 @@
 #include "platform.h" // Should be kept first
 #include "BoardState.h"
+#include "BoardStateSQLite.h"
 
-#include "sqlite3.h"
-
+#include <cmath>
 #include <functional>
 #include <memory>
 
 namespace {
-using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
-
-Statement Prepare(sqlite3 *db, const char *sql) {
-	sqlite3_stmt *stmt = nullptr;
-	sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr);
-	return Statement(stmt, sqlite3_finalize);
-}
-
-std::string Text(sqlite3_stmt *stmt, int column) {
-	const auto *text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, column));
-	return text ? std::string(text, sqlite3_column_bytes(stmt, column)) : std::string();
-}
-
-bool BindText(sqlite3_stmt *stmt, int index, const std::string &value) {
-	return sqlite3_bind_text(stmt, index, value.c_str(), static_cast<int>(value.size()), SQLITE_TRANSIENT) == SQLITE_OK;
-}
+using BoardStateSQLite::BindText;
+using BoardStateSQLite::ColumnText;
+using BoardStateSQLite::Prepare;
 
 bool FinishWrite(sqlite3 *db, bool saved) {
-	if (saved && sqlite3_exec(db, "RELEASE bom_write;", nullptr, nullptr, nullptr) == SQLITE_OK) return true;
-	sqlite3_exec(db, "ROLLBACK TO bom_write; RELEASE bom_write;", nullptr, nullptr, nullptr);
-	return false;
+	return BoardStateSQLite::FinishSavepoint(db, "bom_write", saved);
 }
 
 template <typename Map, typename Key>
@@ -76,18 +61,19 @@ bool BoardState::LoadBOM() {
 		auto &metadata = part.metadata;
 		auto *row = parts.get();
 		part.id = sqlite3_column_int64(row, 0);
-		part.reference = Text(row, 1);
+		part.reference = ColumnText(row, 1);
 		const int type = sqlite3_column_int(row, 2);
 		if (type >= kComponentTypeUnknown && type < kComponentTypeCount) part.type = static_cast<EComponentType>(type);
-		metadata.source = {Text(row, 3), Text(row, 4)};
-		metadata.value = Text(row, 5);
-		metadata.tolerance = Text(row, 6);
-		metadata.maxVoltage = sqlite3_column_double(row, 7);
-		metadata.dielectric = Text(row, 8);
-		metadata.package = Text(row, 9);
-		metadata.identification = {Text(row, 10), Text(row, 11)};
-		metadata.transistor = {Text(row, 12), Text(row, 13), Text(row, 14)};
-		metadata.datasheet = Text(row, 15);
+		metadata.source = {ColumnText(row, 3), ColumnText(row, 4)};
+		metadata.value = ColumnText(row, 5);
+		metadata.tolerance = ColumnText(row, 6);
+		const double maxV = sqlite3_column_double(row, 7);
+		metadata.maxVoltage = (std::isfinite(maxV) && maxV > 0.0) ? maxV : 0.0;
+		metadata.dielectric = ColumnText(row, 8);
+		metadata.package = ColumnText(row, 9);
+		metadata.identification = {ColumnText(row, 10), ColumnText(row, 11)};
+		metadata.transistor = {ColumnText(row, 12), ColumnText(row, 13), ColumnText(row, 14)};
+		metadata.datasheet = ColumnText(row, 15);
 		loaded.push_back(std::move(part));
 	}
 	if (result != SQLITE_DONE) return false;
@@ -100,10 +86,11 @@ bool BoardState::LoadBOM() {
 		const auto id = sqlite3_column_int64(row, 0);
 		while (part != loaded.end() && part->id < id) ++part;
 		if (part == loaded.end() || part->id != id) continue;
-		auto &pin = part->pins[Text(row, 1)];
-		pin.function = Text(row, 2);
-		pin.description = Text(row, 3);
-		pin.maxVoltage = sqlite3_column_double(row, 4);
+		auto &pin = part->pins[ColumnText(row, 1)];
+		pin.function = ColumnText(row, 2);
+		pin.description = ColumnText(row, 3);
+		const double pinMaxV = sqlite3_column_double(row, 4);
+		pin.maxVoltage = (std::isfinite(pinMaxV) && pinMaxV > 0.0) ? pinMaxV : 0.0;
 	}
 	if (result != SQLITE_DONE) return false;
 	bomParts = std::move(loaded);
@@ -111,8 +98,8 @@ bool BoardState::LoadBOM() {
 }
 
 bool BoardState::SaveBOMPart(BOMPart part) {
-	if ((!sqldb && !Open(true)) || !Init()) return false;
-	if (sqlite3_exec(sqldb, "SAVEPOINT bom_write;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+	if (!EnsureDatabase(true)) return false;
+	if (!BoardStateSQLite::BeginSavepoint(sqldb, "bom_write")) return false;
 
 	const auto &data = part.metadata;
 	auto stmt = Prepare(sqldb,
@@ -176,14 +163,22 @@ BoardState::PartPinMetadata BoardState::GetPartPinMetadata(const std::string &ow
 
 bool BoardState::SetPartMetadata(const std::string &original, const std::string &revision, EComponentType typeOverride,
                                  const PartMetadata &data, const PartPinEdits &pins) {
-	if (original.empty() || (!sqldb && !Open(true)) || !Init()) return false;
-	if (sqlite3_exec(sqldb, "SAVEPOINT bom_write;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+	if (original.empty() || !EnsureDatabase(true)) return false;
+	if (!BoardStateSQLite::BeginSavepoint(sqldb, "bom_write")) return false;
 
 	// The field setters update their caches immediately. Restore the affected entries if any write fails.
 	std::vector<std::function<void()>> restore;
-	auto &measurements = revision.empty() ? componentMeasurements : revisionComponentMeasurements[revision];
 	const auto priorVersion = measurementVersion;
-	SaveEntry(restore, measurements, original);
+	if (revision.empty()) {
+		SaveEntry(restore, componentMeasurements, original);
+	} else {
+		const auto revIt = revisionComponentMeasurements.find(revision);
+		if (revIt == revisionComponentMeasurements.end()) {
+			restore.emplace_back([this, revision]() { revisionComponentMeasurements.erase(revision); });
+		} else {
+			SaveEntry(restore, revIt->second, original);
+		}
+	}
 	SaveEntry(restore, componentTypes, original);
 	SaveEntry(restore, componentSources, original);
 	SaveEntry(restore, componentICDetails, original);

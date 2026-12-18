@@ -74,7 +74,7 @@ std::string BoardView::CreateBoard(filesystem::path filepath, int width, int hei
 
 	auto configPath = filepath;
 	configPath.replace_extension("conf");
-	const auto databasePath = filesystem::u8path(BoardState::DatabaseFilename(filepath.string()));
+	const auto databasePath = filesystem::u8path(BoardState::DatabaseFilename(filepath.u8string()));
 	for (const auto &companion : {databasePath, configPath}) {
 		const auto status = filesystem::symlink_status(companion, error);
 		if (error && error != std::errc::no_such_file_or_directory)
@@ -212,7 +212,7 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 	std::unique_ptr<Board> board(new BRDBoard(file.get()));
 	SaveViewState();
 	BoardState state;
-	state.SetFilename(filepath.string());
+	state.SetFilename(filepath.u8string());
 	if (!state.Load()) {
 		state.Close();
 		return fail("Could not load saved board state.");
@@ -305,12 +305,13 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 	m_current_side = 0;
 	EPCCheck();
 
-	m_annotations.SetFilename(filepath.string());
+	m_annotations.Bind(&m_boardState);
 	m_annotations.Load();
 	for (auto &net : m_board->Nets())
 		if (net->original_name.empty()) net->original_name = net->name;
 	for (auto &comp : m_board->Components()) {
 		if (comp->original_name.empty()) comp->original_name = comp->name;
+		if (m_boardState.IsReadOnly()) continue;
 		auto size = m_boardState.componentSizes.find(comp->original_name);
 		if (comp->pins.size() == 3 && size != m_boardState.componentSizes.end() &&
 		    !size->second.outlineOnly && size->second.w == 70.f && size->second.h == 60.f &&

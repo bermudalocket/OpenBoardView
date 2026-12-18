@@ -1,8 +1,10 @@
-#include "sqlite3.h"
-
 #ifndef __ANNOTATIONS
 #define __ANNOTATIONS
-#define ANNOTATION_FNAME_LEN_MAX 2048
+
+#include <string>
+#include <vector>
+
+class BoardState;
 
 struct Annotation {
 	int id;
@@ -17,20 +19,17 @@ struct Annotation {
 };
 
 struct Annotations {
-	std::string filename;
-	sqlite3 *sqldb;
+	BoardState *boardState = nullptr;
 	bool debug = false;
 	std::vector<Annotation> annotations;
 
-	int Init(void);
-
-	int SetFilename(const std::string &f);
+	void Bind(BoardState *state);
 	int Load(void);
 	int Close(void);
 	void Remove(int id);
 	void Add(int side, double x, double y, double lx, double ly, int align,
 	         const char *net, const char *part, const char *pin, const char *note);
-	void Update(int id, char *note);
+	void Update(int id, const char *note);
 	void UpdatePosition(int id, double lx, double ly);
 	void UpdateAlign(int id, int align);
 	void GenerateList(void);
