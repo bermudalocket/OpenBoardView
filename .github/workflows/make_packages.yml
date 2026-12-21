@@ -1,6 +1,22 @@
 name: Build and make packages
 on: [push, pull_request]
 jobs:
+  run-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake g++ libsdl2-dev
+      - name: Configure and build obv_tests
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOBV_BUILD_TESTS=ON
+          cmake --build build --target obv_tests -j$(nproc)
+      - name: Run unit tests
+        run: ctest --test-dir build --output-on-failure
   build-and-package_DEB_RPM:
     runs-on: ubuntu-latest
     steps:
@@ -85,21 +101,6 @@ jobs:
         with:
           name: "openboardview-32bit.exe.${{ github.sha }}"
           path: bin/openboardview.exe
-  build-and-package_intel-DMG:
-    runs-on: macos-13 # intel runner
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-          fetch-depth: 0
-      - name: MacOS dependencies
-        run: brew update && brew install sdl2
-      - name: MacOS build
-        run: TERM=xterm bash ./build.sh --recompile
-      - uses: actions/upload-artifact@v4
-        with:
-          name: "openboardview_unsigned_macos13_intel_dmg.${{ github.sha }}"
-          path: '*.dmg'
   build-and-package_universal-DMG:
     runs-on: macos-15
     steps:
