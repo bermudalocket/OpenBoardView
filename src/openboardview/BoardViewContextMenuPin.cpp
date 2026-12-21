@@ -7,6 +7,7 @@
 #include "GUI/DPI.h"
 #include "GUI/Fonts.h"
 #include "GUI/widgets.h"
+#include "QuickEditLayout.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -27,7 +28,7 @@ void BoardView::RenderPadConnectionControls(ContextMenuState &context) {
 	const auto *net = context.pinEntity->net;
 	const bool canQuickResolve = CanQuickResolve(*context.pinEntity);
 	ImGui::BeginDisabled(m_componentMoveActive || m_padMoveActive);
-	const bool start = ImGui::Button("Draw connection from this pad");
+	const bool start = ImGui::SmallButton("Draw connection from this pad");
 	ImGui::EndDisabled();
 	ImGui::SetItemTooltip("Save a dashed link to another pad while keeping both net assignments.");
 	if (start) {
@@ -128,16 +129,19 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 	std::string &pin_num = context.pinNumber;
 	std::string &pin_original_num = context.pinOriginalNumber;
 	std::string &pin_owner_original = context.pinOwnerOriginal;
-	Net *&s_ctxNet = context.net;
 	Component *s_ctxComp = context.component.get();
 	Pin *&s_ctxPin = context.pinEntity;
 	// ── PIN ─────────────────────────────────────────────────────
 	if (s_ctxPin && s_ctxComp && !pin_original_num.empty()) {
-		ImGui::Separator();
-		ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.5f, 1.0f), "Pin: %s", (pin.empty() ? pin_num : pin).c_str());
-		if (RenderMaxVoltageEditor(context.pinMaxVoltage, pin_owner_original, pin_original_num,
-		    s_ctxComp->name + " pin " + pin_num)) ImGui::CloseCurrentPopup();
+		ImGui::Spacing();
+		ImGui::PushStyleColor(ImGuiCol_Text, QuickEditLayout::PinHeadingColor());
+		ImGui::SeparatorText(("Pin · " + (pin.empty() ? pin_num : pin)).c_str());
+		ImGui::PopStyleColor();
+
+		if (!QuickEditLayout::BeginFieldTable("##qe_pin_tbl", 68.f)) return;
+
 		// Pin net change
+		QuickEditLayout::FieldRow("Pin Net");
 		{
 			auto &net_change_buf = context.pinNetDraft;
 			static std::vector<std::string> s_recentPinNetNames;
@@ -153,24 +157,16 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 				DoSetPinNet(pin_owner_original, pin_original_num, net);
 				return true;
 			};
-			if (!revision.empty()) {
-				ImGui::Checkbox(("Set net for " + revision + " only###pinNetScope").c_str(), &context.pinNetForRevision);
-				if (!overrideNet.empty()) {
-					if (ImGui::Button("Use board default##pinnet")) {
-						context.pinNetSaveFailed = !ChangeRevisionPinNet(key, "");
-						if (!context.pinNetSaveFailed) ImGui::CloseCurrentPopup();
-					}
-				}
-			}
-			if (context.pinNetSaveFailed) ImGui::TextUnformatted("Could not save the pin net override.");
-			ImGui::AlignTextToFramePadding();
-			ImGui::Text("Net:");
+			const auto &style = ImGui::GetStyle();
+			const float btnsW = QuickEditLayout::ButtonWidth("Set") + style.ItemSpacing.x +
+			                    QuickEditLayout::ButtonWidth("GND") + style.ItemSpacing.x;
+			ImGui::SetNextItemWidth(std::max(DPIF(80), ImGui::GetContentRegionAvail().x - btnsW));
+			const bool enterNet = ImGui::InputText("##pinnetinput", net_change_buf, sizeof(net_change_buf),
+			    ImGuiInputTextFlags_EnterReturnsTrue);
 			ImGui::SameLine();
-			ImGui::SetNextItemWidth(-FLT_MIN);
-			ImGui::InputText("##pinnetinput", net_change_buf, sizeof(net_change_buf));
-			if (ImGui::Button("Set##setpinnet")) {
+			if (ImGui::SmallButton("Set##setpinnet") || enterNet) {
 				if (net_change_buf[0]) {
-					if (!setNet(NetOriginalNameForInput(net_change_buf))) return;
+					if (!setNet(NetOriginalNameForInput(net_change_buf))) { ImGui::EndTable(); return; }
 
 					std::string typed = net_change_buf;
 					auto dup = std::find(s_recentPinNetNames.begin(), s_recentPinNetNames.end(), typed);
@@ -179,10 +175,12 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 					if (s_recentPinNetNames.size() > 3) s_recentPinNetNames.resize(3);
 				}
 				contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
+				ImGui::EndTable();
 				ImGui::CloseCurrentPopup();
+				return;
 			}
 			ImGui::SameLine();
-			if (ImGui::Button("GND##pinnetgnd")) {
+			if (ImGui::SmallButton("GND##pinnetgnd")) {
 				std::string gnd_orig;
 				for (auto &n : m_board->Nets()) {
 					if (n->is_ground) { gnd_orig = n->original_name; break; }
@@ -190,50 +188,82 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 				if (!gnd_orig.empty() && setNet(gnd_orig)) {
 					m_needsRedraw = true; contextbufnew[0] = 0;
 					m_annotationnew_retain = false; m_annotationedit_retain = false;
+					ImGui::EndTable();
 					ImGui::CloseCurrentPopup();
+					return;
 				}
 			}
-			if (s_ctxNet) {
-				ImGui::SameLine();
-				if (ImGui::Button("Rename Net##frompin")) {
-					m_renameType     = "net";
-					m_renameOriginal = s_ctxNet->original_name;
-					strncpy(m_renameBuf, s_ctxNet->name.c_str(), sizeof(m_renameBuf) - 1);
-					m_renameBuf[sizeof(m_renameBuf) - 1] = '\0';
-					m_showRenameDialog = true;
-					contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
-					ImGui::CloseCurrentPopup();
+			if (!revision.empty()) {
+				ImGui::Checkbox(("Set for " + revision + " only###pinNetScope").c_str(), &context.pinNetForRevision);
+				if (!overrideNet.empty()) {
+					QuickEditLayout::SameLineIfFits("Use default##pinnet");
+					if (ImGui::SmallButton("Use default##pinnet")) {
+						context.pinNetSaveFailed = !ChangeRevisionPinNet(key, "");
+						if (!context.pinNetSaveFailed) {
+							ImGui::EndTable();
+							ImGui::CloseCurrentPopup();
+							return;
+						}
+					}
+					ImGui::SetItemTooltip("Use board default net");
 				}
 			}
+			if (context.pinNetSaveFailed) ImGui::TextUnformatted("Could not save the pin net override.");
 			if (!s_recentPinNetNames.empty()) {
-				ImGui::TextUnformatted("Recent nets");
-				const float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
+				ImGui::TextDisabled("Recent:");
 				for (const auto &name : s_recentPinNetNames) {
-					if (ImGui::Selectable(name.c_str(), false, ImGuiSelectableFlags_NoAutoClosePopups, ImVec2(width, 0.f))) {
+					QuickEditLayout::SameLineIfFits(name.c_str());
+					if (ImGui::SmallButton(name.c_str())) {
 						strncpy(net_change_buf, name.c_str(), sizeof(net_change_buf) - 1);
 						net_change_buf[sizeof(net_change_buf) - 1] = '\0';
-					}
-					if (ImGui::CalcTextSize(name.c_str()).x > width && ImGui::BeginItemTooltip()) {
-						ImGui::PushTextWrapPos(std::min(DPIF(360), width));
-						ImGui::TextUnformatted(name.c_str());
-						ImGui::PopTextWrapPos();
-						ImGui::EndTooltip();
 					}
 				}
 			}
 		}
 
-		// Per-pin empty/DNP
+		// Pin max voltage
+		QuickEditLayout::FieldRow("Pin Vmax");
+		if (RenderMaxVoltageEditor(context.pinMaxVoltage, pin_owner_original, pin_original_num,
+		    s_ctxComp->name + " pin " + pin_num, false)) {
+			ImGui::EndTable();
+			ImGui::CloseCurrentPopup();
+			return;
+		}
+
+		// Pin Edit actions
+		QuickEditLayout::FieldRow("Pin Edit");
+		if (ImGui::SmallButton("Rename pin")) {
+			m_renameType            = "pin";
+			m_renameOriginal        = pin_original_num;
+			m_renamePinCompOriginal = pin_owner_original;
+			strncpy(m_renameBuf, pin_num.c_str(), sizeof(m_renameBuf) - 1);
+			m_renameBuf[sizeof(m_renameBuf) - 1] = '\0';
+			m_showRenameDialog = true; contextbufnew[0] = 0;
+			m_annotationnew_retain = false; m_annotationedit_retain = false;
+			ImGui::CloseCurrentPopup();
+		}
+		QuickEditLayout::SameLineIfFits("Set Function");
+		if (ImGui::SmallButton("Set Function##ctxpinfunction")) {
+			m_renameType            = "pinfunction";
+			m_renameOriginal        = pin_original_num;
+			m_renamePinCompOriginal = pin_owner_original;
+			std::string existingFunc;
+			auto pfit = m_boardState.pinFunctions.find(pin_owner_original + ":" + pin_original_num);
+			if (pfit != m_boardState.pinFunctions.end()) existingFunc = pfit->second;
+			strncpy(m_renameBuf, existingFunc.c_str(), sizeof(m_renameBuf) - 1);
+			m_renameBuf[sizeof(m_renameBuf) - 1] = '\0';
+			m_showRenameDialog = true; contextbufnew[0] = 0;
+			m_annotationnew_retain = false; m_annotationedit_retain = false;
+			ImGui::CloseCurrentPopup();
+		}
+
+		// Per-pin empty/DNP (consolidated into a single toggle button)
 		{
 			std::string pin_key = pin_owner_original + ":" + pin_original_num;
 			bool pin_is_empty   = m_boardState.pinEmpty.count(pin_key) > 0;
-			std::string pelbl   = pin_is_empty ? "Mark pin as POPULATED" : "Mark pin as EMPTY";
+			const char *pelbl   = pin_is_empty ? "Mark Populated" : "Mark Empty / DNP";
 			std::string compOrig = pin_owner_original;
 
-			// A DNP/empty pin has no functional connection -- detach it from its
-			// current net (if any) and return that net's original_name so undo can
-			// restore it. Also clears any persisted net override so the pin doesn't
-			// come back connected after a reload.
 			auto detachPinNet = [this](const std::string &compOriginal, const std::string &pinOriginal) -> std::string {
 				std::string oldNetOriginal;
 				for (auto &pin : m_board->Pins()) {
@@ -274,7 +304,8 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 					    }
 				    });
 			};
-			if (ImGui::Button(pelbl.c_str())) {
+			QuickEditLayout::SameLineIfFits(pelbl);
+			if (ImGui::SmallButton(pelbl)) {
 				std::string oldNetOriginal;
 				if (pin_is_empty) {
 					m_boardState.RemovePinEmpty(compOrig, pin_original_num);
@@ -288,52 +319,12 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 				m_annotationnew_retain = false; m_annotationedit_retain = false;
 				ImGui::CloseCurrentPopup();
 			}
-			if (!pin_is_empty) {
-				ImGui::SameLine();
-				if (ImGui::SmallButton("DNP##pindq")) {
-					std::string oldNetOriginal = detachPinNet(compOrig, pin_original_num);
-					m_boardState.SetPinEmpty(compOrig, pin_original_num);
-					RefreshRevisionPinNets();
-					pushPinEmptyUndo(compOrig, pin_original_num, false, oldNetOriginal);
-					m_needsRedraw = true; contextbufnew[0] = 0;
-					m_annotationnew_retain = false; m_annotationedit_retain = false;
-					ImGui::CloseCurrentPopup();
-				}
-			}
-		}
-
-		// Rename pin
-		{
-			if (ImGui::Button("Rename pin")) {
-				m_renameType            = "pin";
-				m_renameOriginal        = pin_original_num;
-				m_renamePinCompOriginal = pin_owner_original;
-				strncpy(m_renameBuf, pin_num.c_str(), sizeof(m_renameBuf) - 1);
-				m_renameBuf[sizeof(m_renameBuf) - 1] = '\0';
-				m_showRenameDialog = true; contextbufnew[0] = 0;
-				m_annotationnew_retain = false; m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-			}
-			ImGui::SameLine();
-			if (ImGui::Button("Set Function##ctxpinfunction")) {
-				m_renameType            = "pinfunction";
-				m_renameOriginal        = pin_original_num;
-				m_renamePinCompOriginal = pin_owner_original;
-				std::string existingFunc;
-				auto pfit = m_boardState.pinFunctions.find(pin_owner_original + ":" + pin_original_num);
-				if (pfit != m_boardState.pinFunctions.end()) existingFunc = pfit->second;
-				strncpy(m_renameBuf, existingFunc.c_str(), sizeof(m_renameBuf) - 1);
-				m_renameBuf[sizeof(m_renameBuf) - 1] = '\0';
-				m_showRenameDialog = true; contextbufnew[0] = 0;
-				m_annotationnew_retain = false; m_annotationedit_retain = false;
-				ImGui::CloseCurrentPopup();
-			}
 		}
 
 		// Delete pin (any component -- board-file or user-added; persists across reload)
 		{
-			ImGui::SameLine();
-			if (ImGui::Button("Delete Pin##ctxdeletepin")) {
+			QuickEditLayout::SameLineIfFits("Delete Pin");
+			if (ImGui::SmallButton("Delete Pin##ctxdeletepin")) {
 				const auto pin = std::find_if(m_board->Pins().begin(), m_board->Pins().end(),
 				    [&](const std::shared_ptr<Pin> &candidate) { return candidate.get() == s_ctxPin; });
 				if (pin != m_board->Pins().end()) DeletePin(*pin);
@@ -343,13 +334,13 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 			}
 		}
 
-		// Remove pad (user-placed components only)
+		// Move/Remove pad (user-placed components only)
 		{
 			bool pinIsUserComp = std::any_of(m_boardState.userComponents.begin(), m_boardState.userComponents.end(),
 			    [&](const BoardState::UserComponent &uc) { return uc.name == s_ctxComp->original_name; });
 			if (pinIsUserComp) {
-				ImGui::SameLine();
-				if (ImGui::Button("Move Pad##ctxmovepad")) {
+				QuickEditLayout::SameLineIfFits("Move Pad");
+				if (ImGui::SmallButton("Move Pad##ctxmovepad")) {
 					for (auto &p : m_board->Pins()) {
 						if (p.get() == s_ctxPin) { m_padMoving = p; break; }
 					}
@@ -360,8 +351,8 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 					m_needsRedraw = true;
 					ImGui::CloseCurrentPopup();
 				}
-				ImGui::SameLine();
-				if (ImGui::Button("Remove Pad##ctxremovepad")) {
+				QuickEditLayout::SameLineIfFits("Remove Pad");
+				if (ImGui::SmallButton("Remove Pad##ctxremovepad")) {
 					std::shared_ptr<Pin> removedPin;
 					for (auto &p : m_board->Pins()) if (p.get() == s_ctxPin) { removedPin = p; break; }
 					std::shared_ptr<Component> ownerComp;
@@ -412,7 +403,10 @@ void BoardView::RenderPinContextMenu(ContextMenuState &context) {
 			}
 		}
 
+		// Temporary pad connections
+		QuickEditLayout::FieldRow("Pad Link");
+		RenderPadConnectionControls(context);
+
+		ImGui::EndTable();
 	}
-
-
 }

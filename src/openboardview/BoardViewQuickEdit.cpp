@@ -4,6 +4,7 @@
 #include "BoardState.h"
 #include "ComponentTypes.h"
 #include "GUI/DPI.h"
+#include "QuickEditLayout.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 
@@ -31,13 +32,6 @@ const char *QuickValueUnit(EComponentType type) {
 		case kComponentTypeFerriteBead: return "H";
 		default: return nullptr;
 	}
-}
-
-void SameLineIfFits(const char *label) {
-	const auto &style = ImGui::GetStyle();
-	const float width = ImGui::CalcTextSize(label, nullptr, true).x + 2.f * style.FramePadding.x + style.ItemSpacing.x;
-	if (ImGui::GetItemRectMax().x + width <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
-		ImGui::SameLine();
 }
 }
 
@@ -108,12 +102,15 @@ bool BoardView::ChangeQuickEditIdentity(const Component &component, const std::s
 
 void BoardView::RenderQuickEditDetails(Component &component, ComponentEditorFocus focus) {
 	const auto &original = component.original_name;
-	ImGui::SetNextItemWidth(DPIF(190));
+	if (!QuickEditLayout::BeginFieldTable("##qe_identity_tbl", 62.f)) return;
+
+	QuickEditLayout::FieldRow("Refdes");
+	ImGui::SetNextItemWidth(DPIF(125));
 	if (focus == ComponentEditorFocus::Name) ImGui::SetKeyboardFocusHere();
 	const bool rename = ImGui::InputText("##refdes", &m_quickEditName,
 	    ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-	SameLineIfFits("Apply REFDES");
-	if (ImGui::Button("Apply REFDES") || rename) {
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Apply##refdes") || rename) {
 		const std::string name = m_quickEditName.empty() ? original : m_quickEditName;
 		const auto prefix = RefdesPrefix(name);
 		auto type = component.component_type;
@@ -121,23 +118,24 @@ void BoardView::RenderQuickEditDetails(Component &component, ComponentEditorFocu
 		if (ChangeQuickEditIdentity(component, name, type)) ImGui::CloseCurrentPopup();
 	}
 	if (component.name != original) {
-		SameLineIfFits("Revert to original");
-		if (ImGui::Button("Revert to original") && ChangeQuickEditIdentity(component, original, component.component_type))
+		QuickEditLayout::SameLineIfFits("Revert");
+		if (ImGui::SmallButton("Revert") && ChangeQuickEditIdentity(component, original, component.component_type))
 			ImGui::CloseCurrentPopup();
-		ImGui::SetItemTooltip("%s", original.c_str());
+		ImGui::SetItemTooltip("Revert to original: %s", original.c_str());
 	}
 
+	QuickEditLayout::FieldRow("Prefix");
 	const char *prefixes[] = {"R", "C", "L", "D", "U", "Q", "J", "F", "Y", "TP", "FL", "FB"};
 	bool placed = false;
 	for (const char *prefix : prefixes) {
-		if (placed) SameLineIfFits(prefix);
+		if (placed) QuickEditLayout::SameLineIfFits(prefix);
 		placed = true;
 		if (ImGui::SmallButton(prefix) &&
 		    ChangeQuickEditIdentity(component, WithRefdesPrefix(component.name, prefix), ClassifyByRefdes(prefix)))
 			ImGui::CloseCurrentPopup();
 		ImGui::SetItemTooltip("Change REFDES prefix to %s and set component type", prefix);
 	}
-	SameLineIfFits("D↔");
+	QuickEditLayout::SameLineIfFits("D↔");
 	if (ImGui::SmallButton("D↔")) {
 		const std::string value = "diode";
 		m_quickEditValueSaveFailed = !ChangeQuickEditIdentity(component, WithRefdesPrefix(component.name, "D"),
@@ -146,14 +144,39 @@ void BoardView::RenderQuickEditDetails(Component &component, ComponentEditorFocu
 	}
 	ImGui::SetItemTooltip("Set type to diode with the second pin as anode");
 
+	const auto prefix = RefdesPrefix(component.name);
+	if (!prefix.empty() && (prefix[0] == 'D' || prefix[0] == 'd')) {
+		QuickEditLayout::FieldRow("Diode");
+		const EComponentType types[] = {kComponentTypeDiode, kComponentTypeSchottkyDiode, kComponentTypeZenerDiode,
+		    kComponentTypeTVSDiode, kComponentTypePhotodiode, kComponentTypeVaractorDiode, kComponentTypePINDiode,
+		    kComponentTypeLED};
+		bool first = true;
+		for (auto type : types) {
+			const char *label = DiodeTypeLabel(type);
+			if (!first) QuickEditLayout::SameLineIfFits(label);
+			first = false;
+			const bool selected = component.component_type == type;
+			if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+			const bool clicked = ImGui::SmallButton(label);
+			if (selected) ImGui::PopStyleColor();
+			if (clicked && ChangeQuickEditIdentity(component, component.name, type)) ImGui::CloseCurrentPopup();
+		}
+	}
+	if (!prefix.empty() && (prefix[0] == 'L' || prefix[0] == 'l')) {
+		QuickEditLayout::FieldRow("Subtype");
+		if (ImGui::SmallButton("RF inductor") && ChangeQuickEditIdentity(component, component.name, kComponentTypeRFInductor))
+			ImGui::CloseCurrentPopup();
+	}
+
 	if (SupportsComponentValue(component.component_type)) {
-		ImGui::Separator();
 		RenderQuickEditValue(component, focus == ComponentEditorFocus::Value);
 	} else if (IsDiodeType(component.component_type) && component.pins.size() == 2) {
+		QuickEditLayout::FieldRow("Anode");
 		const auto &revision = m_boardState.activeRevision;
 		const auto &assigned = m_boardState.GetAssignedComponentMeasurement(original, revision);
 		const int anode = DiodeAnodeIndex(component.component_type, m_boardState.GetComponentMeasurement(original));
-		if (ImGui::BeginCombo("Anode pin", component.pins[anode]->number.c_str())) {
+		ImGui::SetNextItemWidth(DPIF(120));
+		if (ImGui::BeginCombo("##anode_pin", component.pins[anode]->number.c_str())) {
 			if (!revision.empty() && ImGui::Selectable("Use board default", assigned.empty()))
 				m_quickEditValueSaveFailed = !ChangeComponentValue(component, revision, "");
 			for (int i = 0; i < 2; ++i) {
@@ -170,38 +193,17 @@ void BoardView::RenderQuickEditDetails(Component &component, ComponentEditorFocu
 		if (m_quickEditValueSaveFailed) ImGui::TextUnformatted("Could not save diode polarity.");
 	}
 
-	const auto prefix = RefdesPrefix(component.name);
-	if (!prefix.empty() && (prefix[0] == 'D' || prefix[0] == 'd')) {
-		ImGui::SeparatorText("Diode type");
-		const EComponentType types[] = {kComponentTypeDiode, kComponentTypeSchottkyDiode, kComponentTypeZenerDiode,
-		    kComponentTypeTVSDiode, kComponentTypePhotodiode, kComponentTypeVaractorDiode, kComponentTypePINDiode,
-		    kComponentTypeLED};
-		bool first = true;
-		for (auto type : types) {
-			const char *label = DiodeTypeLabel(type);
-			if (!first) SameLineIfFits(label);
-			first = false;
-			const bool selected = component.component_type == type;
-			if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-			const bool clicked = ImGui::SmallButton(label);
-			if (selected) ImGui::PopStyleColor();
-			if (clicked && ChangeQuickEditIdentity(component, component.name, type)) ImGui::CloseCurrentPopup();
-		}
-	}
-	if (!prefix.empty() && (prefix[0] == 'L' || prefix[0] == 'l')) {
-		if (ImGui::SmallButton("RF inductor") && ChangeQuickEditIdentity(component, component.name, kComponentTypeRFInductor))
-			ImGui::CloseCurrentPopup();
-	}
-
 	if (component.component_type == kComponentTypeIC || !component.ic_name.empty() || !component.top_mark.empty()) {
-		ImGui::SeparatorText("Identification");
-		ImGui::SetNextItemWidth(DPIF(190));
-		bool apply = ImGui::InputText("Name", &m_quickEditICDetails.name, ImGuiInputTextFlags_EnterReturnsTrue);
-		ImGui::SetNextItemWidth(DPIF(190));
-		apply |= ImGui::InputText("Top mark", &m_quickEditICDetails.topMark, ImGuiInputTextFlags_EnterReturnsTrue);
-		apply |= ImGui::Button("Apply identification");
-		SameLineIfFits("Clear identification");
-		const bool clear = ImGui::Button("Clear identification");
+		QuickEditLayout::FieldRow("IC ID");
+		ImGui::SetNextItemWidth(DPIF(112));
+		bool apply = ImGui::InputTextWithHint("##ic_name", "Name", &m_quickEditICDetails.name, ImGuiInputTextFlags_EnterReturnsTrue);
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(DPIF(90));
+		apply |= ImGui::InputTextWithHint("##ic_mark", "Top mark", &m_quickEditICDetails.topMark, ImGuiInputTextFlags_EnterReturnsTrue);
+		ImGui::SameLine();
+		apply |= ImGui::SmallButton("Apply##icid");
+		QuickEditLayout::SameLineIfFits("Clear##icid");
+		const bool clear = ImGui::SmallButton("Clear##icid");
 		if (apply || clear) {
 			const auto details = clear ? BoardState::ICDetails{} : m_quickEditICDetails;
 			m_quickEditICDetailsSaveFailed = !ChangeComponentICDetails(original, details);
@@ -210,9 +212,8 @@ void BoardView::RenderQuickEditDetails(Component &component, ComponentEditorFocu
 		if (m_quickEditICDetailsSaveFailed) ImGui::TextUnformatted("Could not save component identification.");
 	}
 
-	if (RenderComponentProperties(component, m_quickEditProperties, true)) ImGui::CloseCurrentPopup();
-	ImGui::Separator();
-	RenderComponentStateControls(component);
+	if (RenderComponentProperties(component, m_quickEditProperties, false)) ImGui::CloseCurrentPopup();
+	ImGui::EndTable();
 }
 
 void BoardView::RenderQuickEditValue(Component &component, bool focus) {
@@ -220,8 +221,9 @@ void BoardView::RenderQuickEditValue(Component &component, bool focus) {
 	auto &revision = m_quickEditValueRevision;
 	auto &draft = m_quickEditValue;
 	if (!m_boardState.revisions.empty()) {
-		ImGui::SetNextItemWidth(DPIF(190));
-		if (ImGui::BeginCombo("Value for", revision.empty() ? "Board default" : revision.c_str())) {
+		QuickEditLayout::FieldRow("Scope");
+		ImGui::SetNextItemWidth(DPIF(170));
+		if (ImGui::BeginCombo("##value_for", revision.empty() ? "Board default" : revision.c_str())) {
 			auto selectScope = [&](const char *label, const std::string &scope) {
 				ImGui::PushID(scope.c_str());
 				if (ImGui::Selectable(label, revision == scope) && revision != scope) {
@@ -237,9 +239,10 @@ void BoardView::RenderQuickEditValue(Component &component, bool focus) {
 		}
 	}
 
+	QuickEditLayout::FieldRow("Value");
 	const std::string &boardValue = m_boardState.GetAssignedComponentMeasurement(original, "");
 	const auto hint = !revision.empty() && !boardValue.empty() ? "Board default: " + boardValue : "e.g. 10k, 100nF";
-	ImGui::SetNextItemWidth(DPIF(190));
+	ImGui::SetNextItemWidth(DPIF(135));
 	if (focus) {
 		if (draft.empty() && (revision.empty() || boardValue.empty())) {
 			const char *clipboard = ImGui::GetClipboardText();
@@ -249,23 +252,26 @@ void BoardView::RenderQuickEditValue(Component &component, bool focus) {
 	}
 	const bool commit = ImGui::InputTextWithHint("##value", hint.c_str(), &draft,
 	    ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-	SameLineIfFits("Apply value");
-	const bool apply = ImGui::Button("Apply value") || commit;
-	const char *clearLabel = revision.empty() ? "Clear value" : "Use board default";
-	SameLineIfFits(clearLabel);
-	const bool clear = ImGui::Button(clearLabel);
+	ImGui::SameLine();
+	const bool apply = ImGui::SmallButton("Apply##value") || commit;
+	const char *clearLabel = revision.empty() ? "Clear##value" : "Default##value";
+	QuickEditLayout::SameLineIfFits(clearLabel);
+	const bool clear = ImGui::SmallButton(clearLabel);
+	if (!revision.empty()) ImGui::SetItemTooltip("Use board default");
 	if (apply || clear) {
 		const auto value = clear ? std::string{} : NormalizeMeasurement(draft, component.component_type);
 		m_quickEditValueSaveFailed = !ChangeComponentValue(component, revision, value);
 		if (!m_quickEditValueSaveFailed) ImGui::CloseCurrentPopup();
 	}
+	if (m_quickEditValueSaveFailed) ImGui::TextUnformatted("Could not save the value.");
 
+	QuickEditLayout::FieldRow("Presets");
 	const char *unit = QuickValueUnit(component.component_type);
 	bool placed = false;
 	for (size_t i = 0; i < config.quickValueButtons.size(); ++i) {
 		const auto &preset = config.quickValueButtons[i];
 		if (preset.mode == 2 && !unit) continue;
-		if (placed) SameLineIfFits(preset.label.c_str());
+		if (placed) QuickEditLayout::SameLineIfFits(preset.label.c_str());
 		placed = true;
 		ImGui::PushID(static_cast<int>(i));
 		const bool smart = preset.mode == 2;
@@ -302,11 +308,19 @@ void BoardView::RenderQuickEditValue(Component &component, bool focus) {
 		}
 		if (!m_quickEditValueSaveFailed) ImGui::CloseCurrentPopup();
 	}
-	if (m_quickEditValueSaveFailed) ImGui::TextUnformatted("Could not save the value.");
 }
 
 void BoardView::RenderQuickEditFootprint(const std::shared_ptr<Component> &component) {
-	if (ImGui::Button("Move")) {
+	const bool valid = ComponentOutlineIsValid(*component);
+	ImFontBaked *baked = ImGui::GetFontBaked();
+	const bool hasArrowGlyphs = baked && baked->FindGlyphNoFallback(0x21BA) && baked->FindGlyphNoFallback(0x21BB);
+	const char *ccwLabel = hasArrowGlyphs ? "↺ CCW" : "CCW";
+	const char *cwLabel  = hasArrowGlyphs ? "↻ CW"  : "CW";
+
+	if (!QuickEditLayout::BeginFieldTable("##qe_footprint_tbl", 68.f)) return;
+
+	QuickEditLayout::FieldRow("Transform");
+	if (ImGui::SmallButton("Move")) {
 		ClearStickyModes();
 		m_padMoveActive = false;
 		m_padMoving.reset();
@@ -319,28 +333,41 @@ void BoardView::RenderQuickEditFootprint(const std::shared_ptr<Component> &compo
 		ClearComponentMoveSnapState();
 		ImGui::CloseCurrentPopup();
 	}
-
 	auto offset = m_boardState.GetFootprintOffset(component->original_name);
 	if (offset.dx != 0.f || offset.dy != 0.f) {
-		SameLineIfFits("Reset position");
-		if (ImGui::Button("Reset position") &&
+		QuickEditLayout::SameLineIfFits("Reset pos");
+		if (ImGui::SmallButton("Reset pos") &&
 		    TransformComponentWithUndo(component, -offset.dx, -offset.dy, 0.f, "Reset position: " + component->name))
 			ImGui::CloseCurrentPopup();
+		ImGui::SetItemTooltip("Reset position offset");
+	}
+	if (component->pins.size() >= 2) {
+		const char *alignLabel = component->pins.size() == 2 ? "Align 2 pins" : "Fit pins in body";
+		QuickEditLayout::SameLineIfFits(alignLabel);
+		ImGui::BeginDisabled(!valid);
+		if (ImGui::SmallButton(alignLabel)) {
+			m_quickEditAlignPinsFailed = !AlignComponentPins(component);
+			if (!m_quickEditAlignPinsFailed) ImGui::CloseCurrentPopup();
+		}
+		ImGui::SetItemTooltip(component->pins.size() == 2 ? "Center both pins at opposite ends of the footprint." :
+		    component->pins.size() == 3 && component->component_type == kComponentTypeTransistor ?
+		    "Fit three pads in a triangle. G/S/D pin numbering is 1 = gate, 2 = source, 3 = drain (lone pad). Known BJTs keep their numbering." :
+		    "Fit pads inside the body with clearance.");
+		ImGui::EndDisabled();
 	}
 
-	const bool valid = ComponentOutlineIsValid(*component);
-	ImGui::SeparatorText("Rotate");
+	QuickEditLayout::FieldRow("Rotate");
 	ImGui::BeginDisabled(!valid);
 	const float cwAngle = ScreenClockwiseToBoardAngle(90.f);
 	const struct { const char *label; float angle; } rotations[] = {
-	    {"↺ CCW", -cwAngle}, {"↻ CW", cwAngle}, {"180°", 180.f}};
+	    {ccwLabel, -cwAngle}, {cwLabel, cwAngle}, {"180°", 180.f}};
 	for (const auto &rotation : rotations) {
-		if (&rotation != std::begin(rotations)) SameLineIfFits(rotation.label);
+		if (&rotation != std::begin(rotations)) QuickEditLayout::SameLineIfFits(rotation.label);
 		if (ImGui::SmallButton(rotation.label) &&
 		    TransformComponentWithUndo(component, 0.f, 0.f, rotation.angle, "Rotate " + component->name))
 			ImGui::CloseCurrentPopup();
 	}
-	SameLineIfFits("Snap 90°");
+	QuickEditLayout::SameLineIfFits("Snap 90°");
 	if (ImGui::SmallButton("Snap 90°")) {
 		// Snap the visible long edge, which may already be angled in the board file.
 		float angle = 0.f, longest = 0.f;
@@ -361,29 +388,30 @@ void BoardView::RenderQuickEditFootprint(const std::shared_ptr<Component> &compo
 	}
 	offset = m_boardState.GetFootprintOffset(component->original_name);
 	if (offset.angle != 0.f) {
-		SameLineIfFits("Reset rotation");
-		if (ImGui::SmallButton("Reset rotation") &&
+		QuickEditLayout::SameLineIfFits("Reset rot");
+		if (ImGui::SmallButton("Reset rot") &&
 		    TransformComponentWithUndo(component, 0.f, 0.f, -offset.angle, "Reset rotation: " + component->name))
 			ImGui::CloseCurrentPopup();
+		ImGui::SetItemTooltip("Reset rotation offset");
 	}
 	ImGui::EndDisabled();
 
-	ImGui::SeparatorText("Flip");
+	QuickEditLayout::FieldRow("Flip");
 	ImGui::BeginDisabled(!valid);
-	if (ImGui::SmallButton("Flip left–right") && FlipComponentWithUndo(component, true))
+	if (ImGui::SmallButton("Left–Right") && FlipComponentWithUndo(component, true))
 		ImGui::CloseCurrentPopup();
-	SameLineIfFits("Flip top–bottom");
-	if (ImGui::SmallButton("Flip top–bottom") && FlipComponentWithUndo(component, false))
+	QuickEditLayout::SameLineIfFits("Top–Bottom");
+	if (ImGui::SmallButton("Top–Bottom") && FlipComponentWithUndo(component, false))
 		ImGui::CloseCurrentPopup();
 	ImGui::EndDisabled();
 
-	ImGui::SeparatorText("Resize");
+	QuickEditLayout::FieldRow("Package");
 	ImGui::BeginDisabled(!valid);
 	bool placed = false;
 	for (size_t i = 0; i < config.quickResizeButtons.size(); ++i) {
 		const auto &preset = config.quickResizeButtons[i];
 		if (preset.pinCount && component->pins.size() != static_cast<size_t>(preset.pinCount)) continue;
-		if (placed) SameLineIfFits(preset.label.c_str());
+		if (placed) QuickEditLayout::SameLineIfFits(preset.label.c_str());
 		placed = true;
 		ImGui::PushID(static_cast<int>(i));
 		if (ImGui::SmallButton(preset.label.c_str())) {
@@ -393,21 +421,9 @@ void BoardView::RenderQuickEditFootprint(const std::shared_ptr<Component> &compo
 		ImGui::PopID();
 	}
 	ImGui::EndDisabled();
-	if (!placed) ImGui::TextDisabled("No matching resize presets.");
-	if (m_quickEditResizeFailed) ImGui::TextUnformatted("Could not save footprint size.");
+	if (!placed) ImGui::TextDisabled("No matching presets");
 
-	if (component->pins.size() >= 2) {
-		ImGui::Spacing();
-		ImGui::BeginDisabled(!valid);
-		if (ImGui::Button(component->pins.size() == 2 ? "Align two pins" : "Fit pins inside footprint")) {
-			m_quickEditAlignPinsFailed = !AlignComponentPins(component);
-			if (!m_quickEditAlignPinsFailed) ImGui::CloseCurrentPopup();
-		}
-		ImGui::SetItemTooltip(component->pins.size() == 2 ? "Center both pins at opposite ends of the footprint." :
-		    component->pins.size() == 3 && component->component_type == kComponentTypeTransistor ?
-		    "Fit three pads in a triangle. G/S/D pin numbering is 1 = gate, 2 = source, 3 = drain (lone pad). Known BJTs keep their numbering." :
-		    "Fit pads inside the body with clearance.");
-		ImGui::EndDisabled();
-		if (m_quickEditAlignPinsFailed) ImGui::TextUnformatted("Could not save pin alignment.");
-	}
+	ImGui::EndTable();
+	if (m_quickEditResizeFailed) ImGui::TextUnformatted("Could not save footprint size.");
+	if (m_quickEditAlignPinsFailed) ImGui::TextUnformatted("Could not save pin alignment.");
 }

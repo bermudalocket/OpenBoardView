@@ -7,6 +7,7 @@
 #include "GUI/DPI.h"
 #include "GUI/Fonts.h"
 #include "GUI/widgets.h"
+#include "QuickEditLayout.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "utils.h"
@@ -36,8 +37,13 @@ bool BoardView::RenderComponentProperties(const Component &comp, ComponentProper
 		auto label = [](EComponentType choice) {
 			return choice == kComponentTypeFilterFerriteBead ? "Ferrite bead" : GetTypeEntry(choice).displayName;
 		};
-		ImGui::TextUnformatted("Filter type");
-		ImGui::SetNextItemWidth(sidebar ? -1.f : DPIF(190));
+		if (sidebar) {
+			ImGui::TextUnformatted("Filter type");
+			ImGui::SetNextItemWidth(-1.f);
+		} else {
+			QuickEditLayout::FieldRow("Filter");
+			ImGui::SetNextItemWidth(DPIF(170));
+		}
 		if (ImGui::BeginCombo("##filter_type", label(type))) {
 			for (auto choice : choices) {
 				if (ImGui::Selectable(label(choice), choice == type) && choice != type)
@@ -49,9 +55,34 @@ bool BoardView::RenderComponentProperties(const Component &comp, ComponentProper
 	}
 	if (type == kComponentTypeTransistor) saved |= RenderTransistorEditor(comp, editors, sidebar);
 	if (type == kComponentTypeCapacitor) saved |= RenderCapacitorEditor(comp, editors.capacitorDielectric, sidebar);
-	if (SupportsTolerance(type)) saved |= RenderToleranceEditor(comp, editors.tolerance, sidebar);
-	if (SupportsMaxVoltageRating(type))
-		saved |= RenderMaxVoltageEditor(editors.maxVoltage, comp.original_name, "", comp.name, sidebar);
+	const bool hasTol = SupportsTolerance(type);
+	const bool hasVmax = SupportsMaxVoltageRating(type);
+	if (sidebar) {
+		if (hasTol) saved |= RenderToleranceEditor(comp, editors.tolerance, true);
+		if (hasVmax) saved |= RenderMaxVoltageEditor(editors.maxVoltage, comp.original_name, "", comp.name, true);
+	} else if (hasTol || hasVmax) {
+		QuickEditLayout::FieldRow("Specs");
+		if (hasTol && hasVmax) {
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextDisabled("Tol");
+			ImGui::SameLine(0.f, DPIF(4));
+			saved |= RenderToleranceEditor(comp, editors.tolerance, false);
+			ImGui::SameLine(0.f, DPIF(6));
+			ImGui::TextDisabled("Vmax");
+			ImGui::SameLine(0.f, DPIF(4));
+			saved |= RenderMaxVoltageEditor(editors.maxVoltage, comp.original_name, "", comp.name, false);
+		} else if (hasTol) {
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextDisabled("Tol");
+			ImGui::SameLine(0.f, DPIF(4));
+			saved |= RenderToleranceEditor(comp, editors.tolerance, false);
+		} else {
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextDisabled("Vmax");
+			ImGui::SameLine(0.f, DPIF(4));
+			saved |= RenderMaxVoltageEditor(editors.maxVoltage, comp.original_name, "", comp.name, false);
+		}
+	}
 	return saved;
 }
 
@@ -93,12 +124,12 @@ bool BoardView::RenderTransistorEditor(const Component &comp, ComponentPropertyE
 	};
 
 	ImGui::PushID("transistor");
-	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted("Transistor subtype");
 	const Details *chosen = nullptr;
 	bool chooseCustom = false;
 	bool clear = false;
 	if (sidebar) {
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted("Transistor subtype");
 		ImGui::SetNextItemWidth(-1.f);
 		if (ImGui::BeginCombo("##subtype", custom ? "Custom" : (*current ? current : "Unset"))) {
 			for (const auto &preset : presets) {
@@ -110,17 +141,20 @@ bool BoardView::RenderTransistorEditor(const Component &comp, ComponentPropertyE
 			ImGui::EndCombo();
 		}
 	} else {
+		QuickEditLayout::FieldRow("Subtype");
+		bool first = true;
 		for (const auto &preset : presets) {
 			const char *label = preset.SubtypeLabel();
-			ImGui::SameLine();
+			if (!first) QuickEditLayout::SameLineIfFits(label);
+			first = false;
 			bool active = strcmp(current, label) == 0;
 			if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
 			if (ImGui::SmallButton(label)) chosen = &preset;
 			if (active) ImGui::PopStyleColor();
 		}
-		ImGui::SameLine();
+		QuickEditLayout::SameLineIfFits("Custom");
 		chooseCustom = ImGui::SmallButton("Custom");
-		ImGui::SameLine();
+		QuickEditLayout::SameLineIfFits("Clear");
 		clear = ImGui::SmallButton("Clear");
 	}
 	if (chosen) {
@@ -144,26 +178,37 @@ bool BoardView::RenderTransistorEditor(const Component &comp, ComponentPropertyE
 	}
 
 	bool commit = false;
-	auto textInput = [&](const char *label, const char *hint, std::string &field) {
+	auto textInput = [&](const char *label, const char *hint, std::string &field, float width) {
 		ImGui::PushID(label);
 		if (sidebar) ImGui::TextWrapped("%s", label);
-		ImGui::SetNextItemWidth(sidebar ? -1.f : DPIF(190));
+		ImGui::SetNextItemWidth(sidebar ? -1.f : width);
 		const bool enter = ImGui::InputTextWithHint(sidebar ? "##field" : label, hint, &field, ImGuiInputTextFlags_EnterReturnsTrue);
 		ImGui::PopID();
 		return enter;
 	};
-	if (custom) commit = textInput("Custom subtype", "", draft.subtype);
+	if (custom) commit = textInput(sidebar ? "Custom subtype" : "##custom_subtype", "Custom subtype", draft.subtype, DPIF(150));
 	const bool editResistors = draft.IsPreBiasedBJT();
 	if (editResistors) {
-		commit |= textInput("R1 (input to base)", "e.g. 4.7k", draft.r1);
-		commit |= textInput("R2 (base to emitter)", "e.g. 10k", draft.r2);
+		if (sidebar) {
+			commit |= textInput("R1 (input to base)", "e.g. 4.7k", draft.r1, DPIF(190));
+			commit |= textInput("R2 (base to emitter)", "e.g. 10k", draft.r2, DPIF(190));
+		} else {
+			ImGui::TextDisabled("R1");
+			ImGui::SameLine(0.f, DPIF(4));
+			commit |= textInput("##r1", "4.7k", draft.r1, DPIF(72));
+			ImGui::SameLine(0.f, DPIF(8));
+			ImGui::TextDisabled("R2");
+			ImGui::SameLine(0.f, DPIF(4));
+			commit |= textInput("##r2", "10k", draft.r2, DPIF(72));
+		}
 	}
 	bool applied = false;
 	if (custom || editResistors) {
 		bool changed = draft.subtype != saved.subtype ||
 		    (editResistors && (draft.r1 != saved.r1 || draft.r2 != saved.r2));
+		if (!sidebar) ImGui::SameLine();
 		ImGui::BeginDisabled(!changed);
-		bool clicked = ImGui::SmallButton(custom ? "Apply custom subtype" : "Apply resistor values");
+		bool clicked = ImGui::SmallButton(sidebar ? (custom ? "Apply custom subtype" : "Apply resistor values") : "Apply##qdetails");
 		ImGui::EndDisabled();
 		applied = changed && (clicked || commit) && save(draft);
 		if (applied && saved.subtype.empty()) custom = false;
@@ -177,7 +222,11 @@ bool BoardView::RenderCapacitorEditor(const Component &comp, ComponentTextEditor
 	const std::string &original = comp.original_name;
 	const std::string saved = m_boardState.GetCapacitorDielectric(original);
 	editor.Sync({original, ""}, saved);
-	if (TextFieldWithApply("Capacitor dielectric", "e.g. X5R or C0G", editor.draft, saved, sidebar, editor.error)) {
+	if (!sidebar) QuickEditLayout::FieldRow("Dielec.");
+	const bool submitted = sidebar
+	    ? TextFieldWithApply("Capacitor dielectric", "e.g. X5R or C0G", editor.draft, saved, true, editor.error)
+	    : QuickEditLayout::CompactTextWithApply("cap_dielectric", "e.g. X5R or C0G", DPIF(135), editor.draft, saved, editor.error);
+	if (submitted) {
 		auto apply = [this, original](const std::string &dielectric) {
 			if (!m_boardState.SetCapacitorDielectric(original, dielectric)) return false;
 			m_needsRedraw = true;
@@ -213,7 +262,10 @@ bool BoardView::RenderToleranceEditor(const Component &comp, ComponentTextEditor
 	const std::string original = comp.original_name;
 	const std::string saved = m_boardState.GetComponentTolerance(original);
 	editor.Sync({original, ""}, saved);
-	if (TextFieldWithApply("Tolerance", "e.g. ±5%", editor.draft, saved, sidebar, editor.error)) {
+	const bool submitted = sidebar
+	    ? TextFieldWithApply("Tolerance", "e.g. ±5%", editor.draft, saved, true, editor.error)
+	    : QuickEditLayout::CompactTextWithApply("tolerance", "±5%", DPIF(58), editor.draft, saved, editor.error);
+	if (submitted) {
 		auto apply = [this, original](const std::string &value) {
 			if (!m_boardState.SetComponentTolerance(original, value)) return false;
 			m_needsRedraw = true;
@@ -241,7 +293,11 @@ bool BoardView::RenderMaxVoltageEditor(ComponentTextEditor &editor, const std::s
 	const std::string savedText = saved > 0.0 ? FormatVoltage(saved) : "";
 	editor.Sync({component, pinNumber}, savedText);
 	const char *label = isPin ? "Pin max voltage (V)" : "Max voltage (V)";
-	if (TextFieldWithApply(label, "e.g. 50 V", editor.draft, savedText, sidebar, editor.error)) {
+	const bool submitted = sidebar
+	    ? TextFieldWithApply(label, "e.g. 50 V", editor.draft, savedText, true, editor.error)
+	    : QuickEditLayout::CompactTextWithApply(isPin ? "pin_vmax" : "comp_vmax", "50 V", isPin ? DPIF(110) : DPIF(58),
+	        editor.draft, savedText, editor.error);
+	if (submitted) {
 		double volts;
 		if (!ParseMaxVoltage(editor.draft, volts)) {
 			editor.error = "Enter a positive voltage in volts or leave it blank to clear.";
@@ -276,9 +332,11 @@ void BoardView::RenderComponentStateControls(const Component &component) {
 	    State::kRevisionDefault, State::kRevisionPopulated, State::kRevisionEmpty,
 	    State::COPPER_BYPASSED, State::kRevisionAbsent};
 	bool saveFailed = false;
-	auto selectState = [&](const char *label, const std::string &revision, int current,
+	auto selectState = [&](const char *rowLabel, const char *comboId, const std::string &revision, int current,
 	                       const int *first, const int *last) {
-		if (!ImGui::BeginCombo(label, labels[current])) return;
+		QuickEditLayout::FieldRow(rowLabel);
+		ImGui::SetNextItemWidth(-FLT_MIN);
+		if (!ImGui::BeginCombo(comboId, labels[current])) return;
 		for (auto choice = first; choice != last; ++choice) {
 			if (ImGui::Selectable(labels[*choice], current == *choice) && current != *choice)
 				saveFailed = !ChangeComponentState(component, revision, *choice);
@@ -287,44 +345,49 @@ void BoardView::RenderComponentStateControls(const Component &component) {
 	};
 
 	const auto &original = component.original_name;
-	selectState("Board-wide state", "", m_boardState.GetComponentState(original, ""),
+	selectState("Board", "##board_state", "", m_boardState.GetComponentState(original, ""),
 	    std::begin(boardChoices), std::end(boardChoices));
 	if (!m_boardState.revisions.empty()) {
 		if (m_boardState.activeRevision.empty()) {
 			if (std::find(m_boardState.revisions.begin(), m_boardState.revisions.end(), m_contextRevision) == m_boardState.revisions.end())
 				m_contextRevision = m_boardState.revisions.front();
-			if (ImGui::BeginCombo("Revision to edit", m_contextRevision.c_str())) {
+			QuickEditLayout::FieldRow("Edit rev");
+			ImGui::SetNextItemWidth(-FLT_MIN);
+			if (ImGui::BeginCombo("##context_rev", m_contextRevision.c_str())) {
 				for (const auto &candidate : m_boardState.revisions)
 					if (ImGui::Selectable(candidate.c_str(), m_contextRevision == candidate)) m_contextRevision = candidate;
 				ImGui::EndCombo();
 			}
 		}
 		const std::string &revision = m_boardState.activeRevision.empty() ? m_contextRevision : m_boardState.activeRevision;
-		selectState("Revision status", revision, m_boardState.GetRevisionComponentState(revision, original),
+		selectState("Rev state", "##rev_state", revision, m_boardState.GetRevisionComponentState(revision, original),
 		    std::begin(revisionChoices), std::end(revisionChoices));
 	}
-	if (saveFailed) ImGui::TextUnformatted("Could not save component status.");
+	if (saveFailed) {
+		ImGui::TableNextRow();
+		ImGui::TableSetColumnIndex(1);
+		ImGui::TextUnformatted("Could not save component status.");
+	}
 }
 
 void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVec2 &pos) {
 	char (&contextbufnew)[10240] = context.newAnnotationBuffer;
 	const auto &s_ctxComp = context.component;
-	// ── COMPONENT ───────────────────────────────────────────────
+	// ── COMPONENT EXTRAS ────────────────────────────────────────
 	if (s_ctxComp && !s_ctxComp->name.empty()) {
-		if (!s_ctxComp->is_dummy() && (s_ctxComp->component_type == kComponentTypeTestPad ||
+		const bool isTestPad = !s_ctxComp->is_dummy() && (s_ctxComp->component_type == kComponentTypeTestPad ||
 		    m_boardState.testPadOutlines.count(s_ctxComp->original_name) ||
 		    std::any_of(s_ctxComp->pins.begin(), s_ctxComp->pins.end(),
-		        [](const std::shared_ptr<Pin> &pin) { return pin->type == Pin::kPinTypeTestPad; }))) {
+		        [](const std::shared_ptr<Pin> &pin) { return pin->type == Pin::kPinTypeTestPad; }));
+		if (isTestPad && QuickEditLayout::BeginFieldTable("##qe_testpad_tbl", 68.f)) {
 			bool round = TestPadPackageOutline(*s_ctxComp) == BoardState::kTestPadOutlineCircle;
-			ImGui::AlignTextToFramePadding();
-			ImGui::TextUnformatted("Test pad package outline");
-			ImGui::SameLine();
+			QuickEditLayout::FieldRow("Outline");
 			if (round) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-			bool circleClicked = ImGui::Button("Circle##testpadoutline");
+			bool circleClicked = ImGui::SmallButton("Circle##testpadoutline");
 			if (round) ImGui::PopStyleColor();
 			ImGui::SameLine();
 			if (!round) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-			bool squareClicked = ImGui::Button("Square##testpadoutline");
+			bool squareClicked = ImGui::SmallButton("Square##testpadoutline");
 			if (!round) ImGui::PopStyleColor();
 			if (circleClicked || squareClicked) {
 				const std::string original = s_ctxComp->original_name;
@@ -345,24 +408,29 @@ void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVe
 				m_annotationedit_retain = false;
 				ImGui::CloseCurrentPopup();
 			}
-			if (s_ctxComp->pins.size() == 2 && ImGui::Button("Split into two test pads")) {
-				if (SplitTestPad(*s_ctxComp, context.pinEntity)) {
-					contextbufnew[0] = 0;
-					m_annotationnew_retain = false;
-					m_annotationedit_retain = false;
-					ImGui::CloseCurrentPopup();
-					return;
-				} else {
-					m_undoRedoError = "Could not split this test pad.";
+			if (s_ctxComp->pins.size() == 2) {
+				QuickEditLayout::SameLineIfFits("Split into two test pads");
+				if (ImGui::SmallButton("Split into two test pads")) {
+					if (SplitTestPad(*s_ctxComp, context.pinEntity)) {
+						contextbufnew[0] = 0;
+						m_annotationnew_retain = false;
+						m_annotationedit_retain = false;
+						ImGui::EndTable();
+						ImGui::CloseCurrentPopup();
+						return;
+					} else {
+						m_undoRedoError = "Could not split this test pad.";
+					}
 				}
 			}
+			ImGui::EndTable();
 		}
-		ImGui::Separator();
 
 		// Offer to combine nearby one-pin parts. Their pins keep their own net
 		// assignments, so the components do not need to share a net.
 		if (s_ctxComp->pins.size() == 1) {
 			const auto &terminal = s_ctxComp->pins.front();
+			bool startedMergeTable = false;
 			for (const auto &neighbor : m_board->Components()) {
 				if (neighbor == s_ctxComp || neighbor->pins.size() != 1 || !BoardElementIsVisible(neighbor)) continue;
 				auto otherTerminal = neighbor->pins.front();
@@ -375,8 +443,15 @@ void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVe
 				float proximity = testPadPair ? 25.f : 100.f;
 				float maxDistance = (terminal->diameter + otherTerminal->diameter) * 0.5f + proximity;
 				if (dx * dx + dy * dy > maxDistance * maxDistance) continue;
+				if (!startedMergeTable) {
+					if (!QuickEditLayout::BeginFieldTable("##qe_merge_tbl", 68.f)) break;
+					QuickEditLayout::FieldRow("Merge");
+					startedMergeTable = true;
+				} else {
+					QuickEditLayout::SameLineIfFits(("Merge with " + neighbor->name).c_str());
+				}
 				std::string button = "Merge with " + neighbor->name + "##merge_" + neighbor->original_name;
-				if (!ImGui::Button(button.c_str())) continue;
+				if (!ImGui::SmallButton(button.c_str())) continue;
 				std::string survivor = s_ctxComp->original_name;
 				std::string absorbed = neighbor->original_name;
 				std::string label = "Merge " + s_ctxComp->name + " + " + neighbor->name;
@@ -393,10 +468,9 @@ void BoardView::RenderComponentContextMenu(ContextMenuState &context, const ImVe
 				ImGui::CloseCurrentPopup();
 				break;
 			}
+			if (startedMergeTable) ImGui::EndTable();
 		}
 
 		RenderComponentActionsContextMenu(context, pos);
 	}
-
-
 }

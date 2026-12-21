@@ -1,6 +1,8 @@
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
 #include "GUI/DPI.h"
+#include "LengthInputs.h"
+#include "QuickEditLayout.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
@@ -69,11 +71,17 @@ void BoardView::ContextMenu() {
 
 	const ImVec2 display = ImGui::GetIO().DisplaySize;
 	const float margin = DPIF(8);
-	const float width = std::max(1.f, std::min(DPIF(600), display.x - 2.f * margin));
+	const bool useTwoColumn = hasComponent && display.x >= DPIF(760);
+	const float targetWidth = useTwoColumn ? DPIF(940) : (hasComponent ? DPIF(580) : DPIF(520));
+	const float width = std::max(1.f, std::min(targetWidth, display.x - 2.f * margin));
 	const float maxHeight = std::max(1.f, display.y - 2.f * margin);
-	ImGui::SetNextWindowPos(ImVec2(std::min(DPIF(50), display.x - width - margin), margin));
+	if (opening) {
+		const float startX = std::max(margin, std::min(DPIF(48), display.x - width - margin));
+		const float startY = std::max(margin, std::min(DPIF(32), display.y - DPIF(200)));
+		ImGui::SetNextWindowPos(ImVec2(startX, startY), ImGuiCond_Always);
+		ImGui::SetNextWindowScroll(ImVec2(0.f, 0.f));
+	}
 	ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.f), ImVec2(width, maxHeight));
-	if (opening) ImGui::SetNextWindowScroll(ImVec2(0.f, 0.f));
 
 	bool open = true;
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
@@ -81,50 +89,158 @@ void BoardView::ContextMenu() {
 	    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
 		const auto stillOpen = [popupId]() { return ImGui::IsPopupOpen(popupId, ImGuiPopupFlags_AnyPopupLevel); };
 		const auto renderAnnotations = [&]() {
-			if (hasTarget) ImGui::SeparatorText("Annotations");
+			if (hasTarget && m_annotation_clicked_id >= 0) ImGui::SeparatorText("Annotations");
 			RenderAnnotationContextMenu(context, std::trunc(context.position.x), std::trunc(context.position.y));
 		};
 		const bool editAnnotation = m_annotation_clicked_id >= 0;
 		if (editAnnotation) renderAnnotations();
+
 		if (hasComponent && stillOpen()) {
-			ImGui::TextWrapped("%s · %s", component->name.c_str(), GetTypeEntry(component->component_type).displayName);
-			if (hasPin) RenderPadConnectionControls(context);
-		}
-		if (hasComponent && stillOpen()) {
-			if (!component->is_dummy()) {
-				const bool hasRevision = !m_boardState.activeRevision.empty();
-				const bool hidden = m_boardState.IsComponentHidden(component->original_name);
-				ImGui::BeginDisabled(!hasRevision);
-				if (ImGui::Button(hidden ? "Show on this revision" : "Hide on this revision") &&
-				    ChangeComponentVisibility(*component, ComponentVisibilityAction::ToggleCurrent))
-					ImGui::CloseCurrentPopup();
-				ImGui::EndDisabled();
-				if (!hasRevision && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-					ImGui::SetTooltip("Choose a revision in the Revision menu.");
+			const auto &style = ImGui::GetStyle();
+			ImGui::AlignTextToFramePadding();
+			ImGui::Text("%s · %s", component->name.c_str(), GetTypeEntry(component->component_type).displayName);
+			ImGui::SameLine();
+			ImGui::TextDisabled("%c(%.2f, %.2f mm)",
+			    m_current_side ? 'B' : 'T',
+			    std::trunc(context.position.x) * LengthInputs::MmPerMil,
+			    std::trunc(context.position.y) * LengthInputs::MmPerMil);
+
+			const bool canDelete = !component->is_dummy();
+			float rightWidth = QuickEditLayout::ButtonWidth("Duplicate") + style.ItemSpacing.x +
+			                   QuickEditLayout::ButtonWidth("Duplicate with pins");
+			if (canDelete) rightWidth += style.ItemSpacing.x * 2.f + QuickEditLayout::ButtonWidth("Delete");
+			const float targetX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - rightWidth;
+			if (targetX > ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + style.ItemSpacing.x) {
+				ImGui::SameLine(targetX);
+			} else {
 				ImGui::SameLine();
-				if (ImGui::Button("Delete component") && DeleteComponent(component)) ImGui::CloseCurrentPopup();
-				ImGui::BeginDisabled(!hasRevision || !ComponentIsPresentInActiveRevision(component.get()));
-				if (ImGui::Button("Hide on all except current") &&
-				    ChangeComponentVisibility(*component, ComponentVisibilityAction::HideOnAllExceptCurrent))
-					ImGui::CloseCurrentPopup();
-				ImGui::EndDisabled();
 			}
-			if (stillOpen()) RenderQuickEditDetails(*component, m_componentEditorFocus);
-			m_componentEditorFocus = ComponentEditorFocus::Default;
+
+			if (ImGui::SmallButton("Duplicate")) {
+				std::shared_ptr<Component> newComp;
+				for (auto &c : m_board->Components()) {
+					if (c.get() == component.get()) { newComp = DuplicateComponent(c.get()); break; }
+				}
+				if (newComp) SelectDuplicatedComponent(newComp);
+				m_needsRedraw = true;
+				context.newAnnotationBuffer[0] = 0;
+				m_annotationnew_retain = false;
+				m_annotationedit_retain = false;
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::SetItemTooltip("Duplicate footprint with unconnected pads");
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Duplicate with pins")) {
+				std::shared_ptr<Component> srcComp;
+				for (auto &c : m_board->Components()) {
+					if (c.get() == component.get()) { srcComp = c; break; }
+				}
+				if (srcComp) StartDuplicateComponentWithPins(srcComp);
+				m_needsRedraw = true;
+				context.newAnnotationBuffer[0] = 0;
+				m_annotationnew_retain = false;
+				m_annotationedit_retain = false;
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::SetItemTooltip("Duplicate preserving pin names/functions and smartly preserving or renaming nets");
+			if (canDelete) {
+				ImGui::SameLine(0.f, style.ItemSpacing.x * 2.f);
+				QuickEditLayout::PushDestructiveButtonColors();
+				if (ImGui::SmallButton("Delete")) {
+					if (DeleteComponent(component)) ImGui::CloseCurrentPopup();
+				}
+				QuickEditLayout::PopDestructiveButtonColors();
+				ImGui::SetItemTooltip("Delete component");
+			}
 		}
+
 		if (hasComponent && stillOpen()) {
-			ImGui::SeparatorText("Footprint");
-			RenderQuickEditFootprint(component);
-			RenderComponentContextMenu(context, context.position);
-		}
-		if ((hasPin || hasNet || m_selectedNets.size() > 1) && stillOpen()) {
+			const auto renderLeftColumn = [&]() {
+				ImGui::SeparatorText("Identity & Value");
+				if (stillOpen()) RenderQuickEditDetails(*component, m_componentEditorFocus);
+				m_componentEditorFocus = ComponentEditorFocus::Default;
+
+				if (stillOpen()) {
+					ImGui::SeparatorText("State & Revisions");
+					if (QuickEditLayout::BeginFieldTable("##qe_state_tbl", 64.f)) {
+						RenderComponentStateControls(*component);
+						if (!component->is_dummy()) {
+							const bool hasRevision = !m_boardState.activeRevision.empty();
+							const bool hidden = m_boardState.IsComponentHidden(component->original_name);
+							QuickEditLayout::FieldRow("Visibility");
+							ImGui::BeginDisabled(!hasRevision);
+							if (ImGui::SmallButton(hidden ? "Show on rev" : "Hide on rev") &&
+							    ChangeComponentVisibility(*component, ComponentVisibilityAction::ToggleCurrent))
+								ImGui::CloseCurrentPopup();
+							ImGui::EndDisabled();
+							if (!hasRevision && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+								ImGui::SetTooltip("Choose a revision in the Revision menu.");
+
+							QuickEditLayout::SameLineIfFits("Hide on others");
+							ImGui::BeginDisabled(!hasRevision || !ComponentIsPresentInActiveRevision(component.get()));
+							if (ImGui::SmallButton("Hide on others") &&
+							    ChangeComponentVisibility(*component, ComponentVisibilityAction::HideOnAllExceptCurrent))
+								ImGui::CloseCurrentPopup();
+							ImGui::EndDisabled();
+							ImGui::SetItemTooltip("Hide on all revisions except current");
+						}
+						ImGui::EndTable();
+					}
+				}
+			};
+
+			const auto renderRightColumn = [&]() {
+				ImGui::SeparatorText("Footprint");
+				RenderQuickEditFootprint(component);
+				if (stillOpen()) RenderComponentContextMenu(context, context.position);
+				if (stillOpen() && (hasPin || hasNet || m_selectedNets.size() > 1 || component->pins.size() >= 2)) {
+					RenderNetContextMenu(context);
+				}
+				if (stillOpen() && (hasPin || hasNet)) {
+					RenderPinContextMenu(context);
+				}
+			};
+
+			if (useTwoColumn) {
+				ImGui::Separator();
+				ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(DPIF(10), DPIF(2)));
+				if (ImGui::BeginTable("##quick_edit_columns", 2,
+				    ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings)) {
+					ImGui::TableSetupColumn("##qe_left", ImGuiTableColumnFlags_WidthStretch, 0.51f);
+					ImGui::TableSetupColumn("##qe_right", ImGuiTableColumnFlags_WidthStretch, 0.49f);
+					ImGui::TableNextRow();
+					ImGui::TableSetColumnIndex(0);
+					renderLeftColumn();
+					ImGui::TableSetColumnIndex(1);
+					if (stillOpen()) renderRightColumn();
+					ImGui::EndTable();
+				}
+				ImGui::PopStyleVar();
+			} else {
+				renderLeftColumn();
+				if (stillOpen()) renderRightColumn();
+			}
+		} else if ((hasPin || hasNet || m_selectedNets.size() > 1) && stillOpen()) {
 			RenderNetContextMenu(context);
 			if ((hasPin || hasNet) && stillOpen()) RenderPinContextMenu(context);
 		}
-		if (!editAnnotation && stillOpen()) renderAnnotations();
+
 		if (stillOpen()) {
-			if (!m_undoRedoError.empty()) ImGui::TextWrapped("%s", m_undoRedoError.c_str());
+			if (!m_undoRedoError.empty()) {
+				ImGui::Spacing();
+				ImGui::TextWrapped("%s", m_undoRedoError.c_str());
+			}
 			ImGui::Separator();
+			const bool showFooterAnnotations = !editAnnotation && !m_annotationnew_retain && m_annotation_clicked_id < 0;
+			if (!editAnnotation) renderAnnotations();
+			if (showFooterAnnotations) {
+				const float doneW = QuickEditLayout::ButtonWidth("Done", false);
+				const float targetX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - doneW;
+				if (targetX > ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetStyle().ItemSpacing.x)
+					ImGui::SameLine(targetX);
+				else
+					ImGui::SameLine();
+			}
 			if (ImGui::Button("Done") || keybindings.isPressed("CloseDialog")) ImGui::CloseCurrentPopup();
 		}
 		ImGui::EndPopup();

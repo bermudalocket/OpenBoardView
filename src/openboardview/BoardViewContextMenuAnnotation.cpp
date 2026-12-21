@@ -75,15 +75,23 @@ void BoardView::RenderAnnotationContextMenu(ContextMenuState &context, double tx
 			}
 		}
 		if ((m_annotation_clicked_id < 0) && (m_annotationnew_retain == false)) {
-			ImGui::Text("%c(%.2f, %.2f mm) %s %s%c%s%c",
-			            m_current_side ? 'B' : 'T', tx * LengthInputs::MmPerMil, ty * LengthInputs::MmPerMil,
-			            net.c_str(), partn.c_str(),
-			            partn.empty() || pin.empty() ? ' ' : '[',
-			            pin.c_str(),
-			            partn.empty() || pin.empty() ? ' ' : ']');
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextDisabled("Annotations ·");
+			ImGui::SameLine();
+			if (partn.empty() && net.empty()) {
+				ImGui::TextDisabled("%c(%.2f, %.2f mm)",
+				    m_current_side ? 'B' : 'T', tx * LengthInputs::MmPerMil, ty * LengthInputs::MmPerMil);
+			} else {
+				ImGui::Text("%s %s%c%s%c",
+				    net.c_str(), partn.c_str(),
+				    partn.empty() || pin.empty() ? ' ' : '[',
+				    pin.c_str(),
+				    partn.empty() || pin.empty() ? ' ' : ']');
+			}
+			ImGui::SameLine();
 		}
 		if (!m_annotationnew_retain && m_annotation_clicked_id < 0) {
-			if (ImGui::Button("New annotation##1")) {
+			if (ImGui::SmallButton("New annotation##1")) {
 				contextbufnew[0]        = 0;
 				m_annotationnew_retain  = true;
 				m_annotation_clicked_id = -1;
@@ -105,6 +113,11 @@ void BoardView::RenderAnnotationContextMenu(ContextMenuState &context, double tx
 				m_needsRedraw = true;
 				ImGui::CloseCurrentPopup();
 			}
+			ImGui::SameLine();
+			if (ImGui::Button("Cancel##newann")) {
+				m_annotationnew_retain = false;
+			}
+			ImGui::SameLine();
 		}
 		if ((m_annotation_clicked_id >= 0) && (ImGui::Button("Remove"))) {
 			m_annotations.Remove(m_annotations.annotations[m_annotation_clicked_id].id);
