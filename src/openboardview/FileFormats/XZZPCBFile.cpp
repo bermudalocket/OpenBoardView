@@ -59,12 +59,8 @@ std::vector<std::pair<BRDPoint, BRDPoint>> XZZPCBFile::xzz_arc_to_segments(int s
 	const int numPoints = 10;
 	std::vector<std::pair<BRDPoint, BRDPoint>> arc_segments{};
 
-	if (startAngle > endAngle) {
-		std::swap(startAngle, endAngle);
-	}
-
-	if (endAngle - startAngle > 180) {
-		startAngle += 360;
+	if (endAngle <= startAngle) {
+		endAngle += 360;
 	}
 
 	double startAngleD = static_cast<double>(startAngle);

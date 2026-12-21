@@ -81,14 +81,28 @@ void BoardView::Pan(int direction, int amount) {
 	m_needsRedraw       = true;
 }
 
+void BoardView::ClearComponentMoveSnapState() {
+	m_componentMoveGuides.clear();
+	m_componentMoveSpacingGuides.clear();
+	m_componentMovePadGuides.clear();
+}
+
 void BoardView::PrepareComponentPadSnaps() {
 	m_componentMoveUnsnappedCenter = m_componentMoving->centerpoint;
-	m_componentPadSnapped = false;
+	ClearComponentMoveSnapState();
 	for (auto &targets : m_componentPadTargets) targets.clear();
-	if (m_componentMoving->pins.empty()) return;
+	// High-pin-count packages (e.g. FBGAs) align by body edges/center rather than individual interior balls.
+	if (m_componentMoving->pins.empty() || m_componentMoving->pins.size() > 32) return;
+	const float movingMax = std::max(m_componentMoving->omax.x - m_componentMoving->omin.x,
+	                                 m_componentMoving->omax.y - m_componentMoving->omin.y);
+	const float tinyPx = DPIF(28.f);
 	for (const auto &pin : m_board->Pins()) {
 		if (!pin || pin->GetComponent() == m_componentMoving || !BoardElementIsVisible(pin)) continue;
 		if (!std::isfinite(pin->position.x) || !std::isfinite(pin->position.y)) continue;
+		if (const auto owner = pin->GetComponent()) {
+			const float ownerMax = std::max(owner->omax.x - owner->omin.x, owner->omax.y - owner->omin.y);
+			if (movingMax > 0.f && ownerMax > 0.f && ownerMax < movingMax * 0.2f && ownerMax * m_scale < tinyPx) continue;
+		}
 		const ImVec2 position(pin->position.x, pin->position.y);
 		if (m_componentMoveAxis != 2) m_componentPadTargets[0].push_back(position);
 		if (m_componentMoveAxis != 1) m_componentPadTargets[1].push_back(position);
@@ -99,121 +113,153 @@ void BoardView::PrepareComponentPadSnaps() {
 	          [](ImVec2 a, ImVec2 b) { return a.y < b.y; });
 }
 
-bool BoardView::SnapComponentPads(ImVec2 &target, float distance) {
+bool BoardView::SnapComponentPadsForAxis(ImVec2 &target, int axis, float distance, float maxPadGap,
+                                         ImVec2 &guideFrom, ImVec2 &guideTo) {
+	if (distance <= 0.f || axis < 0 || axis > 1) return false;
+	const auto &targets = m_componentPadTargets[axis];
+	if (targets.empty() || m_componentMoving->pins.empty() || m_componentMoving->pins.size() > 32) return false;
 	const auto &center = m_componentMoving->centerpoint;
 	const ImVec2 delta(target.x - center.x, target.y - center.y);
+	const auto along = [axis](ImVec2 point) { return axis == 0 ? point.x : point.y; };
+	const auto across = [axis](ImVec2 point) { return axis == 0 ? point.y : point.x; };
+
 	float bestDistance = distance;
-	constexpr float maxPadGap = 100.f; // Only align pads that are nearby on the perpendicular axis.
 	float bestAcross = maxPadGap;
-	int snapAxis = -1;
-	for (int axis = 0; axis < 2; ++axis) {
-		const auto along = [axis](ImVec2 point) { return axis == 0 ? point.x : point.y; };
-		const auto across = [axis](ImVec2 point) { return axis == 0 ? point.y : point.x; };
-		const auto &targets = m_componentPadTargets[axis];
-		if (targets.empty()) continue;
-		for (const auto &pin : m_componentMoving->pins) {
-			if (!pin || !BoardElementIsVisible(pin)) continue;
-			const ImVec2 predicted(pin->position.x + delta.x, pin->position.y + delta.y);
-			const float coordinate = along(predicted);
-			if (!std::isfinite(coordinate) || !std::isfinite(across(predicted))) continue;
-			auto match = std::lower_bound(targets.begin(), targets.end(), coordinate - bestDistance,
-			                              [&](ImVec2 point, float value) { return along(point) < value; });
-			for (; match != targets.end() && along(*match) <= coordinate + bestDistance; ++match) {
-				const float gap = std::abs(across(*match) - across(predicted));
-				const float offset = std::abs(along(*match) - coordinate);
-				if (gap > maxPadGap || offset > bestDistance ||
-				    (offset == bestDistance && (snapAxis < 0 || gap >= bestAcross))) continue;
-				bestDistance = offset;
-				bestAcross = gap;
-				snapAxis = axis;
-				m_componentPadGuideFrom = predicted;
-				m_componentPadGuideTo = *match;
-			}
+	bool snapped = false;
+	for (const auto &pin : m_componentMoving->pins) {
+		if (!pin || !BoardElementIsVisible(pin)) continue;
+		const ImVec2 predicted(pin->position.x + delta.x, pin->position.y + delta.y);
+		const float coordinate = along(predicted);
+		if (!std::isfinite(coordinate) || !std::isfinite(across(predicted))) continue;
+		auto match = std::lower_bound(targets.begin(), targets.end(), coordinate - bestDistance,
+		                              [&](ImVec2 point, float value) { return along(point) < value; });
+		for (; match != targets.end() && along(*match) <= coordinate + bestDistance; ++match) {
+			const float gap = std::abs(across(*match) - across(predicted));
+			const float offset = std::abs(along(*match) - coordinate);
+			if (gap > maxPadGap || offset > bestDistance ||
+			    (offset == bestDistance && (!snapped || gap >= bestAcross))) continue;
+			bestDistance = offset;
+			bestAcross = gap;
+			snapped = true;
+			guideFrom = predicted;
+			guideTo = *match;
 		}
 	}
-	if (snapAxis < 0) return false;
-	if (snapAxis == 0) {
-		target.x += m_componentPadGuideTo.x - m_componentPadGuideFrom.x;
-		m_componentPadGuideFrom.x = m_componentPadGuideTo.x;
+	if (!snapped) return false;
+	if (axis == 0) {
+		target.x += guideTo.x - guideFrom.x;
+		guideFrom.x = guideTo.x;
 	} else {
-		target.y += m_componentPadGuideTo.y - m_componentPadGuideFrom.y;
-		m_componentPadGuideFrom.y = m_componentPadGuideTo.y;
+		target.y += guideTo.y - guideFrom.y;
+		guideFrom.y = guideTo.y;
 	}
 	return true;
 }
 
 void BoardView::DragComponentBy(ImVec2 delta) {
-	m_componentMoveSnapTarget.reset();
-	m_componentMoveSpacingSnap = false;
-	m_componentMoveEdgeSnap = false;
-	m_componentPadSnapped = false;
-	const float snapDistance = 8.f / m_scale;
-	if (m_componentMoveAxis != 0) {
-		const bool horizontal = m_componentMoveAxis == 1;
-		// Track the pointer's movement independently of the snapped preview.
-		if (horizontal) m_componentMoveUnsnappedCenter.x += delta.x;
-		else m_componentMoveUnsnappedCenter.y += delta.y;
-		ImVec2 target = m_componentMoveUnsnappedCenter;
-		float &along = horizontal ? target.x : target.y;
-		float &across = horizontal ? target.y : target.x;
-
-		float bestDistance = snapDistance;
-		for (const auto &neighbor : m_componentMoveNeighbors) {
-			const float center = horizontal ? neighbor.x : neighbor.y;
-			const float distance = fabsf(center - along);
-			if (distance < bestDistance) {
-				bestDistance = distance;
-				m_componentMoveSnapTarget = neighbor.component;
-				m_componentMoveSnapValue = center;
-			}
-		}
-		for (const auto &candidate : m_componentMoveEdgeSnaps) {
-			const float distance = fabsf(candidate.targetValue - along);
-			if (distance < bestDistance) {
-				bestDistance = distance;
-				m_componentMoveSnapTarget = candidate.component;
-				m_componentMoveSnapValue = candidate.targetValue;
-				m_componentMoveSnapGuideValue = candidate.guideValue;
-				m_componentMoveEdgeSnap = true;
-			}
-		}
-		for (const auto &candidate : m_componentMoveSpacingCandidates) {
-			const float distance = fabsf(candidate.targetValue - along);
-			if (distance < bestDistance) {
-				bestDistance = distance;
-				m_componentMoveSnapTarget.reset();
-				m_componentMoveEdgeSnap = false;
-				m_componentMoveSnapValue = candidate.targetValue;
-				m_componentMoveSpacingSnap = true;
-				m_componentMoveSpacingFirst = candidate.first;
-				m_componentMoveSpacingSecond = candidate.second;
-			}
-		}
-		m_componentPadSnapped = SnapComponentPads(target, bestDistance);
-		if (!m_componentPadSnapped && (m_componentMoveSnapTarget || m_componentMoveSpacingSnap))
-			along = m_componentMoveSnapValue;
-		if (!m_componentPadSnapped && m_componentMoveSpacingSnap) {
-			const ImVec2 &first = m_componentMoveSpacingFirst->centerpoint;
-			const ImVec2 &second = m_componentMoveSpacingSecond->centerpoint;
-			const float firstAcross = horizontal ? first.y : first.x;
-			const float secondAcross = horizontal ? second.y : second.x;
-			const auto &low = m_componentMoving->omin;
-			const auto &high = m_componentMoving->omax;
-			const float halfWidth = (horizontal ? high.y - low.y : high.x - low.x) * 0.5f;
-			// Stay within the same row or column and use an existing center so
-			// repeated snaps don't shift the line as more components are added.
-			if (fabsf(firstAcross - secondAcross) <= std::min(snapDistance, halfWidth) &&
-			    fabsf(firstAcross - across) <= halfWidth)
-				across = firstAcross;
-		}
-		delta = ImVec2(target.x - m_componentMoving->centerpoint.x, target.y - m_componentMoving->centerpoint.y);
+	ClearComponentMoveSnapState();
+	if (m_componentMoveAxis == 1) {
+		m_componentMoveUnsnappedCenter.x += delta.x;
+	} else if (m_componentMoveAxis == 2) {
+		m_componentMoveUnsnappedCenter.y += delta.y;
 	} else {
 		m_componentMoveUnsnappedCenter.x += delta.x;
 		m_componentMoveUnsnappedCenter.y += delta.y;
-		ImVec2 target = m_componentMoveUnsnappedCenter;
-		m_componentPadSnapped = SnapComponentPads(target, snapDistance);
-		delta = ImVec2(target.x - m_componentMoving->centerpoint.x, target.y - m_componentMoving->centerpoint.y);
 	}
+
+	ImVec2 target = m_componentMoveUnsnappedCenter;
+
+	if (!ImGui::GetIO().KeyAlt && m_board && m_componentMoving && ComponentOutlineIsValid(*m_componentMoving)) {
+		const float x0 = m_sidebar_width;
+		const float y0 = m_menu_height;
+		const float x1 = m_sidebar_width + m_board_surface.x;
+		const float y1 = m_menu_height + m_board_surface.y;
+		const ImVec2 corners[4] = {
+		    ScreenToCoord(x0, y0),
+		    ScreenToCoord(x1, y0),
+		    ScreenToCoord(x1, y1),
+		    ScreenToCoord(x0, y1),
+		};
+		ComponentSnap::Params params;
+		params.viewport = {corners[0].x, corners[0].y, corners[0].x, corners[0].y};
+		for (int i = 1; i < 4; ++i) {
+			params.viewport.minX = std::min(params.viewport.minX, corners[i].x);
+			params.viewport.minY = std::min(params.viewport.minY, corners[i].y);
+			params.viewport.maxX = std::max(params.viewport.maxX, corners[i].x);
+			params.viewport.maxY = std::max(params.viewport.maxY, corners[i].y);
+		}
+		params.scale = m_scale;
+		params.snapPixels = DPIF(8.f);
+		params.viewportMarginPx = DPIF(24.f);
+		params.tinyNeighborScreenPx = DPIF(28.f);
+		params.moveAxis = m_componentMoveAxis;
+
+		const auto makeBox = [](const Component &comp, float dx, float dy, size_t id) {
+			return ComponentSnap::Box{
+			    comp.omin.x + dx, comp.omin.y + dy,
+			    comp.omax.x + dx, comp.omax.y + dy,
+			    comp.centerpoint.x + dx, comp.centerpoint.y + dy,
+			    id,
+			};
+		};
+
+		const ImVec2 unsnappedShift(target.x - m_componentMoving->centerpoint.x,
+		                            target.y - m_componentMoving->centerpoint.y);
+		const ComponentSnap::Box unsnappedBox = makeBox(*m_componentMoving, unsnappedShift.x, unsnappedShift.y, 0);
+
+		std::vector<ComponentSnap::Box> neighborBoxes;
+		std::vector<std::shared_ptr<Component>> neighborComps;
+		neighborBoxes.reserve(m_board->Components().size());
+		neighborComps.reserve(m_board->Components().size());
+		for (const auto &neighbor : m_board->Components()) {
+			if (!neighbor || neighbor == m_componentMoving || neighbor->is_dummy() ||
+			    !BoardElementIsVisible(neighbor) || !ComponentOutlineIsValid(*neighbor)) continue;
+			neighborBoxes.push_back(makeBox(*neighbor, 0.f, 0.f, neighborComps.size()));
+			neighborComps.push_back(neighbor);
+		}
+
+		auto solved = ComponentSnap::SolveBodySnaps(unsnappedBox, neighborBoxes, params);
+		target = ImVec2(solved.targetX, solved.targetY);
+		std::array<bool, 2> finalSnapped = solved.snapped;
+
+		const float safeScale = std::max(m_scale, 1e-4f);
+		const float maxPadGap = std::min(100.f, std::max(30.f, unsnappedBox.MaxDim() * 1.5f));
+		const float padTieBias = DPIF(1.5f) / safeScale;
+		for (int axis = 0; axis < 2; ++axis) {
+			if (m_componentMoveAxis == 1 && axis != 0) continue;
+			if (m_componentMoveAxis == 2 && axis != 1) continue;
+			const float padLimit = solved.snapped[axis]
+			                           ? std::max(0.f, solved.bestDistance[axis] - padTieBias)
+			                           : solved.snapDistance;
+			if (padLimit <= 0.f) continue;
+			ImVec2 padTarget = target;
+			if (axis == 0) padTarget.x = m_componentMoveUnsnappedCenter.x;
+			else padTarget.y = m_componentMoveUnsnappedCenter.y;
+			ImVec2 guideFrom, guideTo;
+			if (SnapComponentPadsForAxis(padTarget, axis, padLimit, maxPadGap, guideFrom, guideTo)) {
+				if (axis == 0) target.x = padTarget.x;
+				else target.y = padTarget.y;
+				finalSnapped[axis] = true;
+				solved.hasSpacing[axis] = false;
+				m_componentMovePadGuides.push_back({guideFrom, guideTo});
+			}
+		}
+
+		for (int axis = 0; axis < 2; ++axis) {
+			if (!solved.hasSpacing[axis]) continue;
+			const auto &sg = solved.spacing[axis];
+			if (sg.firstId < neighborComps.size() && sg.secondId < neighborComps.size()) {
+				m_componentMoveSpacingGuides.push_back({axis, neighborComps[sg.firstId], neighborComps[sg.secondId]});
+			}
+		}
+
+		const ImVec2 finalShift(target.x - m_componentMoving->centerpoint.x,
+		                        target.y - m_componentMoving->centerpoint.y);
+		const ComponentSnap::Box snappedBox = makeBox(*m_componentMoving, finalShift.x, finalShift.y, 0);
+		m_componentMoveGuides = ComponentSnap::CollectAlignmentGuides(snappedBox, neighborBoxes, params, finalSnapped);
+	}
+
+	delta = ImVec2(target.x - m_componentMoving->centerpoint.x, target.y - m_componentMoving->centerpoint.y);
 	MoveComponentBy(m_componentMoving, delta.x, delta.y);
 	m_componentMoveAccum.x += delta.x;
 	m_componentMoveAccum.y += delta.y;
@@ -372,15 +418,7 @@ void BoardView::HandleInput() {
 					OrientComponent(m_componentMoving, -m_componentMoveRotation, false);
 				m_componentMoveAccum    = {0.f, 0.f};
 				m_componentMoveRotation = 0.f;
-				m_componentMoveSnapTarget.reset();
-				m_componentPadSnapped = false;
-				m_componentMoveNeighbors.clear();
-				m_componentMoveEdgeSnaps.clear();
-				m_componentMoveSpacingCandidates.clear();
-				m_componentMoveSpacingSnap = false;
-				m_componentMoveSpacingFirst.reset();
-				m_componentMoveSpacingSecond.reset();
-				m_componentMoveEdgeSnap = false;
+				ClearComponentMoveSnapState();
 				m_componentMoveActive   = false;
 				m_dragging_token        = 0;
 				m_componentMoving.reset();
@@ -429,65 +467,6 @@ void BoardView::HandleInput() {
 					m_componentMoveRotation = 0.f;
 					m_componentMoveAxis = axis;
 					PrepareComponentPadSnaps();
-					m_componentMoveNeighbors.clear();
-					m_componentMoveEdgeSnaps.clear();
-					m_componentMoveSpacingCandidates.clear();
-					m_componentMoveSnapTarget.reset();
-					m_componentMoveEdgeSnap = false;
-					m_componentMoveSpacingSnap = false;
-					m_componentMoveSpacingFirst.reset();
-					m_componentMoveSpacingSecond.reset();
-					for (const auto &neighbor : m_board->Components()) {
-						if (neighbor == selected || !BoardElementIsVisible(neighbor)) continue;
-						float ownHalf = (axis == 1) ? (selected->omax.y - selected->omin.y) * 0.5f
-						                           : (selected->omax.x - selected->omin.x) * 0.5f;
-						float neighborHalf = (axis == 1) ? (neighbor->omax.y - neighbor->omin.y) * 0.5f
-						                                : (neighbor->omax.x - neighbor->omin.x) * 0.5f;
-						float ownPerpendicular = (axis == 1) ? selected->centerpoint.y : selected->centerpoint.x;
-						float neighborPerpendicular = (axis == 1) ? neighbor->centerpoint.y : neighbor->centerpoint.x;
-						if (fabsf(neighborPerpendicular - ownPerpendicular) <= ownHalf + neighborHalf + 100.f) {
-							m_componentMoveNeighbors.push_back({neighbor, neighbor->centerpoint.x, neighbor->centerpoint.y});
-							const float ownLow = (axis == 1) ? selected->omin.x : selected->omin.y;
-							const float ownHigh = (axis == 1) ? selected->omax.x : selected->omax.y;
-							const float neighborLow = (axis == 1) ? neighbor->omin.x : neighbor->omin.y;
-							const float neighborHigh = (axis == 1) ? neighbor->omax.x : neighbor->omax.y;
-							const float ownCenter = (axis == 1) ? selected->centerpoint.x : selected->centerpoint.y;
-							m_componentMoveEdgeSnaps.push_back({neighbor, ownCenter + neighborLow - ownLow, neighborLow});
-							m_componentMoveEdgeSnaps.push_back({neighbor, ownCenter + neighborHigh - ownHigh, neighborHigh});
-						}
-					}
-					std::sort(m_componentMoveNeighbors.begin(), m_componentMoveNeighbors.end(), [axis](const ComponentMoveNeighbor &a, const ComponentMoveNeighbor &b) {
-						return (axis == 1) ? a.x < b.x : a.y < b.y;
-					});
-					for (size_t i = 0; i + 1 < m_componentMoveNeighbors.size(); ++i) {
-						const auto &first = m_componentMoveNeighbors[i];
-						const auto &second = m_componentMoveNeighbors[i + 1];
-							float firstValue = (axis == 1) ? first.x : first.y;
-							float secondValue = (axis == 1) ? second.x : second.y;
-							if (fabsf(firstValue - secondValue) < 1.f) continue;
-							float firstPerp = (axis == 1) ? first.y : first.x;
-							float secondPerp = (axis == 1) ? second.y : second.x;
-							float firstHalf = (axis == 1) ? (first.component->omax.y - first.component->omin.y) * 0.5f
-							                            : (first.component->omax.x - first.component->omin.x) * 0.5f;
-							float secondHalf = (axis == 1) ? (second.component->omax.y - second.component->omin.y) * 0.5f
-							                             : (second.component->omax.x - second.component->omin.x) * 0.5f;
-							if (fabsf(firstPerp - secondPerp) > firstHalf + secondHalf + 100.f) continue;
-							const float axisHalfFirst = (axis == 1)
-							                               ? (first.component->omax.x - first.component->omin.x) * 0.5f
-							                               : (first.component->omax.y - first.component->omin.y) * 0.5f;
-							const float axisHalfSecond = (axis == 1)
-							                                ? (second.component->omax.x - second.component->omin.x) * 0.5f
-							                                : (second.component->omax.y - second.component->omin.y) * 0.5f;
-							const float movingHalf = (axis == 1)
-							                            ? (selected->omax.x - selected->omin.x) * 0.5f
-							                            : (selected->omax.y - selected->omin.y) * 0.5f;
-							const float between = (firstValue + secondValue + axisHalfFirst - axisHalfSecond) * 0.5f;
-							const float before = 2.f * firstValue - secondValue + axisHalfSecond - movingHalf;
-							const float after = 2.f * secondValue - firstValue - axisHalfFirst + movingHalf;
-							m_componentMoveSpacingCandidates.push_back({first.component, second.component, firstValue, secondValue, between});
-							m_componentMoveSpacingCandidates.push_back({first.component, second.component, firstValue, secondValue, before});
-							m_componentMoveSpacingCandidates.push_back({first.component, second.component, firstValue, secondValue, after});
-					}
 					m_dragging_token = 3;
 				}
 			}
@@ -625,69 +604,92 @@ void BoardView::HandleInput() {
 							}
 						}
 					} else {
-						m_pinSelected = selection;
-
-						if (m_pinSelected) {
-							if (!io.KeyCtrl) {
-								for (auto p : m_board->Components()) {
-									p->visualmode = p->CVMNormal;
-								}
-								m_partHighlighted.resize(0);
-								m_pinHighlighted.resize(0);
+						if (selection && io.KeyCtrl && selection->net && !selection->net->original_name.empty()) {
+							// Ctrl+click pins on the board to multi-select nets
+							if (m_selectedNets.empty() && m_pinSelected && m_pinSelected->net &&
+							    !m_pinSelected->net->original_name.empty() &&
+							    m_pinSelected->net->original_name != selection->net->original_name) {
+								m_selectedNets.push_back(m_pinSelected->net->original_name);
 							}
-							m_pinSelected->GetComponent()->visualmode = m_pinSelected->GetComponent()->CVMSelected;
-							if (!contains(m_pinSelected->GetComponent(), m_partHighlighted))
-								m_partHighlighted.push_back(m_pinSelected->GetComponent());
-						}
+							ToggleSelectedNet(selection->net->original_name, false);
+							if (m_selectedNets.size() == 1 && m_selectedNets[0] == selection->net->original_name) {
+								m_pinSelected = selection;
+							} else {
+								m_pinSelected.reset();
+							}
+							if (auto comp = selection->GetComponent()) {
+								comp->visualmode = comp->CVMSelected;
+								if (!contains(comp, m_partHighlighted)) m_partHighlighted.push_back(comp);
+							}
+						} else {
+							m_pinSelected = selection;
 
-						if (m_pinSelected == nullptr) {
-							bool any_hits = false;
+							if (m_pinSelected) {
+								if (!io.KeyCtrl) {
+									for (auto p : m_board->Components()) {
+										p->visualmode = p->CVMNormal;
+									}
+									m_partHighlighted.resize(0);
+									m_pinHighlighted.resize(0);
+									m_selectedNets.clear();
+								}
+								m_pinSelected->GetComponent()->visualmode = m_pinSelected->GetComponent()->CVMSelected;
+								if (!contains(m_pinSelected->GetComponent(), m_partHighlighted))
+									m_partHighlighted.push_back(m_pinSelected->GetComponent());
+							}
 
-							for (auto &part : m_board->Components()) {
-								if (!BoardElementIsVisible(part)) continue;
-								if (ComponentOutlineContains(*part, pos)) {
-									any_hits = true;
+							if (m_pinSelected == nullptr) {
+								bool any_hits = false;
 
-									bool partInList = contains(part, m_partHighlighted);
+								for (auto &part : m_board->Components()) {
+									if (!BoardElementIsVisible(part)) continue;
+									if (ComponentOutlineContains(*part, pos)) {
+										any_hits = true;
 
-									/*
-									 * If the CTRL key isn't held down, then we have to
-									 * flush any existing highlighted parts
-									 */
-									if (io.KeyCtrl) {
-										if (!partInList) {
+										bool partInList = contains(part, m_partHighlighted);
+
+										/*
+										 * If the CTRL key isn't held down, then we have to
+										 * flush any existing highlighted parts
+										 */
+										if (io.KeyCtrl) {
+											if (!partInList) {
+												m_partHighlighted.push_back(part);
+												part->visualmode = part->CVMSelected;
+												m_componentInfo = {};
+											} else {
+												remove(part, m_partHighlighted);
+												part->visualmode = part->CVMNormal;
+											}
+
+										} else {
+											for (auto p : m_board->Components()) {
+												p->visualmode = p->CVMNormal;
+											}
+											m_partHighlighted.resize(0);
+											m_pinHighlighted.resize(0);
+											m_selectedNets.clear();
 											m_partHighlighted.push_back(part);
 											part->visualmode = part->CVMSelected;
-											m_componentInfo = {};
-										} else {
-											remove(part, m_partHighlighted);
-											part->visualmode = part->CVMNormal;
 										}
+									} // if hit
+								}     // for each part on the board
 
-									} else {
-										for (auto p : m_board->Components()) {
-											p->visualmode = p->CVMNormal;
-										}
-										m_partHighlighted.resize(0);
-										m_pinHighlighted.resize(0);
-										m_partHighlighted.push_back(part);
-										part->visualmode = part->CVMSelected;
+								/*
+								 * If we aren't holding down CTRL and we click to a
+								 * non pin, non part area, then we clear everything
+								 */
+								if ((!any_hits) && (!io.KeyCtrl)) {
+									for (auto &part : m_board->Components()) {
+										part->visualmode = part->CVMNormal;
 									}
-								} // if hit
-							}     // for each part on the board
-
-							/*
-							 * If we aren't holding down CTRL and we click to a
-							 * non pin, non part area, then we clear everything
-							 */
-							if ((!any_hits) && (!io.KeyCtrl)) {
-								for (auto &part : m_board->Components()) {
-									part->visualmode = part->CVMNormal;
+									m_partHighlighted.clear();
+									m_pinHighlighted.clear();
+									m_selectedNets.clear();
 								}
-								m_partHighlighted.clear();
-							}
 
-						} // if a pin wasn't selected
+							} // if a pin wasn't selected
+						}
 					}
 
 				}

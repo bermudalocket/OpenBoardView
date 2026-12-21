@@ -168,10 +168,16 @@ void BoardView::ResetBoardSessionState() {
 	m_contextMenu = {};
 	m_showRenameDialog = false;
 	m_showVoltageDialog = false;
+	ResetNetColorDialog();
+	ResetDuplicatePinsDialog();
 	m_showCxnExportDialog = false;
 	m_cxnExportRoot.reset();
 	m_cxnExportFocusNet = nullptr;
 	ResetFineTuneDialog();
+	ResetResizeBoardDialog();
+	m_originalOutlinePoints.clear();
+	m_originalOutlineSegments.clear();
+	m_originalOutlineBounds = {};
 	m_showRevisionDialog = false;
 	m_closeBoardPopups = true;
 	m_annotationDragging = -1;
@@ -179,14 +185,8 @@ void BoardView::ResetBoardSessionState() {
 	m_componentMoveActive = false;
 	m_packageResizeCancelled = false;
 	m_componentMoving.reset();
-	m_componentMoveSnapTarget.reset();
-	m_componentPadSnapped = false;
+	ClearComponentMoveSnapState();
 	for (auto &targets : m_componentPadTargets) targets.clear();
-	m_componentMoveNeighbors.clear();
-	m_componentMoveEdgeSnaps.clear();
-	m_componentMoveSpacingCandidates.clear();
-	m_componentMoveSpacingFirst.reset();
-	m_componentMoveSpacingSecond.reset();
 	m_padMoveActive = false;
 	m_padMoving.reset();
 	m_padMoveComp.reset();
@@ -200,6 +200,7 @@ void BoardView::ResetBoardSessionState() {
 	m_undoStack.clear();
 	m_redoStack.clear();
 	m_absorbedComponents.clear();
+	m_mergedPinSnapshots.clear();
 	m_undoRedoError.clear();
 	m_undoRedoStatus.clear();
 	m_undoRedoStatusUntil = 0.0;
@@ -219,6 +220,7 @@ void BoardView::ResetBoardSessionState() {
 	m_pinSelected.reset();
 	m_pinHighlighted.clear();
 	m_partHighlighted.clear();
+	m_selectedNets.clear();
 	m_pinHighlightedHovered.reset();
 	currentlyHoveredPin.reset();
 	currentlyHoveredPart.reset();
@@ -314,6 +316,8 @@ int BoardView::LoadFile(const filesystem::path &filepath) {
 	m_rotation = 0;
 	m_current_side = 0;
 	EPCCheck();
+	CaptureOriginalBoardOutline();
+	ApplyBoardOutlineBounds(false);
 
 	m_annotations.Bind(&m_boardState);
 	m_annotations.Load();

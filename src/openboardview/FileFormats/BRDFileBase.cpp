@@ -97,6 +97,11 @@ std::vector<std::pair<BRDPoint, BRDPoint> > BRDFileBase::arc_to_segments(
 {
 	std::vector<std::pair<BRDPoint, BRDPoint>> arc_segments{};
 
+	const double kTwoPi = 2.0 * std::acos(-1.0);
+	while (endAngle <= startAngle) {
+		endAngle += kTwoPi;
+	}
+
 	BRDPoint p = p1;
 	BRDPoint pold = p1;
 	for (double i = startAngle + arc_slice_angle_rad; i < endAngle; i += arc_slice_angle_rad) {

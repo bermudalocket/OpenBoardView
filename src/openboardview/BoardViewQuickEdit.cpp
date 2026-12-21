@@ -316,15 +316,7 @@ void BoardView::RenderQuickEditFootprint(const std::shared_ptr<Component> &compo
 		m_componentMoveAccum = {0.f, 0.f};
 		m_componentMoveRotation = 0.f;
 		m_componentMoveAxis = 0;
-		m_componentMoveSnapTarget.reset();
-		m_componentPadSnapped = false;
-		m_componentMoveNeighbors.clear();
-		m_componentMoveEdgeSnaps.clear();
-		m_componentMoveSpacingCandidates.clear();
-		m_componentMoveSpacingSnap = false;
-		m_componentMoveSpacingFirst.reset();
-		m_componentMoveSpacingSecond.reset();
-		m_componentMoveEdgeSnap = false;
+		ClearComponentMoveSnapState();
 		ImGui::CloseCurrentPopup();
 	}
 
@@ -336,8 +328,12 @@ void BoardView::RenderQuickEditFootprint(const std::shared_ptr<Component> &compo
 			ImGui::CloseCurrentPopup();
 	}
 
+	const bool valid = ComponentOutlineIsValid(*component);
 	ImGui::SeparatorText("Rotate");
-	const struct { const char *label; float angle; } rotations[] = {{"↺ CCW", -90.f}, {"↻ CW", 90.f}, {"180°", 180.f}};
+	ImGui::BeginDisabled(!valid);
+	const float cwAngle = ScreenClockwiseToBoardAngle(90.f);
+	const struct { const char *label; float angle; } rotations[] = {
+	    {"↺ CCW", -cwAngle}, {"↻ CW", cwAngle}, {"180°", 180.f}};
 	for (const auto &rotation : rotations) {
 		if (&rotation != std::begin(rotations)) SameLineIfFits(rotation.label);
 		if (ImGui::SmallButton(rotation.label) &&
@@ -353,13 +349,14 @@ void BoardView::RenderQuickEditFootprint(const std::shared_ptr<Component> &compo
 			const auto &b = component->outline[(i + 1) % component->outline.size()];
 			const float dx = b.x - a.x, dy = b.y - a.y;
 			const float length = dx * dx + dy * dy;
-			if (length <= longest) continue;
+			if (!std::isfinite(length) || !(length > longest)) continue;
 			longest = length;
 			angle = std::atan2(dy, dx) * 180.f / static_cast<float>(M_PI);
 		}
 		const float adjustment = std::round(angle / 90.f) * 90.f - angle;
-		if (std::fabs(adjustment) <= 0.001f ||
-		    TransformComponentWithUndo(component, 0.f, 0.f, adjustment, "Snap rotation: " + component->name))
+		if (std::isfinite(adjustment) &&
+		    (std::fabs(adjustment) <= 0.001f ||
+		     TransformComponentWithUndo(component, 0.f, 0.f, adjustment, "Snap rotation: " + component->name)))
 			ImGui::CloseCurrentPopup();
 	}
 	offset = m_boardState.GetFootprintOffset(component->original_name);
@@ -369,8 +366,8 @@ void BoardView::RenderQuickEditFootprint(const std::shared_ptr<Component> &compo
 		    TransformComponentWithUndo(component, 0.f, 0.f, -offset.angle, "Reset rotation: " + component->name))
 			ImGui::CloseCurrentPopup();
 	}
+	ImGui::EndDisabled();
 
-	const bool valid = ComponentOutlineIsValid(*component);
 	ImGui::SeparatorText("Flip");
 	ImGui::BeginDisabled(!valid);
 	if (ImGui::SmallButton("Flip left–right") && FlipComponentWithUndo(component, true))

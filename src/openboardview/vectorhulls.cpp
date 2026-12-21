@@ -163,11 +163,11 @@ std::array<ImVec2, 4> VHMBBCalculate(std::vector<ImVec2> hull, double psz) {
 // 1 --> Clockwise
 // 2 --> Counterclockwise
 int VHConvexHullOrientation(ImVec2 p, ImVec2 q, ImVec2 r) {
+	const double val = (double(q.y) - p.y) * (double(r.x) - q.x) -
+	                   (double(q.x) - p.x) * (double(r.y) - q.y);
 
-	int val = trunc(((q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y)));
-
-	if (val == 0) return 0;   // colinear
-	return (val > 0) ? 1 : 2; // clock or counterclock wise
+	if (val == 0.0) return 0;   // colinear
+	return (val > 0.0) ? 1 : 2; // clock or counterclock wise
 }
 
 std::vector<ImVec2> VHConvexHull(const std::vector<ImVec2> &points) {
@@ -217,67 +217,60 @@ std::vector<ImVec2> VHConvexHull(const std::vector<ImVec2> &points) {
 }
 
 int VHTightenHull(ImVec2 hull[], int n, double threshold) {
-	// theory: circle the hull, compare 3 points at a time, if the mid point is
-	// sub-angular then make it equal the first point and move to the 3rd.
-	int i, ni;
-	ImVec2 *a, *b, *c;
-	double a1, a2, ad;
-	// First cycle, we look for sub-threshold 2-segment runs
-	for (i = 0; i < n; i++) {
-		a = &(hull[i]);
-		b = &(hull[(i + 1) % n]);
-		c = &(hull[(i + 2) % n]);
+	if (n < 3) return n > 0 ? n : 0;
 
-		a1 = VHAngleToX(*a, *b);
-		a2 = VHAngleToX(*b, *c);
-		if (a1 > a2)
-			ad = a1 - a2;
-		else
-			ad = a2 - a1;
+	// Mark vertices whose turn angle is below threshold without mutating hull[] mid-pass.
+	std::vector<bool> keep(static_cast<size_t>(n), true);
+	for (int i = 0; i < n; i++) {
+		const ImVec2 &a = hull[i];
+		const ImVec2 &b = hull[(i + 1) % n];
+		const ImVec2 &c = hull[(i + 2) % n];
+
+		const double a1 = VHAngleToX(a, b);
+		const double a2 = VHAngleToX(b, c);
+		double ad = std::fabs(a1 - a2);
+		if (ad > M_PI) ad = 2.0 * M_PI - ad;
 
 		if (ad < threshold) {
-			//			fprintf(stderr,"angle below threshold
-			//(%0.2f)\n", ad);
-			*b = *a;
+			keep[static_cast<size_t>((i + 1) % n)] = false;
 		}
-	} // end first cycle
+	}
 
-	// Second cycle, we compact the hull
 	int output_index = 0;
-	i                = 0;
-	while (i < n) {
-		ni = (i + 1) % n;
-		if ((hull[i].x == hull[ni].x) && (hull[i].y == hull[ni].y)) {
-			// match found, discard one
-			i++;
+	for (int i = 0; i < n; i++) {
+		if (!keep[static_cast<size_t>(i)]) continue;
+		if (output_index > 0 &&
+		    hull[output_index - 1].x == hull[i].x &&
+		    hull[output_index - 1].y == hull[i].y) {
 			continue;
 		}
-
-		hull[output_index] = hull[i];
-		output_index++;
-		i++;
+		hull[output_index++] = hull[i];
+	}
+	if (output_index > 1 &&
+	    hull[output_index - 1].x == hull[0].x &&
+	    hull[output_index - 1].y == hull[0].y) {
+		--output_index;
 	}
 
 	return output_index;
 }
 
 bool GetIntersection(ImVec2 p0, ImVec2 p1, ImVec2 p2, ImVec2 p3, ImVec2 *i) {
+	const double s1x = double(p1.x) - p0.x;
+	const double s1y = double(p1.y) - p0.y;
+	const double s2x = double(p3.x) - p2.x;
+	const double s2y = double(p3.y) - p2.y;
+	const double denom = -s2x * s1y + s1x * s2y;
+	if (denom == 0.0) return false;
 
-	ImVec2 s1, s2;
-	s1.x = p1.x - p0.x;
-	s1.y = p1.y - p0.y;
-	s2.x = p3.x - p2.x;
-	s2.y = p3.y - p2.y;
+	const double s = (-s1y * (double(p0.x) - p2.x) + s1x * (double(p0.y) - p2.y)) / denom;
+	const double t = ( s2x * (double(p0.y) - p2.y) - s2y * (double(p0.x) - p2.x)) / denom;
 
-	double s = (-s1.y * (p0.x - p2.x) + s1.x * (p0.y - p2.y)) / (-s2.x * s1.y + s1.x * s2.y);
-	double t = (s2.x * (p0.y - p2.y) - s2.y * (p0.x - p2.x)) / (-s2.x * s1.y + s1.x * s2.y);
-
-	if (s >= 0 && s <= 1 && t >= 0 && t <= 1) {
+	if (s >= 0.0 && s <= 1.0 && t >= 0.0 && t <= 1.0) {
 		// Collision detected
-		//
 		if (i) {
-			i->x = p0.x + (t * s1.x);
-			i->y = p0.y + (t * s1.y);
+			i->x = static_cast<float>(p0.x + (t * s1x));
+			i->y = static_cast<float>(p0.y + (t * s1y));
 		}
 		return true;
 	}

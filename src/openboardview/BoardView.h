@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Board.h"
+#include "ComponentSnap.h"
 #include "NetList.h"
 #include "PartList.h"
 #include "Searcher.h"
@@ -256,6 +257,22 @@ struct BoardView {
 	BoardState::ICDetails m_quickEditICDetails;
 	bool m_quickEditICDetailsSaveFailed = false;
 	void VoltageDialog(void);
+	struct NetColorDialogState;
+	std::shared_ptr<NetColorDialogState> m_netColorDialog;
+	std::vector<std::string> m_selectedNets;
+	void SetSelectedNets(const std::vector<std::string> &netOriginals, bool focusLast = false);
+	void ToggleSelectedNet(const std::string &netOriginal, bool focusIfAdded = false);
+	bool IsNetSelected(const std::string &netOriginal) const;
+	void SyncSelectedNetHighlights(bool clearParts = false);
+	void ClearSelectedNets();
+	bool SetNetColorWithUndo(const std::string &original, uint32_t color, const std::string &displayName = {});
+	bool SetNetColorsWithUndo(const std::vector<std::pair<std::string, uint32_t>> &changes, const std::string &label);
+	bool ClearNetColorsWithUndo(const std::vector<std::string> &netOriginals);
+	void OpenNetColorDialog(const std::vector<std::string> &netOriginals, const std::string &title = {});
+	void OpenAutoColorNetsDialog(const std::vector<std::string> &netOriginals,
+	                             const std::shared_ptr<Component> &componentScope = nullptr);
+	void ResetNetColorDialog();
+	void NetColorDialog();
 	void OpenNetRename(const Net &net, const std::string &name);
 	bool NetRenameWouldMerge(const std::string &original, const std::string &name);
 	bool RenameNetWithUndo(const std::string &original, const std::string &name);
@@ -304,8 +321,10 @@ struct BoardView {
 	bool DoTransformComponent(const std::shared_ptr<Component> &comp, float dx, float dy, float angle);
 	bool SaveComponentTransform(const Component &comp, float dx, float dy, float angle, ImVec2 pivot, ImVec2 resizeShift);
 	void DragComponentBy(ImVec2 delta);
+	void ClearComponentMoveSnapState();
 	void PrepareComponentPadSnaps();
-	bool SnapComponentPads(ImVec2 &target, float distance);
+	bool SnapComponentPadsForAxis(ImVec2 &target, int axis, float distance, float maxPadGap,
+	                              ImVec2 &guideFrom, ImVec2 &guideTo);
 	void CommitComponentMove();
 	// includePins=false moves/rotates only the outline/centerpoint, leaving comp->pins
 	// untouched -- needed when a component's pins already hold final absolute positions
@@ -313,6 +332,11 @@ struct BoardView {
 	// on top of the saved offset.
 	void MoveComponentBy(std::shared_ptr<Component> comp, float dx, float dy, bool includePins = true);
 	void OrientComponent(const std::shared_ptr<Component> &comp, float angle, bool mirrored, bool includePins = true);
+	// Converts a screen-space clockwise rotation (degrees) into the board-space angle
+	// expected by OrientComponent (Y-up board space, X-mirrored on the bottom side).
+	float ScreenClockwiseToBoardAngle(float cwDegrees) const {
+		return m_current_side ? cwDegrees : -cwDegrees;
+	}
 	void RestoreComponentTransform(const std::shared_ptr<Component> &comp, const BoardState::ComponentOffset &offset, bool includePins);
 	bool FlipComponentWithUndo(const std::shared_ptr<Component> &comp, bool leftRight);
 	bool ResizeComponentTo(const std::shared_ptr<Component> &comp, float target_w, float target_h, bool resizePins = true);
@@ -337,6 +361,12 @@ struct BoardView {
 	std::deque<UndoAction> m_undoStack;
 	std::deque<UndoAction> m_redoStack;
 	std::unordered_map<std::string, std::shared_ptr<Component>> m_absorbedComponents;
+	struct MergedPinSnapshot {
+		std::weak_ptr<Pin> pin;
+		Point position;
+		float diameter = 0.f;
+	};
+	std::unordered_map<std::string, std::vector<MergedPinSnapshot>> m_mergedPinSnapshots;
 	bool m_undoRedoInProgress = false;
 	std::string m_undoRedoError;
 	std::string m_undoRedoStatus;
@@ -355,35 +385,18 @@ struct BoardView {
 	float m_componentMoveRotation = 0.f;
 	int m_componentMoveAxis = 0; // 0 = free, 1 = board X, 2 = board Y
 	std::array<std::vector<ImVec2>, 2> m_componentPadTargets;
-	bool m_componentPadSnapped = false;
-	ImVec2 m_componentPadGuideFrom, m_componentPadGuideTo;
-	struct ComponentMoveNeighbor {
-		std::shared_ptr<Component> component;
-		float x;
-		float y;
-	};
-	std::vector<ComponentMoveNeighbor> m_componentMoveNeighbors;
-	struct ComponentMoveEdgeSnap {
-		std::shared_ptr<Component> component;
-		float targetValue;
-		float guideValue;
-	};
-	std::vector<ComponentMoveEdgeSnap> m_componentMoveEdgeSnaps;
-	struct ComponentMoveSpacingCandidate {
+	struct ComponentMoveSpacingGuide {
+		int axis = 0; // 0 = board X, 1 = board Y
 		std::shared_ptr<Component> first;
 		std::shared_ptr<Component> second;
-		float firstValue;
-		float secondValue;
-		float targetValue;
 	};
-	std::vector<ComponentMoveSpacingCandidate> m_componentMoveSpacingCandidates;
-	std::shared_ptr<Component> m_componentMoveSnapTarget;
-	float m_componentMoveSnapValue = 0.f;
-	float m_componentMoveSnapGuideValue = 0.f;
-	bool m_componentMoveEdgeSnap = false;
-	bool m_componentMoveSpacingSnap = false;
-	std::shared_ptr<Component> m_componentMoveSpacingFirst;
-	std::shared_ptr<Component> m_componentMoveSpacingSecond;
+	struct ComponentMovePadGuide {
+		ImVec2 from{0.f, 0.f};
+		ImVec2 to{0.f, 0.f};
+	};
+	std::vector<ComponentSnap::AlignmentGuide> m_componentMoveGuides;
+	std::vector<ComponentMoveSpacingGuide> m_componentMoveSpacingGuides;
+	std::vector<ComponentMovePadGuide> m_componentMovePadGuides;
 
 	bool m_padMoveActive = false;
 	std::shared_ptr<Pin> m_padMoving;
@@ -458,6 +471,18 @@ struct BoardView {
 	// Duplicates any component (board-file or user-added) into a new rectangular
 	// user-component placed beside it, with unconnected pins.
 	std::shared_ptr<Component> DuplicateComponent(Component *src);
+	struct DuplicatePinTransferOptions {
+		bool copyPinMetadata = false;
+		// Maps source net original_name -> target net original_name (empty = leave unconnected).
+		std::unordered_map<std::string, std::string> netOverrides;
+	};
+	std::shared_ptr<Component> DuplicateComponentWithOptions(Component *src, const DuplicatePinTransferOptions &options);
+	void SelectDuplicatedComponent(const std::shared_ptr<Component> &newComp);
+	struct DuplicatePinsDialogState;
+	std::shared_ptr<DuplicatePinsDialogState> m_duplicatePinsDialog;
+	void StartDuplicateComponentWithPins(const std::shared_ptr<Component> &src);
+	void ResetDuplicatePinsDialog();
+	void DuplicatePinsDialog();
 	void InsertFootprint(const std::shared_ptr<Component> &component);
 	void RemovePinFromNet(const std::shared_ptr<Pin> &pin);
 	bool DeleteComponent(const std::shared_ptr<Component> &component);
@@ -582,8 +607,8 @@ struct BoardView {
 	ImVec4 m_lastBoardRect{};
 	int m_rotation; // set to 0 for original orientation [0-4]
 	int m_current_side;
-	int m_boardWidth; // board size in what coordinates? thou?
-	int m_boardHeight;
+	float m_boardWidth = 0.f; // board size in mils
+	float m_boardHeight = 0.f;
 	float m_menu_height;
 	float m_status_height;
 	ImVec2 m_board_surface;
@@ -647,6 +672,18 @@ struct BoardView {
 	void DrawPadConnections(ImDrawList *draw);
 	void DrawPadConnectionPreview(ImDrawList *draw);
 	void InitializeBoardView();
+	std::vector<Point> m_originalOutlinePoints;
+	std::vector<std::pair<Point, Point>> m_originalOutlineSegments;
+	BoardState::BoardOutlineBounds m_originalOutlineBounds;
+	struct BoardResizeState;
+	std::shared_ptr<BoardResizeState> m_boardResize;
+	void CaptureOriginalBoardOutline();
+	void ApplyBoardOutlineBounds(bool preserveCamera);
+	bool DoResizeBoard(const BoardState::BoardOutlineBounds &bounds, const std::string &label);
+	void OpenResizeBoardDialog();
+	void ResetResizeBoardDialog();
+	void ResizeBoardDialog();
+	void DrawBoardResizePreview(ImDrawList *draw);
 	int LoadFile(const filesystem::path &filepath);
 	std::string CreateBoard(filesystem::path filepath, int width, int height);
 	void OpenNewBoardDialog();

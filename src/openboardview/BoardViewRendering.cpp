@@ -1,5 +1,6 @@
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
+#include "NetColor.h"
 #include "Board.h"
 #include "GUI/DPI.h"
 #include "GUI/Fonts.h"
@@ -593,11 +594,18 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 	float top = clipMin.y + inset, bottom = clipMax.y - inset;
 
 	const auto *net = m_pinSelected->net;
+	uint32_t netWebColor = m_colors.pinNetWebColor;
+	if (!m_boardState.netColors.empty()) {
+		auto cit = m_boardState.netColors.find(net->original_name);
+		if (cit != m_boardState.netColors.end() && cit->second != 0u) {
+			netWebColor = RingColorForNetColor(cit->second);
+		}
+	}
 	for (const auto &p : net->pins) {
 		if (p->net != net) continue;
 		const auto component = p->GetComponent();
 		if (!component || !ComponentIsPresentInActiveRevision(component.get())) continue;
-		uint32_t col = m_colors.pinNetWebColor;
+		uint32_t col = netWebColor;
 		if (!BoardElementIsVisible(component)) {
 			col = m_colors.pinNetWebOSColor;
 			draw->AddCircle(CoordToScreen(p->position.x, p->position.y), p->diameter * m_scale, col, 16);
@@ -618,7 +626,7 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 				point.y = std::max(top, std::min(bottom, point.y));
 				std::string label = component ? component->name : std::string("?");
 				label += "." + (p->name.empty() ? p->number : p->name);
-				offscreenPins.push_back({point, ImVec2(dx, dy), label, m_colors.pinNetWebColor, edge});
+				offscreenPins.push_back({point, ImVec2(dx, dy), label, netWebColor, edge});
 			}
 		}
 
@@ -665,19 +673,21 @@ void BoardView::DrawNetWeb(ImDrawList *draw) {
 			bool vertical = edge < 2;
 			float edgeStart = vertical ? top : left;
 			float edgeEnd = vertical ? bottom : right;
+			const float boxH = fontSize + DPIF(6.f);
+			auto extent = [&](const EdgeLabel &label) { return vertical ? boxH : label.width; };
 			for (auto &label : labels) {
-				float half = label.width * 0.5f + DPIF(7.f);
+				float half = extent(label) * 0.5f + DPIF(7.f);
 				label.along = std::max(edgeStart + half, std::min(edgeEnd - half, label.along));
 			}
 			for (size_t i = 1; i < labels.size(); ++i) {
-				float gap = (labels[i - 1].width + labels[i].width) * 0.5f + DPIF(10.f);
+				float gap = (extent(labels[i - 1]) + extent(labels[i])) * 0.5f + DPIF(10.f);
 				labels[i].along = std::max(labels[i].along, labels[i - 1].along + gap);
 			}
 			for (size_t i = labels.size(); i > 1; --i) {
 				EdgeLabel &current = labels[i - 1];
 				EdgeLabel &previous = labels[i - 2];
-				float gap = (current.width + previous.width) * 0.5f + DPIF(10.f);
-				float maxCenter = edgeEnd - current.width * 0.5f - DPIF(7.f);
+				float gap = (extent(current) + extent(previous)) * 0.5f + DPIF(10.f);
+				float maxCenter = edgeEnd - extent(current) * 0.5f - DPIF(7.f);
 				current.along = std::min(current.along, maxCenter);
 				previous.along = std::min(previous.along, current.along - gap);
 			}
@@ -774,6 +784,7 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 		bool fill_pin       = false;
 		bool show_text      = false;
 		bool draw_ring      = true;
+		bool custom_net_hl  = false;
 
 		ImVec2 pos = CoordToScreen(pin->position.x, pin->position.y);
 		{
@@ -848,6 +859,39 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			if (!pin_is_test_pad && (!pin->net || (!pin->net->is_ground && !pin->net->is_power))) {
 				if (m_colors.GetPinColors(component->component_type, cmask, omask, color, fill_color))
 					fill_pin = true;
+			}
+
+			// Custom per-net color (overrides power/ground/test-pad/component-type defaults)
+			bool has_custom_net_color = false;
+			if (!m_boardState.netColors.empty() && pin->net) {
+				auto cit = m_boardState.netColors.find(pin->net->original_name);
+				if (cit != m_boardState.netColors.end() && cit->second != 0u) {
+					has_custom_net_color = true;
+					const uint32_t ringCol = RingColorForNetColor(cit->second);
+					if (pinHighlighted) {
+						color         = ringCol;
+						fill_color    = cit->second;
+						custom_net_hl = true;
+					} else {
+						color      = ApplyPinMasksToNetColor(ringCol, cmask, omask);
+						fill_color = ApplyPinMasksToNetColor(cit->second, cmask, omask);
+					}
+					fill_pin  = true;
+					draw_ring = true;
+				}
+			}
+
+			// Preserve highlight visibility for selected nets (Net List / multi-select)
+			if (pinHighlighted) {
+				threshold = 0;
+				show_text = true;
+				fill_pin  = true;
+				if (!has_custom_net_color) {
+					text_size_mult = m_colors.pinSelectedTextSize;
+					text_color     = m_colors.pinSelectedTextColor;
+					fill_color     = m_colors.pinSelectedFillColor;
+					color          = m_colors.pinSelectedColor;
+				}
 			}
 
 			// pin is on the same net as selected pin: highlight > rest
@@ -950,21 +994,21 @@ inline void BoardView::DrawPins(ImDrawList *draw) {
 			if (pin_is_test_pad) {
 				if (psz > threshold) {
 					if (fill_pin) draw->AddCircleFilled(ImVec2(pos.x, pos.y), psz, fill_color, segments);
-					draw->AddCircle(ImVec2(pos.x, pos.y), psz, color, segments);
+					draw->AddCircle(ImVec2(pos.x, pos.y), psz, color, segments, custom_net_hl ? 2.5f : 1.0f);
 				}
 			} else {
 				if ((psz > 3) && (psz > threshold)) {
 					if (config.pinShapeSquare || config.slowCPU) {
 						if (fill_pin)
 							draw->AddRectFilled(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), fill_color);
-						if (draw_ring) draw->AddRect(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), color);
+						if (draw_ring) draw->AddRect(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), color, 0.f, 0, custom_net_hl ? 2.5f : 1.0f);
 					} else {
 						if (fill_pin) draw->AddCircleFilled(ImVec2(pos.x, pos.y), psz, fill_color, segments);
-						if (draw_ring) draw->AddCircle(ImVec2(pos.x, pos.y), psz, color, segments);
+						if (draw_ring) draw->AddCircle(ImVec2(pos.x, pos.y), psz, color, segments, custom_net_hl ? 2.5f : 1.0f);
 					}
 				} else if (psz > threshold) {
 					if (fill_pin) draw->AddRectFilled(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), fill_color);
-					if (draw_ring) draw->AddRect(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), color);
+					if (draw_ring) draw->AddRect(ImVec2(pos.x - h, pos.y - h), ImVec2(pos.x + h, pos.y + h), color, 0.f, 0, custom_net_hl ? 2.5f : 1.0f);
 				}
 			}
 
@@ -1282,6 +1326,16 @@ void BoardView::BuildComponentOutline(Component &part) {
 			// type part, then this is where we'll likely end up
 			part.outline = dbox;
 			part.outline_done = true;
+		}
+	}
+
+	if (part.outline_done) {
+		part.omin = part.omax = part.outline[0];
+		for (size_t i = 1; i < part.outline.size(); ++i) {
+			part.omin.x = std::min(part.omin.x, part.outline[i].x);
+			part.omin.y = std::min(part.omin.y, part.outline[i].y);
+			part.omax.x = std::max(part.omax.x, part.outline[i].x);
+			part.omax.y = std::max(part.omax.y, part.outline[i].y);
 		}
 	}
 }
@@ -2013,6 +2067,7 @@ static ImVec2 BoxEdgeToward(ImVec2 target, ImVec2 box_min, ImVec2 box_max) {
 	float tx  = (fabsf(dx) > 0.001f) ? hw / fabsf(dx) : FLT_MAX;
 	float ty  = (fabsf(dy) > 0.001f) ? hh / fabsf(dy) : FLT_MAX;
 	float t   = std::min(tx, ty);
+	if (t >= 1.0f) return target;
 	return {c.x + dx * t, c.y + dy * t};
 }
 
@@ -2105,13 +2160,19 @@ bool BoardView::HighlightedPinIsHovered(void) {
 
 	m_pinHighlightedHovered = nullptr;
 
+	auto pinHovered = [&](const std::shared_ptr<Pin> &p) {
+		if (!p || !BoardElementIsVisible(p)) return false;
+		const double dx = double(mpc.x) - p->position.x;
+		const double dy = double(mpc.y) - p->position.y;
+		const double r  = p->diameter;
+		return dx * dx + dy * dy < r * r;
+	};
+
 	/*
 	 * See if any of the pins listed in the m_pinHighlighted vector are hovered over
 	 */
 	for (auto &p : m_pinHighlighted) {
-		ImVec2 a = ImVec2(p->position.x, p->position.y);
-		double r = p->diameter / 2.0f;
-		if ((mpc.x > a.x - r) && (mpc.x < a.x + r) && (mpc.y > a.y - r) && (mpc.y < a.y + r)) {
+		if (pinHovered(p)) {
 			m_pinHighlightedHovered = p;
 			return true;
 		}
@@ -2120,12 +2181,9 @@ bool BoardView::HighlightedPinIsHovered(void) {
 	/*
 	 * See if any of the pins in the same network as the SELECTED pin (single) are hovered
 	 */
-	for (auto &p : m_board->Pins()) {
-		//	auto p   = pin.get();
-		double r = p->diameter / 2.0f * m_scale;
-		if (m_pinSelected && p->net == m_pinSelected->net) {
-			ImVec2 a = ImVec2(p->position.x, p->position.y);
-			if ((mpc.x > a.x - r) && (mpc.x < a.x + r) && (mpc.y > a.y - r) && (mpc.y < a.y + r)) {
+	if (m_pinSelected && m_pinSelected->net) {
+		for (auto &p : m_board->Pins()) {
+			if (p->net == m_pinSelected->net && pinHovered(p)) {
 				m_pinHighlightedHovered = p;
 				return true;
 			}
@@ -2137,9 +2195,7 @@ bool BoardView::HighlightedPinIsHovered(void) {
 	 */
 	for (auto &part : m_partHighlighted) {
 		for (auto &p : part->pins) {
-			double r = p->diameter / 2.0f * m_scale;
-			ImVec2 a = ImVec2(p->position.x, p->position.y);
-			if ((mpc.x > a.x - r) && (mpc.x < a.x + r) && (mpc.y > a.y - r) && (mpc.y < a.y + r)) {
+			if (pinHovered(p)) {
 				m_pinHighlightedHovered = p;
 				return true;
 			}

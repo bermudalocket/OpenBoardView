@@ -17,8 +17,9 @@
 // Looking at the paper the algo is straight forward, not sure about endianness.
 // This will put out some .bin file you would decompress using zlib.
 
-static inline uint32_t rotl32(uint32_t a, int32_t b) {
-	return (a << b) | (a >> (32 - b));
+static inline uint32_t rotl32(uint32_t a, uint32_t b) {
+	b &= 31u;
+	return b ? ((a << b) | (a >> (32u - b))) : a;
 }
 
 template<size_t N>
@@ -321,7 +322,7 @@ void FZFile::parse(std::vector<char> &buf, const std::array<uint32_t, 44> &fzkey
 		 * Default is units are thou (0.001")
 		 */
 		if (!strcmp(line, "UNIT:millimeters")) {
-			multiplier = 25.4f;
+			multiplier = 1000.0f / 25.4f;
 		}
 
 		if (line[0] == 'A') { // New block

@@ -90,6 +90,27 @@ public:
 	bool SaveDaughterboardOutline(int64_t &id, const DaughterboardOutline &outline);
 	bool DeleteDaughterboardOutline(int64_t id);
 
+	struct BoardOutlineBounds {
+		bool valid = false;
+		float minX = 0.f;
+		float minY = 0.f;
+		float maxX = 0.f;
+		float maxY = 0.f;
+		float Width() const { return maxX - minX; }
+		float Height() const { return maxY - minY; }
+		bool IsValid() const;
+		bool operator==(const BoardOutlineBounds &other) const;
+		bool operator!=(const BoardOutlineBounds &other) const { return !(*this == other); }
+		std::pair<float, float> MapPoint(float x, float y, const BoardOutlineBounds &target) const;
+		static BoardOutlineBounds Anchored(const BoardOutlineBounds &current, float newWidth, float newHeight,
+		                                   int anchorX, int anchorY);
+		static BoardOutlineBounds EdgeAdjusted(const BoardOutlineBounds &current, float leftDelta, float rightDelta,
+		                                       float bottomDelta, float topDelta);
+	};
+	BoardOutlineBounds boardOutlineBounds;
+	bool SetBoardOutlineBounds(const BoardOutlineBounds &bounds);
+	bool ClearBoardOutlineBounds();
+
 	struct ReferenceShape {
 		float x = 0, y = 0, width = 0, height = 0;
 		int side = 0;
@@ -169,6 +190,9 @@ public:
 
 	// original net name -> voltage entry (expected / actual)
 	std::unordered_map<std::string, NetVoltageEntry> netVoltages;
+
+	// original net name -> packed ABGR (ImU32) custom color
+	std::unordered_map<std::string, uint32_t> netColors;
 
 	// Named board revisions and the selected revision for this board. An empty
 	// activeRevision means the combined/all-revisions view.
@@ -318,6 +342,11 @@ public:
 	bool SetNetVoltage(const std::string &original, bool set_expected, float expected, bool set_actual, float actual);
 	bool RemoveNetVoltage(const std::string &original);
 
+	bool SetNetColor(const std::string &original, uint32_t color);
+	bool RemoveNetColor(const std::string &original);
+	// Applies a batch of net color changes atomically; color == 0 removes the custom color.
+	bool SetNetColorsBatch(const std::vector<std::pair<std::string, uint32_t>> &changes);
+
 	bool SetBoardComponentState(const std::string &original, int state);
 
 	bool SetPinEmpty(const std::string &comp_original, const std::string &pin_number);
@@ -345,6 +374,15 @@ public:
 
 	bool SetPinNet(const std::string &comp_original, const std::string &pin_original, const std::string &net_name);
 	bool RemovePinNet(const std::string &comp_original, const std::string &pin_original);
+
+	struct PinMetadataBatch {
+		std::unordered_map<std::string, std::string> renames;   // "comp:pin" -> alias
+		std::unordered_map<std::string, std::string> functions; // "comp:pin" -> function
+		std::unordered_map<std::string, std::string> nets;      // "comp:pin" -> net original name
+		bool empty() const { return renames.empty() && functions.empty() && nets.empty(); }
+	};
+	bool SetComponentPinMetadata(const PinMetadataBatch &batch);
+	bool ClearComponentPinMetadata(const std::string &comp_original);
 
 	bool SetViewState(float scale, float dx, float dy, int rotation, int side);
 	bool SetSelection(const std::unordered_set<std::string> &components, const std::string &pin);
@@ -376,6 +414,7 @@ public:
 	bool CreateUserBGA(const UserBGA &bga, const std::vector<UserComponentPin> &pads);
 	bool RemoveUserComponentWithPins(const std::string &name, bool bga = false);
 	bool SaveUserPadSnapshot(const std::string &name, const std::vector<UserComponentPin> &pads);
+	bool ReplaceUserComponentPins(const std::string &comp_name, const std::vector<UserComponentPin> &pads);
 	bool UpsertUserComponentPins(const std::vector<UserComponentPin> &pads);
 	bool RemoveUserComponentPins(const std::string &comp_name, const std::vector<std::string> &numbers);
 	bool AddUserComponentPin(const UserComponentPin &p);

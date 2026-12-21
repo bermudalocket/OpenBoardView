@@ -67,5 +67,8 @@ share
 *.dmg
 *.app
 
+# Local generated repo index
+/.obv_index/
+
 # VS Code
 .vscode

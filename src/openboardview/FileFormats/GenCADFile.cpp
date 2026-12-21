@@ -474,7 +474,7 @@ std::vector<std::pair<BRDPoint, BRDPoint>> GenCADFile::arc_to_segments_from_ast(
 
 	double startAngle = atan2(p1.y - pc.y, p1.x - pc.x);
 	double endAngle = atan2(p2.y - pc.y, p2.x - pc.x);
-	if (endAngle < startAngle) endAngle += 2.0 * M_PI;
+	if (endAngle <= startAngle) endAngle += 2.0 * M_PI;
 
 	return arc_to_segments(startAngle, endAngle, r, p1, p2, pc);
 }
@@ -514,9 +514,9 @@ int GenCADFile::board_unit_to_brd_coordinate(double brdUnit) {
 		case GenCADFile::THOU: return static_cast<int>(brdUnit);
 		case GenCADFile::MM: return static_cast<int>(brdUnit * (100.0 / 2.54));
 		case GenCADFile::MM100: return static_cast<int>(brdUnit * (1.0 / 2.54));
-		case GenCADFile::USER: return static_cast<int>((m_dimension_unit * brdUnit) / 1000);
-		case GenCADFile::USERCM: return static_cast<int>(m_dimension_unit * brdUnit * (10.0 / 2.54));
-		case GenCADFile::USERMM: return static_cast<int>(m_dimension_unit * brdUnit * (1.0 / 2.54));
+		case GenCADFile::USER: return m_dimension_unit > 0 ? static_cast<int>(std::lround((brdUnit * 1000.0) / m_dimension_unit)) : static_cast<int>(brdUnit);
+		case GenCADFile::USERCM: return m_dimension_unit > 0 ? static_cast<int>(std::lround((brdUnit * (1000.0 / 2.54)) / m_dimension_unit)) : static_cast<int>(brdUnit);
+		case GenCADFile::USERMM: return m_dimension_unit > 0 ? static_cast<int>(std::lround((brdUnit * (100.0 / 2.54)) / m_dimension_unit)) : static_cast<int>(brdUnit);
 	}
 	return static_cast<int>(brdUnit);
 }
@@ -712,9 +712,9 @@ BRDPinSide GenCADFile::get_padstack_side(mpc_ast_t *padstack_ast) {
 double GenCADFile::get_pad_radius(mpc_ast_t *pad_ast) {
 	double radius    = 0.5;
 	double min_x     = std::numeric_limits<double>::max();
-	double max_x     = std::numeric_limits<double>::min();
+	double max_x     = std::numeric_limits<double>::lowest();
 	double min_y     = std::numeric_limits<double>::max();
-	double max_y     = std::numeric_limits<double>::min();
+	double max_y     = std::numeric_limits<double>::lowest();
 	bool limit_found = false;
 
 	// look for circles
@@ -728,11 +728,11 @@ double GenCADFile::get_pad_radius(mpc_ast_t *pad_ast) {
 			if (circle_ref_ast) {
 				auto radius_ast = mpc_ast_get_child(circle_ref_ast, "radius|number|regex");
 				if (radius_ast) {
-					auto radius = atoi(radius_ast->contents);
-					if (-radius < min_x) min_x = -radius;
-					if (radius > max_x) max_x = radius;
-					if (-radius < min_y) min_y = -radius;
-					if (radius > max_y) max_y = radius;
+					double r = std::fabs(strtod(radius_ast->contents, nullptr));
+					if (-r < min_x) min_x = -r;
+					if (r > max_x) max_x = r;
+					if (-r < min_y) min_y = -r;
+					if (r > max_y) max_y = r;
 
 					limit_found = true;
 				}
@@ -743,7 +743,7 @@ double GenCADFile::get_pad_radius(mpc_ast_t *pad_ast) {
 	if (limit_found) {
 		double width  = (max_x - min_x);
 		double height = (max_y - min_y);
-		radius        = board_unit_to_brd_coordinate(width > height ? width : height);
+		radius        = board_unit_to_brd_coordinate((width > height ? width : height) * 0.5);
 	}
 
 	return radius;

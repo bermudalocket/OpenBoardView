@@ -68,7 +68,8 @@ Result Classify(const Matrix &m) {
 			res.legBaseGate       = b;
 			res.legEmitterSource  = emitter;
 			res.legCollectorDrain = collector;
-			res.ecUncertain       = std::fabs(vf(b, x) - vf(b, y)) < 0.03;
+			const double v1 = vf(b, x), v2 = vf(b, y);
+			res.ecUncertain       = !std::isfinite(v1) || !std::isfinite(v2) || std::fabs(v1 - v2) < 0.03;
 			res.confidence        = (cleanVf && !ceLeak) ? 0.9f : 0.65f;
 
 			snprintf(buf, sizeof(buf),
@@ -101,7 +102,8 @@ Result Classify(const Matrix &m) {
 			res.legBaseGate       = b;
 			res.legEmitterSource  = emitter;
 			res.legCollectorDrain = collector;
-			res.ecUncertain       = std::fabs(vf(x, b) - vf(y, b)) < 0.03;
+			const double v1 = vf(x, b), v2 = vf(y, b);
+			res.ecUncertain       = !std::isfinite(v1) || !std::isfinite(v2) || std::fabs(v1 - v2) < 0.03;
 			res.confidence        = (cleanVf && !ceLeak) ? 0.9f : 0.65f;
 
 			snprintf(buf, sizeof(buf),

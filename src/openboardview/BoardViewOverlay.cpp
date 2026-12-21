@@ -47,32 +47,11 @@ namespace {
 
 void BoardView::ShowNetList() {
 	if (!m_netList) m_netList.reset(new NetList(
-	    [this](const Net &net) {
-		    ClearAllHighlights();
-		    m_pinHighlighted = net.pins;
-
-		    std::shared_ptr<Pin> target;
-		    for (const auto &pin : net.pins) {
-			    if (!pin || !std::isfinite(pin->position.x) || !std::isfinite(pin->position.y)) continue;
-			    const auto part = pin->GetComponent();
-			    if (!part || !ComponentIsPresentInActiveRevision(part.get())) continue;
-			    if (pin->board_side == m_current_side || pin->board_side == kBoardSideBoth) {
-				    target = pin;
-				    break;
-			    }
-			    if (!target) target = pin;
-		    }
-		    if (!target) return;
-		    if (!BoardElementIsVisible(target)) FlipBoard(1);
-
-		    if (config.infoPanelCenterZoomNets) {
-			    const float testPadRadius = DefaultTestPadOutlineSize(*target->GetComponent()) * 0.5f;
-			    float radius = testPadRadius > 0.f ? testPadRadius : target->diameter;
-			    if (radius <= 0.f) radius = m_pinDiameter * 0.5f;
-			    m_scale = std::max(m_scale, DPIF(18.f) / radius);
-		    }
-		    SetTarget(target->position.x, target->position.y);
-		    m_needsRedraw = true;
+	    [this](const std::vector<std::string> &netOriginals, bool focusLast) {
+		    SetSelectedNets(netOriginals, focusLast);
+	    },
+	    [this](const std::string &netOriginal) {
+		    ToggleSelectedNet(netOriginal, false);
 	    },
 	    [this](const Net &net) { OpenNetRename(net, net.name); },
 	    [this](const std::string &original, const std::string &display) {
@@ -93,8 +72,11 @@ void BoardView::ShowNetList() {
 			    m_voltageActualBuf[0]   = '\0';
 		    }
 		    m_showVoltageDialog = true;
-	    }));
-	m_netList->Draw(m_board.get(), m_boardState, m_netListVersion);
+	    },
+	    [this](const std::vector<std::string> &netOriginals) { OpenNetColorDialog(netOriginals); },
+	    [this](const std::vector<std::string> &netOriginals) { OpenAutoColorNetsDialog(netOriginals); },
+	    [this](const std::vector<std::string> &netOriginals) { ClearNetColorsWithUndo(netOriginals); }));
+	m_netList->Draw(m_board.get(), m_boardState, m_selectedNets, m_netListVersion);
 }
 
 void BoardView::FocusSidebarComponent(const std::shared_ptr<Component> &part) {
@@ -109,8 +91,17 @@ void BoardView::FocusSidebarComponent(const std::shared_ptr<Component> &part) {
 		 * Check to see if we need to zoom BACK a bit to fit the part in to view
 		 */
 		const auto outline = ComponentDisplayOutline(*part);
-		psz = ImVec2(abs(outline[2].x - outline[0].x) * m_scale / m_board_surface.x,
-		         abs(outline[2].y - outline[0].y) * m_scale / m_board_surface.y);
+		float minX = outline[0].x, maxX = outline[0].x;
+		float minY = outline[0].y, maxY = outline[0].y;
+		for (size_t i = 1; i < outline.size(); ++i) {
+			minX = std::min(minX, outline[i].x);
+			maxX = std::max(maxX, outline[i].x);
+			minY = std::min(minY, outline[i].y);
+			maxY = std::max(maxY, outline[i].y);
+		}
+		const ImVec2 view = (m_rotation & 1) ? ImVec2(m_board_surface.y, m_board_surface.x) : m_board_surface;
+		psz = ImVec2((maxX - minX) * m_scale / view.x,
+		             (maxY - minY) * m_scale / view.y);
 		if ((psz.x > 1) || (psz.y > 1)) {
 			if (psz.x > psz.y) {
 				m_scale /= (config.partZoomScaleOutFactor * psz.x);
@@ -280,7 +271,7 @@ void BoardView::CenterZoomNet(const Net &net, bool selectParts) {
 
 void BoardView::CenterZoomSearchResults(void) {
 	// ImVec2 view = ImGui::GetIO().DisplaySize;
-	ImVec2 view = m_board_surface;
+	ImVec2 view = (m_rotation & 1) ? ImVec2(m_board_surface.y, m_board_surface.x) : m_board_surface;
 	ImVec2 min, max;
 	int i = 0;
 
@@ -364,7 +355,7 @@ int BoardView::EPCCheck(void) {
 			// auto p = pin.get();
 			int l, r;
 			int jump = 1;
-			Point fp;
+			Point fp = *outline[0];
 
 			l = 0;
 			r = 0;
@@ -414,12 +405,12 @@ int BoardView::EPCCheck(void) {
 		if (debug) fprintf(stderr, "EPC[%d]: %d\n", side, epc[side]);
 
 		// flip the outline
-		for (auto &p : outline) p->y = max.y - p->y;
+		for (auto &p : outline) p->y = min.y + max.y - p->y;
 
 	} // side
 
 	if ((epc[0] || epc[1]) && (epc[0] > epc[1])) {
-		for (auto &p : outline) p->y = max.y - p->y;
+		for (auto &p : outline) p->y = min.y + max.y - p->y;
 	}
 
 	return 0;

@@ -213,11 +213,13 @@ bool BoardView::ResizeComponentTo(const std::shared_ptr<Component> &comp, float 
 			float center_w = (min_w + max_w) * 0.5f;
 			float center_h = (min_h + max_h) * 0.5f;
 			float end_offset = std::max(0.f, target_w * 0.5f - pad_radius);
-			for (auto &pin : comp->pins) {
-				float w = pin->position.x * axis_x + pin->position.y * axis_y;
-				float side = (w < center_w) ? -1.f : 1.f;
-				pin->position.x = (center_w + side * end_offset) * axis_x + center_h * perp_x;
-				pin->position.y = (center_w + side * end_offset) * axis_y + center_h * perp_y;
+			const float w0 = comp->pins[0]->position.x * axis_x + comp->pins[0]->position.y * axis_y;
+			const float w1 = comp->pins[1]->position.x * axis_x + comp->pins[1]->position.y * axis_y;
+			const float sides[2] = {w0 <= w1 ? -1.f : 1.f, w0 <= w1 ? 1.f : -1.f};
+			for (size_t i = 0; i < 2; ++i) {
+				auto &pin = comp->pins[i];
+				pin->position.x = (center_w + sides[i] * end_offset) * axis_x + center_h * perp_x;
+				pin->position.y = (center_w + sides[i] * end_offset) * axis_y + center_h * perp_y;
 				pin->diameter = pad_radius;
 			}
 		}
@@ -443,15 +445,7 @@ void BoardView::CommitComponentMove() {
 	m_componentMoveAccum    = {0.f, 0.f};
 	m_componentMoveRotation = 0.f;
 	m_componentMoveAxis     = 0;
-	m_componentMoveSnapTarget.reset();
-	m_componentPadSnapped = false;
-	m_componentMoveNeighbors.clear();
-	m_componentMoveEdgeSnaps.clear();
-	m_componentMoveSpacingCandidates.clear();
-	m_componentMoveSpacingSnap = false;
-	m_componentMoveSpacingFirst.reset();
-	m_componentMoveSpacingSecond.reset();
-	m_componentMoveEdgeSnap = false;
+	ClearComponentMoveSnapState();
 	m_componentMoveActive   = false;
 	m_dragging_token        = 0;
 	m_draggingLastFrame     = false;
@@ -590,6 +584,7 @@ void BoardView::Redo() {
 void BoardView::ApplyRenames() {
 	if (!m_board) return;
 	m_absorbedComponents.clear();
+	m_mergedPinSnapshots.clear();
 	for (auto &net : m_board->Nets()) {
 		auto it = m_boardState.netRenames.find(net->original_name);
 		if (it != m_boardState.netRenames.end()) {
@@ -825,6 +820,10 @@ void BoardView::ApplyRenames() {
 			if (comp->original_name == merge.second) absorbed = comp;
 		}
 		if (!survivor || !absorbed || absorbed->pins.empty()) continue;
+		auto &snapshots = m_mergedPinSnapshots[survivor->original_name];
+		snapshots.clear();
+		for (const auto &pin : survivor->pins) snapshots.push_back({pin, pin->position, pin->diameter});
+		for (const auto &pin : absorbed->pins) snapshots.push_back({pin, pin->position, pin->diameter});
 		for (auto &pin : absorbed->pins) {
 			if (pin->original_component_name.empty()) pin->original_component_name = absorbed->original_name;
 			pin->component = survivor;
@@ -1282,6 +1281,10 @@ bool BoardView::DoMergeSingleTerminalComponents(const std::string &survivorName,
 	if (merge) {
 		if (!survivor || !absorbed || survivor->pins.size() != 1 || absorbed->pins.size() != 1) return false;
 		if (!m_boardState.SetComponentMerge(survivorName, absorbedName, pose)) return false;
+		auto &snapshots = m_mergedPinSnapshots[survivorName];
+		snapshots.clear();
+		for (const auto &p : survivor->pins) snapshots.push_back({p, p->position, p->diameter});
+		for (const auto &p : absorbed->pins) snapshots.push_back({p, p->position, p->diameter});
 		auto pin = absorbed->pins.front();
 		if (pin->original_component_name.empty()) pin->original_component_name = absorbedName;
 		pin->component = survivor;
@@ -1306,7 +1309,16 @@ bool BoardView::DoMergeSingleTerminalComponents(const std::string &survivorName,
 		});
 		pose = m_boardState.GetFootprintOffset(survivorName);
 		if (pinIt == survivor->pins.end() || !m_boardState.RemoveComponentMerge(survivorName, absorbedName)) return false;
-		if (!pose.IsIdentity()) {
+		auto snapIt = m_mergedPinSnapshots.find(survivorName);
+		if (snapIt != m_mergedPinSnapshots.end()) {
+			for (const auto &snap : snapIt->second) {
+				if (auto sp = snap.pin.lock()) {
+					sp->position = snap.position;
+					sp->diameter = snap.diameter;
+				}
+			}
+			m_mergedPinSnapshots.erase(snapIt);
+		} else if (!pose.IsIdentity()) {
 			OrientComponent(survivor, pose.mirrored ? pose.angle : -pose.angle, pose.mirrored);
 			MoveComponentBy(survivor, -pose.dx, -pose.dy);
 		}

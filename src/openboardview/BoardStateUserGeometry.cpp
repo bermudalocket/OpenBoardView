@@ -73,6 +73,98 @@ bool BoardState::DeleteDaughterboardOutline(int64_t id) {
 	return true;
 }
 
+bool BoardState::BoardOutlineBounds::IsValid() const {
+	return valid && std::isfinite(minX) && std::isfinite(minY) &&
+	       std::isfinite(maxX) && std::isfinite(maxY) &&
+	       maxX > minX && maxY > minY;
+}
+
+bool BoardState::BoardOutlineBounds::operator==(const BoardOutlineBounds &other) const {
+	if (!valid && !other.valid) return true;
+	return valid == other.valid && minX == other.minX && minY == other.minY &&
+	       maxX == other.maxX && maxY == other.maxY;
+}
+
+std::pair<float, float> BoardState::BoardOutlineBounds::MapPoint(float x, float y, const BoardOutlineBounds &target) const {
+	if (!IsValid() || !target.IsValid()) return {x, y};
+	const double sx = (double(target.maxX) - double(target.minX)) / (double(maxX) - double(minX));
+	const double sy = (double(target.maxY) - double(target.minY)) / (double(maxY) - double(minY));
+	return {
+	    static_cast<float>(double(target.minX) + (double(x) - double(minX)) * sx),
+	    static_cast<float>(double(target.minY) + (double(y) - double(minY)) * sy),
+	};
+}
+
+BoardState::BoardOutlineBounds BoardState::BoardOutlineBounds::Anchored(
+    const BoardOutlineBounds &current, float newWidth, float newHeight, int anchorX, int anchorY) {
+	if (!current.IsValid() || !std::isfinite(newWidth) || !std::isfinite(newHeight) ||
+	    newWidth <= 0.f || newHeight <= 0.f) return {};
+	BoardOutlineBounds out;
+	out.valid = true;
+	if (anchorX < 0) {
+		out.minX = current.minX;
+		out.maxX = static_cast<float>(double(current.minX) + double(newWidth));
+	} else if (anchorX > 0) {
+		out.maxX = current.maxX;
+		out.minX = static_cast<float>(double(current.maxX) - double(newWidth));
+	} else {
+		const double cx = (double(current.minX) + double(current.maxX)) * 0.5;
+		out.minX = static_cast<float>(cx - double(newWidth) * 0.5);
+		out.maxX = static_cast<float>(cx + double(newWidth) * 0.5);
+	}
+	if (anchorY < 0) {
+		out.minY = current.minY;
+		out.maxY = static_cast<float>(double(current.minY) + double(newHeight));
+	} else if (anchorY > 0) {
+		out.maxY = current.maxY;
+		out.minY = static_cast<float>(double(current.maxY) - double(newHeight));
+	} else {
+		const double cy = (double(current.minY) + double(current.maxY)) * 0.5;
+		out.minY = static_cast<float>(cy - double(newHeight) * 0.5);
+		out.maxY = static_cast<float>(cy + double(newHeight) * 0.5);
+	}
+	return out.IsValid() ? out : BoardOutlineBounds{};
+}
+
+BoardState::BoardOutlineBounds BoardState::BoardOutlineBounds::EdgeAdjusted(
+    const BoardOutlineBounds &current, float leftDelta, float rightDelta, float bottomDelta, float topDelta) {
+	if (!current.IsValid() || !std::isfinite(leftDelta) || !std::isfinite(rightDelta) ||
+	    !std::isfinite(bottomDelta) || !std::isfinite(topDelta)) return {};
+	BoardOutlineBounds out;
+	out.valid = true;
+	out.minX = static_cast<float>(double(current.minX) - double(leftDelta));
+	out.maxX = static_cast<float>(double(current.maxX) + double(rightDelta));
+	out.minY = static_cast<float>(double(current.minY) - double(bottomDelta));
+	out.maxY = static_cast<float>(double(current.maxY) + double(topDelta));
+	return out.IsValid() ? out : BoardOutlineBounds{};
+}
+
+bool BoardState::SetBoardOutlineBounds(const BoardOutlineBounds &bounds) {
+	if (!bounds.IsValid()) return false;
+	if (!EnsureDatabase(true)) return false;
+	auto stmt = Prepare(sqldb, "INSERT OR REPLACE INTO board_outline_bounds(id, min_x, min_y, max_x, max_y) VALUES(1, ?, ?, ?, ?);");
+	const bool saved = stmt &&
+	    sqlite3_bind_double(stmt.get(), 1, bounds.minX) == SQLITE_OK &&
+	    sqlite3_bind_double(stmt.get(), 2, bounds.minY) == SQLITE_OK &&
+	    sqlite3_bind_double(stmt.get(), 3, bounds.maxX) == SQLITE_OK &&
+	    sqlite3_bind_double(stmt.get(), 4, bounds.maxY) == SQLITE_OK &&
+	    BoardStateSQLite::StepDone(sqldb, stmt.get());
+	if (!saved) return false;
+	boardOutlineBounds = bounds;
+	return true;
+}
+
+bool BoardState::ClearBoardOutlineBounds() {
+	if (!sqldb) {
+		boardOutlineBounds = BoardOutlineBounds{};
+		return true;
+	}
+	if (readOnly) return false;
+	if (!BoardStateSQLite::Exec(sqldb, "DELETE FROM board_outline_bounds WHERE id=1;")) return false;
+	boardOutlineBounds = BoardOutlineBounds{};
+	return true;
+}
+
 
 static bool WriteUserComponent(sqlite3 *sqldb, const BoardState::UserComponent &uc, bool replace) {
 	const char *sql = replace ?
@@ -330,6 +422,25 @@ bool BoardState::SaveUserPadSnapshot(const std::string &name, const std::vector<
 		for (const auto &pad : pads) alignment->second.erase(name + ":" + pad.number);
 		if (alignment->second.empty()) pinAlignments.erase(alignment);
 	}
+	return true;
+}
+
+bool BoardState::ReplaceUserComponentPins(const std::string &comp_name, const std::vector<UserComponentPin> &pads) {
+	if (pads.empty() && !sqldb) {
+		if (readOnly) return false;
+		userComponentPins.erase(std::remove_if(userComponentPins.begin(), userComponentPins.end(),
+		    [&](const UserComponentPin &pad) { return pad.comp_name == comp_name; }), userComponentPins.end());
+		return true;
+	}
+	if (!EnsureDatabase(true)) return false;
+	if (!BoardStateSQLite::BeginSavepoint(sqldb, "user_pins_replace")) return false;
+	const bool saved = ExecuteNamedStatement(sqldb, kDeleteUserPads, comp_name) &&
+	                   InsertUserPads(sqldb, comp_name, pads);
+	if (!BoardStateSQLite::FinishSavepoint(sqldb, "user_pins_replace", saved)) return false;
+	userComponentPins.erase(std::remove_if(userComponentPins.begin(), userComponentPins.end(),
+	    [&](const UserComponentPin &pad) { return pad.comp_name == comp_name; }), userComponentPins.end());
+	userComponentPins.insert(userComponentPins.end(), pads.begin(), pads.end());
+	pinAlignments.erase(comp_name);
 	return true;
 }
 

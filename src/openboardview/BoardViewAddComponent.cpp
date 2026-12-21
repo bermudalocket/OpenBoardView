@@ -14,10 +14,40 @@ namespace {
 	using namespace AddComponent;
 	const char *const kSides[] = {"Top", "Bottom"};
 	const char *const kCorners[] = {"Top left", "Top right", "Bottom right", "Bottom left"};
-	const char *const kLayouts[] = {"Horizontal row", "Vertical row", "Two rows", "QFN", "Ball grid (BGA)"};
+	const char *const kLayouts[] = {"Horizontal row", "Vertical row", "Two rows", "QFN", "Ball grid (BGA / FBGA)"};
+
+	void EditBallGridQuick(ComponentDraft &draft) {
+		if (ImGui::BeginCombo("JEDEC FBGA preset", "Choose a preset")) {
+			for (const auto &preset : FbgaPresets()) {
+				std::string label = std::string(preset.name) + " · " + preset.standard;
+				if (ImGui::Selectable(label.c_str())) ApplyFbgaPreset(draft, preset);
+				ImGui::SetItemTooltip("%s", preset.description);
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::InputInt("Rows (letters down height)", &draft.rows);
+		ImGui::InputInt("Columns (numbers across width)", &draft.cols);
+		if (draft.bgaSplitPitch) {
+			ImGui::InputFloat("Column pitch (mm)", &draft.ballPitchMm, 0.f, 0.f, "%.3f");
+			ImGui::InputFloat("Row pitch (mm)", &draft.ballPitchYMm, 0.f, 0.f, "%.3f");
+		} else {
+			if (ImGui::InputFloat("Ball pitch (mm)", &draft.ballPitchMm, 0.f, 0.f, "%.3f"))
+				draft.ballPitchYMm = draft.ballPitchMm;
+		}
+		ImGui::InputFloat("Ball diameter (mm)", &draft.ballDiameterMm, 0.f, 0.f, "%.3f");
+	}
 
 	void EditQfnPins(ComponentDraft &draft) {
-		ImGui::InputInt("Perimeter pins", &draft.pinCount, 0);
+		if (ImGui::BeginCombo("QFN preset", "Choose a preset")) {
+			for (const auto &preset : QfnPresets()) {
+				std::string label = std::string(preset.name) + " · " + preset.category;
+				if (ImGui::Selectable(label.c_str())) ApplyQfnPreset(draft, preset);
+				ImGui::SetItemTooltip("%s", preset.description);
+			}
+			ImGui::EndCombo();
+		}
+		if (ImGui::InputInt("Perimeter pins", &draft.pinCount, 0) && draft.qfnOverrideSides && draft.pinCount >= 4)
+			draft.qfnSideCounts = DefaultQfnSideCounts(draft.pinCount, draft.firstPosition);
 		if (ImGui::Checkbox("Override side counts", &draft.qfnOverrideSides) && draft.qfnOverrideSides)
 			draft.qfnSideCounts = DefaultQfnSideCounts(draft.pinCount, draft.firstPosition);
 		if (draft.qfnOverrideSides) {
@@ -26,14 +56,19 @@ namespace {
 				for (const auto *side : sides) ImGui::TableSetupColumn(side);
 				ImGui::TableHeadersRow();
 				ImGui::TableNextRow();
+				bool sideEdited = false;
 				for (int side = 0; side < 4; ++side) {
 					ImGui::TableSetColumnIndex(side);
 					ImGui::PushID(side);
 					ImGui::SetNextItemWidth(-FLT_MIN);
-					ImGui::InputInt("##Side count", &draft.qfnSideCounts[side], 0);
+					if (ImGui::InputInt("##Side count", &draft.qfnSideCounts[side], 0)) sideEdited = true;
 					ImGui::PopID();
 				}
 				ImGui::EndTable();
+				if (sideEdited && std::all_of(draft.qfnSideCounts.begin(), draft.qfnSideCounts.end(), [](int n) { return n >= 0; })) {
+					draft.pinCount = draft.qfnSideCounts[0] + draft.qfnSideCounts[1] +
+					                 draft.qfnSideCounts[2] + draft.qfnSideCounts[3];
+				}
 			}
 		} else {
 			int perSide = draft.pinCount / 4;
@@ -44,8 +79,38 @@ namespace {
 				ImGui::TextDisabled("%d or %d pins per side", perSide, perSide + 1);
 			}
 		}
-		ImGui::Checkbox("Exposed pad", &draft.qfnExposedPad);
-		if (draft.qfnExposedPad) ImGui::InputText("Exposed pad label", &draft.qfnExposedPadLabel);
+		static const char *const kExposedLayouts[] = {
+			"None",
+			"Single (1 center)",
+			"2 side-by-side (L + R)",
+			"2 stacked (T + B)",
+			"3 split (1 left + 2 right)",
+			"3 split (2 left + 1 right)",
+			"3 split (1 top + 2 bottom)",
+			"3 split (2 top + 1 bottom)",
+			"4 quadrant (2x2)",
+			"Custom grid (R x C)",
+		};
+		QfnExposedPadLayout currentExposed = EffectiveQfnExposedPadLayout(draft);
+		int exposedIdx = static_cast<int>(currentExposed);
+		if (ImGui::Combo("Exposed pads", &exposedIdx, kExposedLayouts, IM_ARRAYSIZE(kExposedLayouts))) {
+			currentExposed = static_cast<QfnExposedPadLayout>(exposedIdx);
+			draft.qfnExposedPadLayout = currentExposed;
+			draft.qfnExposedPad = currentExposed != QfnExposedPadLayout::None;
+		}
+		if (currentExposed == QfnExposedPadLayout::CustomGrid) {
+			ImGui::InputInt("Exposed rows", &draft.qfnExposedPadRows);
+			ImGui::InputInt("Exposed columns", &draft.qfnExposedPadCols);
+		}
+		if (currentExposed != QfnExposedPadLayout::None) {
+			ImGui::Checkbox("Number after perimeter", &draft.qfnExposedPadContinueNumbering);
+			if (!draft.qfnExposedPadContinueNumbering) {
+				const bool multi = QfnExposedPadCount(draft) > 1;
+				ImGui::InputText(multi ? "First exposed pad label" : "Exposed pad label", &draft.qfnExposedPadLabel);
+				if (multi)
+					ImGui::SetItemTooltip("Prefix like \"EP\" becomes EP1, EP2, ...; numbered like \"27\" becomes 27, 28, ...");
+			}
+		}
 	}
 
 	template <typename Project>
@@ -73,11 +138,13 @@ namespace {
 		}
 	}
 
-	void DrawDialogPreview(const ComponentFootprint &footprint) {
+	void DrawDialogPreview(ComponentDraft &draft, const ComponentFootprint &footprint) {
 		const ImVec2 origin = ImGui::GetCursorScreenPos();
 		const float width = ImGui::GetContentRegionAvail().x;
-		const float height = DPI(112);
-		ImGui::Dummy(ImVec2(width, height));
+		const float height = (draft.layout == PadLayout::BallGrid || draft.layout == PadLayout::FourSides) ? DPI(156) : DPI(112);
+		ImGui::InvisibleButton("##footprint_preview", ImVec2(width, height));
+		const bool hovered = ImGui::IsItemHovered();
+		const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
 		if (width <= DPI(16) || height <= DPI(16)) return;
 
 		float halfWidth = footprint.body.w * 0.5f;
@@ -92,9 +159,103 @@ namespace {
 		draw.AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height), ImGui::GetColorU32(ImGuiCol_FrameBg));
 		draw.PushClipRect(origin, ImVec2(origin.x + width, origin.y + height), true);
 		const float side = footprint.body.side == kBoardSideBottom ? -1.f : 1.f;
-		DrawFootprint(draw, footprint, scale, [&](float x, float y) {
+		auto project = [&](float x, float y) {
 			return ImVec2(center.x + x * scale * side, center.y - y * scale);
-		});
+		};
+		DrawFootprint(draw, footprint, scale, project);
+
+		// For BallGrid (BGA / FBGA), show omitted ball sites as faint rings and allow click-to-toggle.
+		if (draft.layout == PadLayout::BallGrid && draft.rows > 0 && draft.cols > 0) {
+			const float pitchX = draft.ballPitchMm * kMilsPerMm;
+			const float pitchY = (draft.bgaSplitPitch ? draft.ballPitchYMm : draft.ballPitchMm) * kMilsPerMm;
+			const float radius = std::max(1.f, draft.ballDiameterMm * kMilsPerMm * 0.5f * scale);
+			const float halfGridW = (draft.cols - 1) * pitchX * 0.5f;
+			const float halfGridH = (draft.rows - 1) * pitchY * 0.5f;
+			const bool startsRight = draft.firstPosition == 1 || draft.firstPosition == 2;
+			const bool startsBottom = draft.firstPosition >= 2;
+			const int segments = (draft.rows * draft.cols) > 1024 ? 6 : 0;
+
+			const ImVec2 mouse = ImGui::GetMousePos();
+			int bestRow = -1, bestCol = -1;
+			ImVec2 bestPoint{};
+			const float hitRadius = std::max(radius * 1.4f, DPIF(5.f));
+			float bestDistSq = hitRadius * hitRadius;
+
+			for (int row = 0; row < draft.rows; ++row) {
+				const float localY = row * pitchY - halfGridH;
+				const float py = -(startsBottom ? -localY : localY);
+				for (int col = 0; col < draft.cols; ++col) {
+					const float localX = col * pitchX - halfGridW;
+					const float px = (startsRight ? -localX : localX) * side;
+					const ImVec2 pt = project(px, py);
+					if (!IsBallPopulated(draft, row, col)) {
+						draw.AddCircle(pt, radius, IM_COL32(140, 160, 180, 110), segments, 1.f);
+					}
+					if (hovered) {
+						const float dx = mouse.x - pt.x;
+						const float dy = mouse.y - pt.y;
+						const float d2 = dx * dx + dy * dy;
+						if (d2 <= bestDistSq) {
+							bestDistSq = d2;
+							bestRow = row;
+							bestCol = col;
+							bestPoint = pt;
+						}
+					}
+				}
+			}
+
+			if (bestRow >= 0 && bestCol >= 0) {
+				draw.AddCircle(bestPoint, radius + 1.5f, IM_COL32(255, 255, 255, 220), segments, 1.5f);
+				const bool inBlankRange =
+				    (draft.bgaBlankCols && (bestCol + 1) >= draft.bgaBlankColStart && (bestCol + 1) <= draft.bgaBlankColEnd) ||
+				    (draft.bgaBlankRows && (bestRow + 1) >= draft.bgaBlankRowStart && (bestRow + 1) <= draft.bgaBlankRowEnd);
+				const bool manuallyOmitted = draft.bgaOmittedBalls.count({bestRow, bestCol}) > 0;
+				const std::string ballName = BallRowLabel(bestRow) + std::to_string(bestCol + 1);
+				if (inBlankRange) {
+					ImGui::SetTooltip("%s (blanked by row/column range)", ballName.c_str());
+				} else if (manuallyOmitted) {
+					ImGui::SetTooltip("%s (omitted — click to restore)", ballName.c_str());
+					if (clicked) draft.bgaOmittedBalls.erase({bestRow, bestCol});
+				} else {
+					ImGui::SetTooltip("%s (populated — click to omit)", ballName.c_str());
+					if (clicked && footprint.pads.size() > 1) draft.bgaOmittedBalls.insert({bestRow, bestCol});
+				}
+			}
+		} else if (hovered && !footprint.pads.empty()) {
+			const ImVec2 mouse = ImGui::GetMousePos();
+			int bestIdx = -1;
+			ImVec2 bestPoint{};
+			float bestRadius = 0.f;
+			float bestDistSq = FLT_MAX;
+			for (size_t i = 0; i < footprint.pads.size(); ++i) {
+				const auto &pad = footprint.pads[i];
+				const ImVec2 pt = project(pad.x, pad.y);
+				const float r = std::max(1.f, pad.diameter * scale);
+				const float hitR = std::max(r * 1.15f, DPIF(5.f));
+				const float dx = mouse.x - pt.x;
+				const float dy = mouse.y - pt.y;
+				const float d2 = dx * dx + dy * dy;
+				if (d2 <= hitR * hitR && d2 < bestDistSq) {
+					bestDistSq = d2;
+					bestIdx = static_cast<int>(i);
+					bestPoint = pt;
+					bestRadius = r;
+				}
+			}
+			if (bestIdx >= 0) {
+				draw.AddCircle(bestPoint, bestRadius + 1.5f, IM_COL32(255, 255, 255, 220), 0, 1.5f);
+				const auto &pad = footprint.pads[static_cast<size_t>(bestIdx)];
+				const bool isQfnExposed = draft.layout == PadLayout::FourSides && bestIdx >= draft.pinCount;
+				if (bestIdx == 0)
+					ImGui::SetTooltip("%s (first pad)", pad.number.c_str());
+				else if (isQfnExposed)
+					ImGui::SetTooltip("%s (exposed pad)", pad.number.c_str());
+				else
+					ImGui::SetTooltip("Pad %s", pad.number.c_str());
+			}
+		}
+
 		draw.PopClipRect();
 	}
 } // namespace
@@ -179,22 +340,25 @@ void BoardView::AddComponentDialog() {
 
 	auto &draft = ac.draft;
 	ImGui::PushItemWidth(DPI(175));
+	enum class QuickPresetKind { Package, Qfn, Fbga };
 	struct QuickPreset {
 		const char *button;
 		const char *prefix;
 		const char *package;
 		const char *description;
+		QuickPresetKind kind;
 	};
 	static const QuickPreset quickPresets[] = {
-		{"R", "R", "0402", "Resistor · 0402"},
-		{"C", "C", "0402", "Capacitor · 0402"},
-		{"L", "L", "0603", "Inductor · 0603"},
-		{"FL", "FL", "0603", "Two-terminal filter · 0603"},
-		{"D", "D", "SOD-323", "Diode · SOD-323"},
-		{"Q", "Q", "SOT-23", "Three-pin transistor · SOT-23"},
-		{"Q 6-pin", "Q", "SOT-23-6", "Six-pin power switch · SOT-23-6"},
-		{"Q 8-pin", "Q", "SOIC-8", "Eight-pin power switch · SOIC-8"},
-		{"QFN", "U", nullptr, "Build a QFN"},
+		{"R", "R", "0402", "Resistor · 0402", QuickPresetKind::Package},
+		{"C", "C", "0402", "Capacitor · 0402", QuickPresetKind::Package},
+		{"L", "L", "0603", "Inductor · 0603", QuickPresetKind::Package},
+		{"FL", "FL", "0603", "Two-terminal filter · 0603", QuickPresetKind::Package},
+		{"D", "D", "SOD-323", "Diode · SOD-323", QuickPresetKind::Package},
+		{"Q", "Q", "SOT-23", "Three-pin transistor · SOT-23", QuickPresetKind::Package},
+		{"Q 6-pin", "Q", "SOT-23-6", "Six-pin power switch · SOT-23-6", QuickPresetKind::Package},
+		{"Q 8-pin", "Q", "SOIC-8", "Eight-pin power switch · SOIC-8", QuickPresetKind::Package},
+		{"QFN", "U", nullptr, "Build a QFN", QuickPresetKind::Qfn},
+		{"FBGA", "U", nullptr, "Build a fine-pitch BGA (FBGA)", QuickPresetKind::Fbga},
 	};
 	bool pickedPreset = false;
 	for (const auto &preset : quickPresets) {
@@ -209,11 +373,13 @@ void BoardView::AddComponentDialog() {
 			const auto name = TrimRefdes(draft.body.name);
 			if (ClassifyByRefdes(name) != ClassifyByRefdes(preset.prefix))
 				draft.body.name = NextComponentRefdes(preset.prefix);
-			if (preset.package) {
+			if (preset.kind == QuickPresetKind::Package && preset.package) {
 				if (const auto *package = FindPackagePreset(preset.package)) ApplyPackagePreset(draft, *package);
 				draft.firstLabel = "1";
-			} else {
+			} else if (preset.kind == QuickPresetKind::Qfn) {
 				StartQfn(draft);
+			} else {
+				StartFbga(draft);
 			}
 		}
 		ImGui::SetItemTooltip("%s", preset.description);
@@ -230,6 +396,7 @@ void BoardView::AddComponentDialog() {
 		ImGui::EndCombo();
 	}
 	if (draft.layout == PadLayout::FourSides) EditQfnPins(draft);
+	if (draft.layout == PadLayout::BallGrid) EditBallGridQuick(draft);
 
 	if (pickedPreset) ImGui::SetNextItemOpen(false);
 	if (ImGui::CollapsingHeader("Footprint settings")) {
@@ -243,12 +410,11 @@ void BoardView::AddComponentDialog() {
 				if (draft.pitch == 0.f) draft.pitch = 50.f;
 			}
 			if (draft.layout == PadLayout::FourSides) StartQfn(draft);
+			if (draft.layout == PadLayout::BallGrid) StartFbga(draft);
 		}
 		if (draft.layout == PadLayout::BallGrid) {
-			ImGui::InputInt("Rows (letters down height)", &draft.rows);
-			ImGui::InputInt("Columns (numbers across width)", &draft.cols);
-			ImGui::InputFloat("Ball pitch (mm)", &draft.ballPitchMm, 0.f, 0.f, "%.3f");
-			ImGui::InputFloat("Ball diameter (mm)", &draft.ballDiameterMm, 0.f, 0.f, "%.3f");
+			if (ImGui::Checkbox("Different X/Y pitch", &draft.bgaSplitPitch) && !draft.bgaSplitPitch)
+				draft.ballPitchYMm = draft.ballPitchMm;
 			ImGui::Checkbox("Set package width and height", &draft.explicitBgaSize);
 			if (draft.explicitBgaSize) {
 				ImGui::InputFloat("Package width (mm)", &draft.bgaWidthMm, 0.f, 0.f, "%.3f");
@@ -257,6 +423,31 @@ void BoardView::AddComponentDialog() {
 				ImGui::InputFloat("Ball center to edge (mm)", &draft.ballMarginMm, 0.f, 0.f, "%.3f");
 			}
 			ImGui::Combo("A1 corner", &draft.firstPosition, kCorners, 4);
+			ImGui::Checkbox("Blank column range", &draft.bgaBlankCols);
+			if (draft.bgaBlankCols) {
+				ImGui::InputInt("First blank col", &draft.bgaBlankColStart);
+				ImGui::InputInt("Last blank col", &draft.bgaBlankColEnd);
+			}
+			ImGui::Checkbox("Blank row range", &draft.bgaBlankRows);
+			if (draft.bgaBlankRows) {
+				ImGui::InputInt("First blank row", &draft.bgaBlankRowStart);
+				if (draft.bgaBlankRowStart >= 1 && draft.bgaBlankRowStart <= kMaxPads) {
+					ImGui::SameLine();
+					ImGui::TextDisabled("(%s)", BallRowLabel(draft.bgaBlankRowStart - 1).c_str());
+				}
+				ImGui::InputInt("Last blank row", &draft.bgaBlankRowEnd);
+				if (draft.bgaBlankRowEnd >= 1 && draft.bgaBlankRowEnd <= kMaxPads) {
+					ImGui::SameLine();
+					ImGui::TextDisabled("(%s)", BallRowLabel(draft.bgaBlankRowEnd - 1).c_str());
+				}
+			}
+			if (!draft.bgaOmittedBalls.empty()) {
+				char resetLbl[64];
+				snprintf(resetLbl, sizeof(resetLbl), "Restore %zu omitted ball%s",
+				         draft.bgaOmittedBalls.size(), draft.bgaOmittedBalls.size() == 1 ? "" : "s");
+				if (ImGui::SmallButton(resetLbl)) draft.bgaOmittedBalls.clear();
+			}
+			ImGui::TextDisabled("Tip: click balls in the preview to toggle individual balls.");
 		} else if (draft.layout == PadLayout::FourSides) {
 			LengthInputs::InputMm("Pin pitch (mm)", draft.pitch);
 			ImGui::Checkbox("Set QFN body dimensions", &draft.qfnManualSize);
@@ -299,7 +490,7 @@ void BoardView::AddComponentDialog() {
 	ComponentFootprint footprint;
 	const char *error = BuildComponentFootprint(draft, footprint);
 	if (!error) {
-		DrawDialogPreview(footprint);
+		DrawDialogPreview(draft, footprint);
 		ImGui::Text("%zu pads  |  %.3f × %.3f mm body", footprint.pads.size(),
 		            footprint.body.w * LengthInputs::MmPerMil, footprint.body.h * LengthInputs::MmPerMil);
 		ImGui::SameLine();

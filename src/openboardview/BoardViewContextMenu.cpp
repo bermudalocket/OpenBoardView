@@ -117,9 +117,9 @@ void BoardView::ContextMenu() {
 			RenderQuickEditFootprint(component);
 			RenderComponentContextMenu(context, context.position);
 		}
-		if ((hasPin || hasNet) && stillOpen()) {
+		if ((hasPin || hasNet || m_selectedNets.size() > 1) && stillOpen()) {
 			RenderNetContextMenu(context);
-			if (stillOpen()) RenderPinContextMenu(context);
+			if ((hasPin || hasNet) && stillOpen()) RenderPinContextMenu(context);
 		}
 		if (!editAnnotation && stillOpen()) renderAnnotations();
 		if (stillOpen()) {

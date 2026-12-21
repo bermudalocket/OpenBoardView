@@ -1,0 +1,15 @@
+# Exclude vendored/submodule third-party sources (~25 MB, 740+ files) from default
+# ripgrep searches so queries target OpenBoardView code with minimal noise.
+# Override explicitly when needed with `rg --no-ignore` or by passing a submodule path.
+/src/filesystem/
+/src/glad/
+/src/imgui/
+/src/mpc/
+/src/sqlite3/
+/src/stb/
+/src/utf8/
+/src/zlib/
+
+# Exclude generated local index and binary assets from default text searches.
+/.obv_index/
+/asset/

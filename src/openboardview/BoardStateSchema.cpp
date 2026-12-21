@@ -39,7 +39,13 @@ using BoardStateSQLite::BindText;
 using BoardStateSQLite::ColumnText;
 using BoardStateSQLite::Prepare;
 
-constexpr int kCurrentSchemaVersion = 14;
+constexpr int kCurrentSchemaVersion = 16;
+
+bool TableExists(sqlite3 *db, const char *table) {
+	auto stmt = Prepare(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1;");
+	if (!stmt || !BindText(stmt.get(), 1, table)) return false;
+	return sqlite3_step(stmt.get()) == SQLITE_ROW;
+}
 
 bool EnsureColumn(sqlite3 *db, const char *table, const char *column, const char *definition) {
 	const std::string pragma = std::string("PRAGMA table_info(") + table + ");";
@@ -98,7 +104,7 @@ bool BoardState::Init() {
 		return true;
 	}
 	if (readOnly) {
-		if (schema == 13) {
+		if (schema >= 13 && schema < kCurrentSchemaVersion) {
 			initialized = true;
 			return true;
 		}
@@ -311,7 +317,19 @@ bool BoardState::Init() {
 		                 nullptr, nullptr, nullptr) != SQLITE_OK) return rollback();
 	}
 	if (schema < 14 && !InitAnnotations()) return rollback();
-	if (sqlite3_exec(sqldb, "PRAGMA user_version=14; RELEASE board_schema;", nullptr, nullptr, nullptr) != SQLITE_OK)
+	if (schema < 15) {
+		if (sqlite3_exec(sqldb, "CREATE TABLE IF NOT EXISTS net_colors("
+		                 "net TEXT NOT NULL PRIMARY KEY, color INTEGER NOT NULL);",
+		                 nullptr, nullptr, nullptr) != SQLITE_OK) return rollback();
+	}
+	if (schema < 16) {
+		if (sqlite3_exec(sqldb, "CREATE TABLE IF NOT EXISTS board_outline_bounds("
+		                 "id INTEGER PRIMARY KEY CHECK(id = 1), "
+		                 "min_x REAL NOT NULL, min_y REAL NOT NULL, "
+		                 "max_x REAL NOT NULL, max_y REAL NOT NULL);",
+		                 nullptr, nullptr, nullptr) != SQLITE_OK) return rollback();
+	}
+	if (sqlite3_exec(sqldb, "PRAGMA user_version=16; RELEASE board_schema;", nullptr, nullptr, nullptr) != SQLITE_OK)
 		return rollback();
 	initialized = true;
 	return true;
@@ -380,6 +398,7 @@ bool BoardState::Open(bool create) {
 
 void BoardState::ClearLoadedState() {
 	daughterboardOutlines.clear();
+	boardOutlineBounds = BoardOutlineBounds{};
 	referenceShapes.clear();
 	netRenames.clear();
 	netMergeSurvivors.clear();
@@ -399,6 +418,7 @@ void BoardState::ClearLoadedState() {
 	componentMerges.clear();
 	testPadSplits.clear();
 	netVoltages.clear();
+	netColors.clear();
 	revisions.clear();
 	activeRevision.clear();
 	boardComponentStates.clear();
@@ -590,6 +610,27 @@ bool BoardState::Load() {
 		}
 		if (ve.has_expected || ve.has_actual) netVoltages[ColumnText(row, 0)] = ve;
 	})) return fail();
+
+	if (TableExists(sqldb, "net_colors")) {
+		if (!runQuery("SELECT net, color FROM net_colors;", [&](sqlite3_stmt *row) {
+			if (sqlite3_column_type(row, 0) == SQLITE_NULL || sqlite3_column_type(row, 1) == SQLITE_NULL) return;
+			const auto net = ColumnText(row, 0);
+			const uint32_t color = static_cast<uint32_t>(sqlite3_column_int64(row, 1));
+			if (!net.empty() && color != 0u) netColors[net] = color;
+		})) return fail();
+	}
+
+	if (TableExists(sqldb, "board_outline_bounds")) {
+		if (!runQuery("SELECT min_x, min_y, max_x, max_y FROM board_outline_bounds WHERE id=1;", [&](sqlite3_stmt *row) {
+			BoardOutlineBounds bounds;
+			bounds.valid = true;
+			bounds.minX = static_cast<float>(sqlite3_column_double(row, 0));
+			bounds.minY = static_cast<float>(sqlite3_column_double(row, 1));
+			bounds.maxX = static_cast<float>(sqlite3_column_double(row, 2));
+			bounds.maxY = static_cast<float>(sqlite3_column_double(row, 3));
+			if (bounds.IsValid()) boardOutlineBounds = bounds;
+		})) return fail();
+	}
 
 	if (!runQuery("SELECT component, state FROM component_empty;", [&](sqlite3_stmt *row) {
 		if (sqlite3_column_type(row, 0) == SQLITE_NULL) return;

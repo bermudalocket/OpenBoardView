@@ -1,5 +1,6 @@
 #include "platform.h" // Should be kept first
 #include "BoardView.h"
+#include "NetColor.h"
 #include "KiCadSymbol.h"
 #include "GUI/DPI.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -191,6 +192,12 @@ namespace {
 		return names;
 	}
 
+	void WriteNetColor(std::ostream &out, const BoardState &state, const std::string &original) {
+		auto color = state.netColors.find(original);
+		if (color == state.netColors.end() || color->second == 0u) return;
+		out << ", \"color\": " << JsonString{ABGRToHexString(color->second)};
+	}
+
 	void WriteNetFields(std::ostream &out, const Net &net, const BoardState &state,
 	                    const std::vector<std::string> &names) {
 		const std::string &original = names.front();
@@ -202,6 +209,7 @@ namespace {
 		    << ", \"power\": " << net.is_power;
 		if (IsUnconnectedNet(net)) out << ", \"unconnected\": true";
 		WriteNetVoltage(out, state, original);
+		WriteNetColor(out, state, original);
 		if (names.size() > 1) {
 			out << ", \"merged_nets\": [";
 			const char *separator = "";
@@ -209,6 +217,7 @@ namespace {
 				out << separator << "{\"original_name\": " << JsonString{*it};
 				SavedString(out, "custom_name", state.netRenames, *it);
 				WriteNetVoltage(out, state, *it);
+				WriteNetColor(out, state, *it);
 				out << '}';
 				separator = ", ";
 			}

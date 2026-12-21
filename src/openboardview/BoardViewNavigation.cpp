@@ -88,6 +88,7 @@ void BoardView::Mirror(void) {
 	}
 	m_daughterboardMirrorOffset = max.x - m_daughterboardMirrorOffset;
 	m_daughterboardMirrored = !m_daughterboardMirrored;
+	m_mx = max.x - m_mx;
 	boardMinMaxDone = false;
 	m_needsRedraw = true;
 
@@ -97,6 +98,7 @@ void BoardView::Mirror(void) {
 
 	for (auto &part : m_board->Components()) {
 		part->centerpoint.x = max.x - part->centerpoint.x;
+		part->resizeCenterOffset.x = -part->resizeCenterOffset.x;
 		part->p1.x = max.x - part->p1.x;
 		part->p2.x = max.x - part->p2.x;
 		if (part->outline_done) {
@@ -216,7 +218,6 @@ void BoardView::SetLastFileOpenName(const std::string &name) {
 
 void BoardView::FlipBoard(int mode) {
 	ImVec2 mpos = ImGui::GetMousePos();
-	ImVec2 bpos = ScreenToCoord(mpos.x, mpos.y);
 	auto io     = ImGui::GetIO();
 
 	if (mode == 1)
@@ -224,17 +225,17 @@ void BoardView::FlipBoard(int mode) {
 	else
 		mode = config.flipMode;
 
+	const ImVec2 pivotScreen = (io.KeyShift ^ mode) ? mpos : BoardViewportCenter();
+	const ImVec2 pivotBoard  = ScreenToCoord(pivotScreen.x, pivotScreen.y);
+
 	m_current_side ^= 1;
-	m_dx = -m_dx;
 	if (m_flipVertically) {
-		Rotate(2);
-		if (io.KeyShift ^ mode) {
-			SetTarget(bpos.x, bpos.y);
-			const ImVec2 center = BoardViewportCenter();
-			Pan(DIR_RIGHT, center.x - mpos.x);
-			Pan(DIR_DOWN, center.y - mpos.y);
-		}
+		m_rotation = (m_rotation + 2) & 3;
 	}
+	const ImVec2 after = CoordToScreen(pivotBoard.x, pivotBoard.y);
+	const ImVec2 td    = ScreenToCoord(pivotScreen.x - after.x, pivotScreen.y - after.y, 0.0f);
+	m_dx += td.x;
+	m_dy += td.y;
 	m_needsRedraw = true;
 }
 

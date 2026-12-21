@@ -39,17 +39,33 @@ void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, con
 			for (auto &c : m_board->Components()) {
 				if (c.get() == s_ctxComp) { newComp = DuplicateComponent(c.get()); break; }
 			}
-			if (newComp) {
-				for (auto &c : m_board->Components()) c->visualmode = Component::CVMNormal;
-				m_partHighlighted.clear(); m_pinHighlighted.clear(); m_pinSelected = nullptr;
-				newComp->visualmode = Component::CVMSelected;
-				m_partHighlighted.push_back(newComp);
-
-
-			}
+			if (newComp) SelectDuplicatedComponent(newComp);
 			m_needsRedraw = true; contextbufnew[0] = 0;
 			m_annotationnew_retain = false; m_annotationedit_retain = false;
 			ImGui::CloseCurrentPopup();
+		}
+		ImGui::SetItemTooltip("Duplicate footprint with unconnected pads");
+		ImGui::SameLine();
+		if (ImGui::Button("Duplicate with pins")) {
+			std::shared_ptr<Component> srcComp;
+			for (auto &c : m_board->Components()) {
+				if (c.get() == s_ctxComp) { srcComp = c; break; }
+			}
+			if (srcComp) StartDuplicateComponentWithPins(srcComp);
+			m_needsRedraw = true; contextbufnew[0] = 0;
+			m_annotationnew_retain = false; m_annotationedit_retain = false;
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::SetItemTooltip("Duplicate preserving pin names/functions and smartly preserving or renaming nets");
+		if (s_ctxComp->pins.size() >= 2) {
+			ImGui::SameLine();
+			if (ImGui::Button("Auto-color nets...")) {
+				OpenAutoColorNetsDialog({}, context.component);
+				contextbufnew[0] = 0;
+				m_annotationnew_retain = false; m_annotationedit_retain = false;
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::SetItemTooltip("Assign a color gradient across this component's nets");
 		}
 	}
 
@@ -87,6 +103,7 @@ void BoardView::RenderComponentActionsContextMenu(ContextMenuState &context, con
 					m_boardState.AddUserComponentPin(ucp);
 					auto pin             = std::make_shared<Pin>();
 					pin->type            = Pin::kPinTypeComponent;
+					pin->board_side      = compSP->board_side;
 					pin->number          = newNum;
 					pin->original_number = newNum;
 					pin->name            = newNum;

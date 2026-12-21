@@ -6,6 +6,7 @@
 #include "GUI/Fonts.h"
 #include "GUI/widgets.h"
 #include "LengthInputs.h"
+#include "NetColor.h"
 #include "utils.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -412,6 +413,7 @@ void BoardView::ShowComponentInfo() {
 		ImGui::Text("Nets: %zu", m_board->Nets().size());
 		ImGui::TextWrapped("Size: %.2f x %.2f mm", m_boardWidth * LengthInputs::MmPerMil, m_boardHeight * LengthInputs::MmPerMil);
 		ImGui::Columns(1);
+		if (ImGui::SmallButton("Resize Board...")) OpenResizeBoardDialog();
 		ImGui::Separator();
 		if (ImGui::Checkbox("Zoom on selected net", &config.infoPanelCenterZoomNets)) {
 			obvconfig.WriteBool("infoPanelCenterZoomNets", config.infoPanelCenterZoomNets);
@@ -521,20 +523,123 @@ void BoardView::ShowComponentPins(const std::shared_ptr<Component> &part) {
 			toCopy += "\n" + pin->name + "," + (pin->net ? pin->net->name : "");
 		ImGui::SetClipboardText(toCopy.c_str());
 	}
+
+	// Collect any currently multi-selected nets that belong to this component
+	std::vector<std::string> selectedPartNets;
+	if (!m_selectedNets.empty()) {
+		std::set<std::string> partNetSet;
+		for (const auto &pin : part->pins) {
+			if (pin && pin->net && !pin->net->original_name.empty())
+				partNetSet.insert(pin->net->original_name);
+		}
+		for (const auto &orig : m_selectedNets) {
+			if (partNetSet.count(orig)) selectedPartNets.push_back(orig);
+		}
+	}
+
+	if (part->pins.size() >= 2) {
+		ImGui::SameLine();
+		if (ImGui::SmallButton(selectedPartNets.size() >= 2 ? "Gradient...##partgrad" : "Auto-color...##partgrad")) {
+			if (selectedPartNets.size() >= 2)
+				OpenAutoColorNetsDialog(selectedPartNets, part);
+			else
+				OpenAutoColorNetsDialog({}, part);
+		}
+		ImGui::SetItemTooltip(selectedPartNets.size() >= 2
+		    ? "Auto-color the selected nets on this component with a gradient"
+		    : "Auto-color this component's nets with a gradient");
+	}
+	if (!selectedPartNets.empty()) {
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Color...##partcol")) OpenNetColorDialog(selectedPartNets);
+		ImGui::SetItemTooltip("Assign a custom color to the selected net(s)");
+	}
+
+	static const Component *s_pinAnchorComp = nullptr;
+	static int s_pinAnchorIdx = -1;
+	if (s_pinAnchorComp != part.get()) {
+		s_pinAnchorComp = part.get();
+		s_pinAnchorIdx = -1;
+	}
+
+	const ImGuiIO &io = ImGui::GetIO();
 	const float rows = static_cast<float>(std::min<size_t>(part->pins.size(), 20));
 	if (rows > 0.f && ImGui::BeginListBox("##pins", ImVec2(-FLT_MIN, rows * ImGui::GetTextLineHeightWithSpacing() + 8.f))) {
-		for (const auto &pin : part->pins) {
-			const std::string label = pin->name + "  " + (pin->net ? pin->net->name : "");
+		for (int i = 0; i < static_cast<int>(part->pins.size()); ++i) {
+			const auto &pin = part->pins[i];
+			const bool hasNet = pin && pin->net && !pin->net->original_name.empty();
+			const auto colorIt = hasNet ? m_boardState.netColors.find(pin->net->original_name) : m_boardState.netColors.end();
+			const bool hasColor = colorIt != m_boardState.netColors.end() && colorIt->second != 0u;
+			const std::string label = (hasColor ? "    " : "") + pin->name + "  " + (pin->net ? pin->net->name : "");
+			const bool isSelected = (pin == m_pinSelected) || (hasNet && IsNetSelected(pin->net->original_name));
+
 			ImGui::PushID(pin.get());
-			if (ImGui::Selectable(label.c_str(), pin == m_pinSelected)) {
-				ClearAllHighlights();
-				m_partHighlighted.push_back(pin->GetComponent());
-				if (pin->net && !pin->net->is_ground && pin->type != Pin::kPinTypeNotConnected &&
-				    pin->type != Pin::kPinTypeUnkown) {
-					m_pinSelected = pin;
-					if (config.infoPanelCenterZoomNets)
-						CenterZoomNet(*pin->net, config.infoPanelSelectPartsOnNet);
+			const float swatchSize = ImGui::GetTextLineHeight() * 0.78f;
+			const float rowStartX = ImGui::GetCursorScreenPos().x;
+			const float rowStartY = ImGui::GetCursorScreenPos().y;
+			if (ImGui::Selectable(label.c_str(), isSelected)) {
+				if (io.KeyShift && s_pinAnchorIdx >= 0 && s_pinAnchorIdx < static_cast<int>(part->pins.size())) {
+					std::vector<std::string> next;
+					if (io.KeyCtrl) next = m_selectedNets;
+					const int step = s_pinAnchorIdx <= i ? 1 : -1;
+					for (int idx = s_pinAnchorIdx; ; idx += step) {
+						const auto &p = part->pins[idx];
+						if (p && p->net && !p->net->original_name.empty())
+							next.push_back(p->net->original_name);
+						if (idx == i) break;
+					}
+					SetSelectedNets(next, false);
+					if (!contains(part, m_partHighlighted)) m_partHighlighted.push_back(part);
+					part->visualmode = part->CVMSelected;
+				} else if (io.KeyCtrl && hasNet) {
+					if (m_selectedNets.empty() && m_pinSelected && m_pinSelected->net &&
+					    m_pinSelected->net->original_name != pin->net->original_name) {
+						m_selectedNets.push_back(m_pinSelected->net->original_name);
+					}
+					s_pinAnchorIdx = i;
+					ToggleSelectedNet(pin->net->original_name, false);
+					if (!contains(part, m_partHighlighted)) m_partHighlighted.push_back(part);
+					part->visualmode = part->CVMSelected;
+				} else {
+					s_pinAnchorIdx = i;
+					ClearAllHighlights();
+					m_partHighlighted.push_back(pin->GetComponent());
+					part->visualmode = part->CVMSelected;
+					if (pin->net && !pin->net->is_ground && pin->type != Pin::kPinTypeNotConnected &&
+					    pin->type != Pin::kPinTypeUnkown) {
+						m_pinSelected = pin;
+						if (config.infoPanelCenterZoomNets)
+							CenterZoomNet(*pin->net, config.infoPanelSelectPartsOnNet);
+					}
 				}
+			}
+			if (hasColor) {
+				ImDrawList *dl = ImGui::GetWindowDrawList();
+				const float padY = (ImGui::GetTextLineHeight() - swatchSize) * 0.5f;
+				const ImVec2 p0(rowStartX + 1.f, rowStartY + padY);
+				const ImVec2 p1(p0.x + swatchSize, p0.y + swatchSize);
+				dl->AddRectFilled(p0, p1, RingColorForNetColor(colorIt->second), 2.f);
+				dl->AddRect(p0, p1, IM_COL32(255, 255, 255, 160), 2.f);
+			}
+			if (hasNet && ImGui::BeginPopupContextItem("part_pin_net_ctx")) {
+				if (selectedPartNets.size() > 1 && IsNetSelected(pin->net->original_name)) {
+					ImGui::Text("%zu nets selected", selectedPartNets.size());
+					ImGui::Separator();
+					if (ImGui::MenuItem("Set color for selected...")) OpenNetColorDialog(selectedPartNets);
+					if (ImGui::MenuItem("Auto-color gradient...")) OpenAutoColorNetsDialog(selectedPartNets, part);
+					bool anyCol = false;
+					for (const auto &orig : selectedPartNets) {
+						if (m_boardState.netColors.count(orig)) { anyCol = true; break; }
+					}
+					if (anyCol && ImGui::MenuItem("Clear colors on selected")) ClearNetColorsWithUndo(selectedPartNets);
+					ImGui::Separator();
+				}
+				ImGui::TextUnformatted(pin->net->name.c_str());
+				if (ImGui::MenuItem(hasColor ? "Edit net color..." : "Set net color..."))
+					OpenNetColorDialog({pin->net->original_name}, pin->net->name);
+				if (hasColor && ImGui::MenuItem("Clear net color"))
+					ClearNetColorsWithUndo({pin->net->original_name});
+				ImGui::EndPopup();
 			}
 			ImGui::PopID();
 			ImGui::Separator();

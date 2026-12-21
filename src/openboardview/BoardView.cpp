@@ -71,4 +71,5 @@ void BoardView::ClearAllHighlights(void) {
 	}
 	m_partHighlighted.clear();
 	m_pinHighlighted.clear();
+	m_selectedNets.clear();
 }

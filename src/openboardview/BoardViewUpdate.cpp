@@ -244,6 +244,8 @@ void BoardView::Update() {
 		ContextMenu();
 		RenameDialog();
 		VoltageDialog();
+		NetColorDialog();
+		DuplicatePinsDialog();
 		CxnExportDialog();
 		FineTuneDialog();
 		RevisionDialog();
@@ -279,6 +281,7 @@ void BoardView::Update() {
 			if (ImGui::MenuItem("Add Component...", nullptr, false, m_validBoard && !HasActiveBoardMode()))
 				StartAddComponent();
 			if (m_validBoard && ImGui::MenuItem("Reference Shapes...")) OpenReferenceShapeWindow();
+			if (m_validBoard && ImGui::MenuItem("Resize Board...")) OpenResizeBoardDialog();
 			if (m_validBoard && ImGui::MenuItem("Board Revisions...")) m_showRevisionDialog = true;
 
 			ImGui::Separator();
@@ -312,6 +315,7 @@ void BoardView::Update() {
 		AddComponentDialog();
 		StickyNetDialog();
 		if (m_validBoard) ReferenceShapeControls();
+		if (m_validBoard) ResizeBoardDialog();
 		if (m_validBoard && ImGui::BeginMenu(m_boardState.activeRevision.empty() ? "Revision: All" :
 		                                      ("Revision: " + m_boardState.activeRevision).c_str())) {
 			if (ImGui::MenuItem("All revisions", nullptr, m_boardState.activeRevision.empty())) {
@@ -739,6 +743,22 @@ void BoardView::Update() {
 		ImGui::TextUnformatted("Quick Resolve active. Click a pin with a net. Esc to exit.");
 	} else if (!m_undoRedoStatus.empty()) {
 		ImGui::TextColored(ImVec4(0.55f, 0.90f, 0.65f, 1.0f), "%s", m_undoRedoStatus.c_str());
+	} else if (m_file && m_board && m_selectedNets.size() > 1 && !m_pinSelected) {
+		ImGui::Text("%zu nets selected", m_selectedNets.size());
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Color...##statusnetcol")) OpenNetColorDialog(m_selectedNets);
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Auto-color...##statusnetauto")) OpenAutoColorNetsDialog(m_selectedNets);
+		bool anyColored = false;
+		for (const auto &orig : m_selectedNets) {
+			if (m_boardState.netColors.count(orig)) { anyColored = true; break; }
+		}
+		if (anyColored) {
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Clear colors##statusnetclr")) ClearNetColorsWithUndo(m_selectedNets);
+		}
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Clear selection##statusnetselclr")) ClearAllHighlights();
 	} else if (m_file && m_board && m_pinSelected) {
 		auto pin = m_pinSelected;
 		if (pin->net) {
@@ -820,60 +840,86 @@ void BoardView::Update() {
 		DrawComponentPlacement();
 		DrawReferenceShapes();
 		DrawDaughterboardOutlines(ImGui::GetWindowDrawList());
-		if (m_componentMoveActive && m_dragging_token == 3 && m_componentPadSnapped) {
+		DrawBoardResizePreview(ImGui::GetWindowDrawList());
+		if (m_componentMoveActive && m_componentMoving && m_dragging_token == 3) {
 			ImDrawList *guide = ImGui::GetWindowDrawList();
-			const auto a = CoordToScreen(m_componentPadGuideFrom.x, m_componentPadGuideFrom.y);
-			const auto b = CoordToScreen(m_componentPadGuideTo.x, m_componentPadGuideTo.y);
-			const ImU32 color = IM_COL32(255, 220, 70, 235);
-			guide->AddLine(a, b, color, 1.5f);
-			guide->AddCircle(a, DPIF(4.f), color);
-			guide->AddCircle(b, DPIF(4.f), color);
-			guide->AddText(ImVec2((a.x + b.x) * 0.5f + DPIF(4.f), (a.y + b.y) * 0.5f), color, "pad align");
-		} else if (m_componentMoveActive && m_componentMoving && m_componentMoveSpacingSnap &&
-		    m_componentMoveSpacingFirst && m_componentMoveSpacingSecond) {
-			ImDrawList *guide = ImGui::GetWindowDrawList();
-			const float offset = 14.f / m_scale;
-			const float tick = 5.f / m_scale;
-			std::shared_ptr<Component> ordered[3] = {
-			    m_componentMoveSpacingFirst, m_componentMoving, m_componentMoveSpacingSecond};
-			std::sort(ordered, ordered + 3, [this](const std::shared_ptr<Component> &a, const std::shared_ptr<Component> &b) {
-				return m_componentMoveAxis == 1 ? a->centerpoint.x < b->centerpoint.x : a->centerpoint.y < b->centerpoint.y;
-			});
-			if (m_componentMoveAxis == 1) {
-				float lineY = m_componentMoving->centerpoint.y + offset;
-				float firstEdge = ordered[0]->omax.x;
-				float middleLow = ordered[1]->omin.x;
-				float middleHigh = ordered[1]->omax.x;
-				float lastEdge = ordered[2]->omin.x;
-				guide->AddLine(CoordToScreen(firstEdge, lineY), CoordToScreen(lastEdge, lineY), IM_COL32(255, 170, 55, 245), 2.f);
-				for (float x : {firstEdge, middleLow, middleHigh, lastEdge})
-					guide->AddLine(CoordToScreen(x, lineY - tick), CoordToScreen(x, lineY + tick), IM_COL32(255, 190, 80, 245), 2.f);
-				guide->AddText(CoordToScreen((firstEdge + lastEdge) * 0.5f, lineY + tick), IM_COL32(255, 190, 80, 255), "equal spacing");
-			} else {
-				float lineX = m_componentMoving->centerpoint.x + offset;
-				float firstEdge = ordered[0]->omax.y;
-				float middleLow = ordered[1]->omin.y;
-				float middleHigh = ordered[1]->omax.y;
-				float lastEdge = ordered[2]->omin.y;
-				guide->AddLine(CoordToScreen(lineX, firstEdge), CoordToScreen(lineX, lastEdge), IM_COL32(255, 170, 55, 245), 2.f);
-				for (float y : {firstEdge, middleLow, middleHigh, lastEdge})
-					guide->AddLine(CoordToScreen(lineX - tick, y), CoordToScreen(lineX + tick, y), IM_COL32(255, 190, 80, 245), 2.f);
-				guide->AddText(CoordToScreen(lineX + tick, (firstEdge + lastEdge) * 0.5f), IM_COL32(255, 190, 80, 255), "equal spacing");
+			for (const auto &ag : m_componentMoveGuides) {
+				const ImVec2 a = (ag.axis == 0) ? CoordToScreen(ag.coord, ag.spanMin)
+				                                : CoordToScreen(ag.spanMin, ag.coord);
+				const ImVec2 b = (ag.axis == 0) ? CoordToScreen(ag.coord, ag.spanMax)
+				                                : CoordToScreen(ag.spanMax, ag.coord);
+				const float dx = b.x - a.x;
+				const float dy = b.y - a.y;
+				const float len = std::hypot(dx, dy);
+				if (ag.kind == ComponentSnap::GuideKind::Edge) {
+					const ImU32 color = IM_COL32(255, 220, 70, 235);
+					guide->AddLine(a, b, color, 1.5f);
+					if (len > 1.f) {
+						const float tick = DPIF(3.f);
+						const float px = -dy / len * tick;
+						const float py = dx / len * tick;
+						guide->AddLine(ImVec2(a.x - px, a.y - py), ImVec2(a.x + px, a.y + py), color, 1.5f);
+						guide->AddLine(ImVec2(b.x - px, b.y - py), ImVec2(b.x + px, b.y + py), color, 1.5f);
+					}
+				} else {
+					const ImU32 color = IM_COL32(95, 220, 255, 235);
+					if (len > 1.f) {
+						const float ux = dx / len;
+						const float uy = dy / len;
+						const float dash = DPIF(6.f);
+						const float step = dash + DPIF(4.f);
+						for (float t = 0.f; t < len; t += step) {
+							const float tEnd = std::min(t + dash, len);
+							guide->AddLine(ImVec2(a.x + ux * t, a.y + uy * t),
+							               ImVec2(a.x + ux * tEnd, a.y + uy * tEnd), color, 1.5f);
+						}
+					} else {
+						guide->AddLine(a, b, color, 1.5f);
+					}
+					const float dotR = DPIF(2.5f);
+					guide->AddCircleFilled(a, dotR, color);
+					guide->AddCircleFilled(b, dotR, color);
+				}
 			}
-		} else if (m_componentMoveActive && m_componentMoving && m_componentMoveSnapTarget) {
-			ImDrawList *guide = ImGui::GetWindowDrawList();
-			ImVec2 a, b;
-			float guideValue = m_componentMoveEdgeSnap ? m_componentMoveSnapGuideValue : m_componentMoveSnapValue;
-			if (m_componentMoveAxis == 1) {
-				a = CoordToScreen(guideValue, m_componentMoving->centerpoint.y);
-				b = CoordToScreen(guideValue, m_componentMoveSnapTarget->centerpoint.y);
-			} else {
-				a = CoordToScreen(m_componentMoving->centerpoint.x, guideValue);
-				b = CoordToScreen(m_componentMoveSnapTarget->centerpoint.x, guideValue);
+			for (const auto &sg : m_componentMoveSpacingGuides) {
+				if (!sg.first || !sg.second) continue;
+				const float offset = 14.f / m_scale;
+				const float tick = 5.f / m_scale;
+				std::shared_ptr<Component> ordered[3] = {sg.first, m_componentMoving, sg.second};
+				std::sort(ordered, ordered + 3, [axis = sg.axis](const std::shared_ptr<Component> &a, const std::shared_ptr<Component> &b) {
+					return axis == 0 ? a->centerpoint.x < b->centerpoint.x : a->centerpoint.y < b->centerpoint.y;
+				});
+				if (sg.axis == 0) {
+					float lineY = m_componentMoving->centerpoint.y + offset;
+					float firstEdge = ordered[0]->omax.x;
+					float middleLow = ordered[1]->omin.x;
+					float middleHigh = ordered[1]->omax.x;
+					float lastEdge = ordered[2]->omin.x;
+					guide->AddLine(CoordToScreen(firstEdge, lineY), CoordToScreen(lastEdge, lineY), IM_COL32(255, 170, 55, 245), 2.f);
+					for (float x : {firstEdge, middleLow, middleHigh, lastEdge})
+						guide->AddLine(CoordToScreen(x, lineY - tick), CoordToScreen(x, lineY + tick), IM_COL32(255, 190, 80, 245), 2.f);
+					guide->AddText(CoordToScreen((firstEdge + lastEdge) * 0.5f, lineY + tick), IM_COL32(255, 190, 80, 255), "equal spacing");
+				} else {
+					float lineX = m_componentMoving->centerpoint.x + offset;
+					float firstEdge = ordered[0]->omax.y;
+					float middleLow = ordered[1]->omin.y;
+					float middleHigh = ordered[1]->omax.y;
+					float lastEdge = ordered[2]->omin.y;
+					guide->AddLine(CoordToScreen(lineX, firstEdge), CoordToScreen(lineX, lastEdge), IM_COL32(255, 170, 55, 245), 2.f);
+					for (float y : {firstEdge, middleLow, middleHigh, lastEdge})
+						guide->AddLine(CoordToScreen(lineX - tick, y), CoordToScreen(lineX + tick, y), IM_COL32(255, 190, 80, 245), 2.f);
+					guide->AddText(CoordToScreen(lineX + tick, (firstEdge + lastEdge) * 0.5f), IM_COL32(255, 190, 80, 255), "equal spacing");
+				}
 			}
-			guide->AddLine(a, b, IM_COL32(255, 220, 70, 230), 1.5f);
-			if (m_componentMoveEdgeSnap)
-				guide->AddText(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), IM_COL32(255, 220, 70, 255), "edge align");
+			for (const auto &pg : m_componentMovePadGuides) {
+				const auto a = CoordToScreen(pg.from.x, pg.from.y);
+				const auto b = CoordToScreen(pg.to.x, pg.to.y);
+				const ImU32 color = IM_COL32(255, 220, 70, 235);
+				guide->AddLine(a, b, color, 1.5f);
+				guide->AddCircle(a, DPIF(4.f), color);
+				guide->AddCircle(b, DPIF(4.f), color);
+				guide->AddText(ImVec2((a.x + b.x) * 0.5f + DPIF(4.f), (a.y + b.y) * 0.5f), color, "pad align");
+			}
 		}
 		// Draw a small board-axis move gizmo for the selected component.
 		if (m_stickyTypeIdx < 0 && !IsPlacingComponent() && !m_stickyAlignPins && !m_stickyDeletePin && !m_stickyQuickResolve && !m_stickySetNet && !m_padConnectionStart && !m_componentMoveActive &&
@@ -907,21 +953,24 @@ void BoardView::Update() {
 			    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
 			    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
 			    ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
-			ImGui::Text("Moving: %s", m_componentMoving->name.c_str());
+			ImGui::Text("Moving: %s (Alt: no snap)", m_componentMoving->name.c_str());
 			ImGui::SameLine();
 			if (ImGui::Button("Done##movedone")) {
 				CommitComponentMove();
 			}
 			ImGui::SameLine();
+			const float cwAngle = ScreenClockwiseToBoardAngle(90.f);
 			if (ImGui::SmallButton("↺ CCW")) {
-				OrientComponent(m_componentMoving, -90.f, false);
-				m_componentMoveRotation -= 90.f;
+				OrientComponent(m_componentMoving, -cwAngle, false);
+				m_componentMoveRotation -= cwAngle;
+				ClearComponentMoveSnapState();
 				m_needsRedraw = true;
 			}
 			ImGui::SameLine();
 			if (ImGui::SmallButton("↻ CW")) {
-				OrientComponent(m_componentMoving, 90.f, false);
-				m_componentMoveRotation += 90.f;
+				OrientComponent(m_componentMoving, cwAngle, false);
+				m_componentMoveRotation += cwAngle;
+				ClearComponentMoveSnapState();
 				m_needsRedraw = true;
 			}
 			ImGui::SameLine();
@@ -931,15 +980,7 @@ void BoardView::Update() {
 					OrientComponent(m_componentMoving, -m_componentMoveRotation, false);
 				m_componentMoveAccum    = {0.f, 0.f};
 				m_componentMoveRotation = 0.f;
-				m_componentMoveSnapTarget.reset();
-				m_componentPadSnapped = false;
-				m_componentMoveNeighbors.clear();
-				m_componentMoveEdgeSnaps.clear();
-				m_componentMoveSpacingCandidates.clear();
-				m_componentMoveSpacingSnap = false;
-				m_componentMoveSpacingFirst.reset();
-				m_componentMoveSpacingSecond.reset();
-				m_componentMoveEdgeSnap = false;
+				ClearComponentMoveSnapState();
 				m_componentMoveActive   = false;
 				m_dragging_token        = 0;
 				m_componentMoving.reset();

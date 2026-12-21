@@ -1,9 +1,10 @@
-#include "LengthInputs.h"
 #include "platform.h" // Should be kept first
+#include "LengthInputs.h"
 #include "BoardView.h"
 #include "Board.h"
 #include "BoardState.h"
 #include "ComponentTypes.h"
+#include "DuplicateNet.h"
 #include "GUI/DPI.h"
 #include "GUI/Fonts.h"
 #include "GUI/widgets.h"
@@ -18,6 +19,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 std::string BoardView::NormalizeMeasurement(const std::string &value, EComponentType type) {
@@ -544,428 +547,6 @@ void BoardView::CxnExportDialog(void) {
 	ImGui::EndPopup();
 }
 
-struct BoardView::FineTuneState {
-	bool show = false;
-	std::string compOriginal;
-	std::vector<std::string> selectedPins; // pin original_numbers
-	std::string draggingPin;               // "" if not dragging
-	ImVec2 dragStartMouse{0.f, 0.f};
-	ImVec2 dragStartBoardPos{0.f, 0.f};
-	float padding   = 5.f;  // mils, snap-to-edge inset
-	float pitch     = 20.f; // mils, respace spacing
-	float snapDelta = 3.f;  // mils, drag alignment-guide threshold
-	bool  showVSym  = true;
-	bool  showHSym  = true;
-	int   gridRows   = 2;
-	int   gridCols   = 10;
-	float gridRadius = 10.f; // mils, matches "Add Pad here" default
-};
-
-void BoardView::OpenFineTuneDialog(const std::string &compOriginal) {
-	if (!m_fineTune) m_fineTune = std::make_shared<FineTuneState>();
-	m_fineTune->compOriginal = compOriginal;
-	m_fineTune->selectedPins.clear();
-	m_fineTune->draggingPin.clear();
-	m_fineTune->show = true;
-}
-
-void BoardView::ResetFineTuneDialog() {
-	if (!m_fineTune) return;
-	m_fineTune->show = false;
-	m_fineTune->compOriginal.clear();
-	m_fineTune->selectedPins.clear();
-	m_fineTune->draggingPin.clear();
-}
-
-void BoardView::FineTuneDialog(void) {
-	if (!m_fineTune || !m_fineTune->show) return;
-	auto &ft = *m_fineTune;
-
-	std::shared_ptr<Component> comp;
-	if (m_board) {
-		for (auto &c : m_board->Components()) {
-			if (c->original_name == ft.compOriginal) { comp = c; break; }
-		}
-	}
-	if (!comp) {
-		ft.show = false;
-		return;
-	}
-
-	ImGuiIO &io = ImGui::GetIO();
-	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	ImGui::OpenPopup("Fine-Tune Component##finetune");
-	if (!ImGui::BeginPopupModal("Fine-Tune Component##finetune", &ft.show, ImGuiWindowFlags_AlwaysAutoResize)) return;
-
-	ImGui::Text("Component: %s  (%zu pins)", comp->name.c_str(), comp->pins.size());
-	ImGui::Separator();
-
-	auto isSelected = [&](const std::string &num) {
-		return std::find(ft.selectedPins.begin(), ft.selectedPins.end(), num) != ft.selectedPins.end();
-	};
-
-	// ── board-space <-> screen-space transform, fit comp->omin..omax with margin ──
-	const ImVec2 canvasSize(420.f, 420.f);
-	float bw = std::max(1.f, comp->omax.x - comp->omin.x);
-	float bh = std::max(1.f, comp->omax.y - comp->omin.y);
-	float margin = std::max(bw, bh) * 0.3f + 20.f;
-	ImVec2 viewMin(comp->omin.x - margin, comp->omin.y - margin);
-	ImVec2 viewMax(comp->omax.x + margin, comp->omax.y + margin);
-	float viewW = viewMax.x - viewMin.x, viewH = viewMax.y - viewMin.y;
-	float scale = std::min(canvasSize.x / viewW, canvasSize.y / viewH);
-	// center the (possibly non-square) view box within the canvas
-	ImVec2 fitOffset((canvasSize.x - viewW * scale) * 0.5f, (canvasSize.y - viewH * scale) * 0.5f);
-
-	ImGui::BeginChild("##finetunepreview", canvasSize, true);
-	ImVec2 canvasOrigin = ImGui::GetCursorScreenPos();
-	ImDrawList *draw    = ImGui::GetWindowDrawList();
-
-	// Mirror X to match the main canvas: CoordToScreen() flips X whenever the bottom
-	// side is being viewed (m_current_side), so a component's pins appear left-right
-	// reversed there relative to this dialog's always-unmirrored local view unless we
-	// mirror here too -- otherwise dragging a pin to "look right" in the preview leaves
-	// it backwards on the real board.
-	auto toScreen = [&](ImVec2 b) -> ImVec2 {
-		float bx = m_current_side ? (viewMin.x + viewMax.x - b.x) : b.x;
-		return ImVec2(canvasOrigin.x + fitOffset.x + (bx - viewMin.x) * scale,
-		              canvasOrigin.y + fitOffset.y + (b.y - viewMin.y) * scale);
-	};
-
-	// Body outline
-	draw->AddRect(toScreen(comp->omin), toScreen(comp->omax), 0xff888888, 0.f, 0, 1.5f);
-
-	// Symmetry guides
-	if (ft.showVSym) {
-		float sx = toScreen(comp->centerpoint).x;
-		draw->AddLine(ImVec2(sx, canvasOrigin.y), ImVec2(sx, canvasOrigin.y + canvasSize.y), 0x80ff8800, 1.f);
-	}
-	if (ft.showHSym) {
-		float sy = toScreen(comp->centerpoint).y;
-		draw->AddLine(ImVec2(canvasOrigin.x, sy), ImVec2(canvasOrigin.x + canvasSize.x, sy), 0x80ff8800, 1.f);
-	}
-
-	// Live drag handling
-	bool isDragging = !ft.draggingPin.empty();
-	std::shared_ptr<Pin> dragPin;
-	if (isDragging) {
-		for (auto &p : comp->pins) {
-			if (p->original_number == ft.draggingPin) { dragPin = p; break; }
-		}
-		if (!dragPin) { ft.draggingPin.clear(); isDragging = false; }
-	}
-
-	if (isDragging && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-		ImVec2 mouse = ImGui::GetMousePos();
-		ImVec2 mouseDelta(mouse.x - ft.dragStartMouse.x, mouse.y - ft.dragStartMouse.y);
-		// Board-space X runs opposite to screen-space X under the mirror applied by toScreen above.
-		float dragXSign = m_current_side ? -1.f : 1.f;
-		ImVec2 candidate(ft.dragStartBoardPos.x + dragXSign * mouseDelta.x / scale,
-		                  ft.dragStartBoardPos.y + mouseDelta.y / scale);
-
-		// Snap candidate to any other pin's X/Y within the threshold, drawing a guide line when it does
-		bool snappedX = false, snappedY = false;
-		for (auto &p : comp->pins) {
-			if (p->original_number == ft.draggingPin) continue;
-			if (!snappedX && std::abs(p->position.x - candidate.x) < ft.snapDelta) {
-				candidate.x = p->position.x;
-				snappedX    = true;
-				float sx = toScreen(ImVec2(candidate.x, 0)).x;
-				draw->AddLine(ImVec2(sx, canvasOrigin.y), ImVec2(sx, canvasOrigin.y + canvasSize.y), 0xff00ddff, 1.5f);
-			}
-			if (!snappedY && std::abs(p->position.y - candidate.y) < ft.snapDelta) {
-				candidate.y = p->position.y;
-				snappedY    = true;
-				float sy = toScreen(ImVec2(0, candidate.y)).y;
-				draw->AddLine(ImVec2(canvasOrigin.x, sy), ImVec2(canvasOrigin.x + canvasSize.x, sy), 0xff00ddff, 1.5f);
-			}
-		}
-
-		float dx = candidate.x - dragPin->position.x;
-		float dy = candidate.y - dragPin->position.y;
-		if (dx != 0.f || dy != 0.f) {
-			// Move the dragged pin plus every other currently-selected pin by the same delta
-			for (auto &p : comp->pins) {
-				bool moveThis = (p->original_number == ft.draggingPin) || isSelected(p->original_number);
-				if (!moveThis) continue;
-				p->position.x += dx;
-				p->position.y += dy;
-			}
-		}
-	} else if (isDragging) {
-		// Mouse released: persist final positions in a single transaction
-		std::vector<BoardState::UserComponentPin> movedPads;
-		for (auto &p : comp->pins) {
-			bool moved = (p->original_number == ft.draggingPin) || isSelected(p->original_number);
-			if (!moved) continue;
-			BoardState::UserComponentPin ucp;
-			ucp.comp_name = comp->original_name;
-			ucp.number    = p->original_number;
-			ucp.x         = p->position.x;
-			ucp.y         = p->position.y;
-			ucp.diameter  = p->diameter;
-			movedPads.push_back(std::move(ucp));
-		}
-		m_boardState.UpsertUserComponentPins(movedPads);
-		ft.draggingPin.clear();
-	}
-
-	// Draw pins + hit-test clicks
-	for (auto &p : comp->pins) {
-		ImVec2 spos  = toScreen(ImVec2(p->position.x, p->position.y));
-		float srad   = std::max(3.f, p->diameter * 0.5f * scale);
-		bool sel     = isSelected(p->original_number);
-		bool dragged = (p->original_number == ft.draggingPin);
-		uint32_t col = dragged ? 0xff00ddff : (sel ? 0xff00ff00 : 0xffcccccc);
-		draw->AddCircleFilled(spos, srad, col & 0x66ffffff);
-		draw->AddCircle(spos, srad, col, 16, dragged ? 2.5f : 1.5f);
-		draw->AddText(ImVec2(spos.x + srad + 2, spos.y - 6), 0xffffffff, p->name.c_str());
-
-		ImVec2 mouse = ImGui::GetMousePos();
-		float dist2  = (mouse.x - spos.x) * (mouse.x - spos.x) + (mouse.y - spos.y) * (mouse.y - spos.y);
-		if (ImGui::IsWindowHovered() && dist2 < std::max(srad * srad, 36.f) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-			if (io.KeyCtrl) {
-				if (sel)
-					ft.selectedPins.erase(std::remove(ft.selectedPins.begin(), ft.selectedPins.end(), p->original_number), ft.selectedPins.end());
-				else
-					ft.selectedPins.push_back(p->original_number);
-			} else {
-				ft.selectedPins.assign(1, p->original_number);
-				ft.draggingPin       = p->original_number;
-				ft.dragStartMouse    = mouse;
-				ft.dragStartBoardPos = ImVec2(p->position.x, p->position.y);
-			}
-		}
-	}
-
-	ImGui::EndChild();
-
-	// ── Controls ──────────────────────────────────────────────────
-	ImGui::Text("Selected: %zu pin(s)", ft.selectedPins.size());
-	ImGui::SameLine();
-	if (ImGui::Button("Select All Pins##ftselectall")) {
-		ft.selectedPins.clear();
-		for (auto &p : comp->pins) ft.selectedPins.push_back(p->original_number);
-	}
-	ImGui::SameLine();
-	ImGui::BeginDisabled(ft.selectedPins.empty());
-	if (ImGui::Button("Delete Selected##ftdeletesel")) {
-		m_sizeBucketsDirty = true;
-		std::unordered_set<std::string> removed;
-		if (m_boardState.RemoveUserComponentPins(comp->original_name, ft.selectedPins)) {
-			removed.insert(ft.selectedPins.begin(), ft.selectedPins.end());
-		}
-		ClearAllHighlights();
-		auto &pins = comp->pins;
-		pins.erase(std::remove_if(pins.begin(), pins.end(),
-		    [&](const std::shared_ptr<Pin> &p) {
-			    if (!removed.count(p->original_number)) return false;
-			    RemovePinFromNet(p);
-			    return true;
-		    }), pins.end());
-		auto &boardPins = m_board->Pins();
-		boardPins.erase(std::remove_if(boardPins.begin(), boardPins.end(),
-		    [&](const std::shared_ptr<Pin> &p) { return p->GetComponent() == comp && removed.count(p->original_number); }), boardPins.end());
-		ft.selectedPins.clear();
-		ft.draggingPin.clear();
-		m_needsRedraw = true;
-	}
-	ImGui::EndDisabled();
-
-	auto persistPins = [&](const std::vector<std::shared_ptr<Pin>> &pinsToSave) {
-		if (pinsToSave.empty()) return;
-		m_sizeBucketsDirty = true;
-		std::vector<BoardState::UserComponentPin> batch;
-		batch.reserve(pinsToSave.size());
-		for (const auto &p : pinsToSave) {
-			BoardState::UserComponentPin ucp;
-			ucp.comp_name = comp->original_name;
-			ucp.number    = p->original_number;
-			ucp.x         = p->position.x;
-			ucp.y         = p->position.y;
-			ucp.diameter  = p->diameter;
-			batch.push_back(std::move(ucp));
-		}
-		m_boardState.UpsertUserComponentPins(batch);
-	};
-
-	// Pin size override — applies to the current selection; persist once when edit completes
-	{
-		float sizeBuf = 0.f;
-		for (auto &p : comp->pins) {
-			if (isSelected(p->original_number)) { sizeBuf = p->diameter; break; }
-		}
-		ImGui::BeginDisabled(ft.selectedPins.empty());
-		ImGui::SetNextItemWidth(120);
-		if (LengthInputs::DragMm("Pin size (mm)##ftsize", sizeBuf, 0.5f, 1.f, 200.f)) {
-			m_sizeBucketsDirty = true;
-			for (auto &p : comp->pins) {
-				if (isSelected(p->original_number)) p->diameter = sizeBuf;
-			}
-			m_needsRedraw = true;
-		}
-		if (ImGui::IsItemDeactivatedAfterEdit()) {
-			std::vector<std::shared_ptr<Pin>> edited;
-			for (auto &p : comp->pins) {
-				if (isSelected(p->original_number)) edited.push_back(p);
-			}
-			persistPins(edited);
-		}
-		ImGui::EndDisabled();
-	}
-
-	// Respace evenly along the selection's dominant axis
-	{
-		ImGui::SetNextItemWidth(120);
-		LengthInputs::DragMm("Pitch (mm)##ftpitch", ft.pitch, 1.f, 1.f, 500.f);
-		ImGui::SameLine();
-		ImGui::BeginDisabled(ft.selectedPins.size() < 2);
-		if (ImGui::Button("Respace##ftrespace")) {
-			std::vector<std::shared_ptr<Pin>> sel;
-			for (auto &p : comp->pins) if (isSelected(p->original_number)) sel.push_back(p);
-			if (sel.size() >= 2) {
-				float minX = sel[0]->position.x, maxX = sel[0]->position.x;
-				float minY = sel[0]->position.y, maxY = sel[0]->position.y;
-				float cx = 0.f, cy = 0.f;
-				for (auto &p : sel) {
-					minX = std::min(minX, p->position.x); maxX = std::max(maxX, p->position.x);
-					minY = std::min(minY, p->position.y); maxY = std::max(maxY, p->position.y);
-					cx += p->position.x; cy += p->position.y;
-				}
-				cx /= sel.size(); cy /= sel.size();
-				bool horizontal = (maxX - minX) >= (maxY - minY);
-				if (horizontal)
-					std::sort(sel.begin(), sel.end(), [](auto &a, auto &b) { return a->position.x < b->position.x; });
-				else
-					std::sort(sel.begin(), sel.end(), [](auto &a, auto &b) { return a->position.y < b->position.y; });
-				// Never let the spread exceed the component's own body size.
-				float maxSpan = horizontal ? (comp->omax.x - comp->omin.x) : (comp->omax.y - comp->omin.y);
-				float pitch   = std::min(ft.pitch, maxSpan / (sel.size() - 1));
-				float span    = (sel.size() - 1) * pitch;
-				for (size_t i = 0; i < sel.size(); ++i) {
-					if (horizontal) {
-						sel[i]->position.x = std::clamp(cx - span * 0.5f + i * pitch, comp->omin.x, comp->omax.x);
-						sel[i]->position.y = cy;
-					} else {
-						sel[i]->position.x = cx;
-						sel[i]->position.y = std::clamp(cy - span * 0.5f + i * pitch, comp->omin.y, comp->omax.y);
-					}
-				}
-				persistPins(sel);
-			}
-		}
-		ImGui::EndDisabled();
-	}
-
-	// Snap to nearest body edge, inset by padding
-	{
-		ImGui::SetNextItemWidth(120);
-		LengthInputs::DragMm("Edge padding (mm)##ftpad", ft.padding, 0.5f, 0.f, 200.f);
-		ImGui::SameLine();
-		if (ImGui::Button("Snap to edges##ftsnap")) {
-			std::vector<std::shared_ptr<Pin>> targets;
-			for (auto &p : comp->pins)
-				if (ft.selectedPins.empty() || isSelected(p->original_number)) targets.push_back(p);
-			for (auto &p : targets) {
-				float dL = std::abs(p->position.x - comp->omin.x);
-				float dR = std::abs(comp->omax.x - p->position.x);
-				float dT = std::abs(p->position.y - comp->omin.y);
-				float dB = std::abs(comp->omax.y - p->position.y);
-				float dmin = std::min({dL, dR, dT, dB});
-				if (dmin == dL)      p->position.x = comp->omin.x + ft.padding;
-				else if (dmin == dR) p->position.x = comp->omax.x - ft.padding;
-				else if (dmin == dT) p->position.y = comp->omin.y + ft.padding;
-				else                 p->position.y = comp->omax.y - ft.padding;
-			}
-			persistPins(targets);
-		}
-	}
-
-	// Generate a common header-pin grid: rows x cols, spaced by pitch, inset from the
-	// body edges by padding. Pitch is clamped per-axis so the grid never exceeds the
-	// component's own width/height, same hard-boundary rule as Respace above.
-	{
-		ImGui::Separator();
-		ImGui::Text("Generate Grid Pattern");
-		ImGui::SetNextItemWidth(80);
-		ImGui::DragInt("Rows##ftgridrows", &ft.gridRows, 1, 1, 200);
-		ImGui::SameLine();
-		ImGui::SetNextItemWidth(80);
-		ImGui::DragInt("Cols##ftgridcols", &ft.gridCols, 1, 1, 200);
-
-		ImGui::SetNextItemWidth(120);
-		LengthInputs::DragMm("Pitch (mm)##ftgridpitch", ft.pitch, 1.f, 1.f, 500.f);
-		ImGui::SameLine();
-		ImGui::SetNextItemWidth(120);
-		LengthInputs::DragMm("Padding (mm)##ftgridpad", ft.padding, 0.5f, 0.f, 200.f);
-
-		ImGui::SetNextItemWidth(120);
-		LengthInputs::DragMm("Radius (mm)##ftgridradius", ft.gridRadius, 0.5f, 1.f, 200.f);
-
-		if (ImGui::Button("Generate Grid##ftgengrid")) {
-			m_sizeBucketsDirty = true;
-			int rows = std::max(1, ft.gridRows);
-			int cols = std::max(1, ft.gridCols);
-
-			float availW = std::max(0.f, (comp->omax.x - comp->omin.x) - 2.f * ft.padding);
-			float availH = std::max(0.f, (comp->omax.y - comp->omin.y) - 2.f * ft.padding);
-			float pitchX = (cols > 1) ? std::min(ft.pitch, availW / (cols - 1)) : ft.pitch;
-			float pitchY = (rows > 1) ? std::min(ft.pitch, availH / (rows - 1)) : ft.pitch;
-
-			float startX = comp->centerpoint.x - (cols - 1) * pitchX * 0.5f;
-			float startY = comp->centerpoint.y - (rows - 1) * pitchY * 0.5f;
-
-			int maxNum = 0;
-			for (auto &p : comp->pins) {
-				try { int n = std::stoi(p->original_number); if (n > maxNum) maxNum = n; } catch (...) {}
-			}
-
-			std::vector<BoardState::UserComponentPin> gridPads;
-			gridPads.reserve(static_cast<size_t>(rows) * static_cast<size_t>(cols));
-			for (int r = 0; r < rows; ++r) {
-				for (int c = 0; c < cols; ++c) {
-					BoardState::UserComponentPin ucp;
-					ucp.comp_name = comp->original_name;
-					ucp.number    = std::to_string(++maxNum);
-					ucp.x         = startX + c * pitchX;
-					ucp.y         = startY + r * pitchY;
-					ucp.diameter  = ft.gridRadius;
-					gridPads.push_back(std::move(ucp));
-				}
-			}
-			if (m_boardState.UpsertUserComponentPins(gridPads)) {
-				for (const auto &ucp : gridPads) {
-					auto pin             = std::make_shared<Pin>();
-					pin->type            = Pin::kPinTypeComponent;
-					pin->number          = ucp.number;
-					pin->original_number = ucp.number;
-					pin->name            = ucp.number;
-					pin->position.x      = ucp.x;
-					pin->position.y      = ucp.y;
-					pin->diameter        = ucp.diameter;
-					pin->net             = nullptr;
-					pin->component       = comp;
-					comp->pins.push_back(pin);
-					m_board->Pins().push_back(pin);
-				}
-			}
-			m_needsRedraw = true;
-		}
-	}
-
-	ImGui::Checkbox("Show vertical guide##ftvsym", &ft.showVSym);
-	ImGui::SameLine();
-	ImGui::Checkbox("Show horizontal guide##fthsym", &ft.showHSym);
-
-	ImGui::Separator();
-	if (ImGui::Button("Done##ftdone") || keybindings.isPressed("CloseDialog")) {
-		ft.show = false;
-		ImGui::CloseCurrentPopup();
-	}
-
-	ImGui::EndPopup();
-	m_needsRedraw = true;
-}
-
 std::shared_ptr<Component> BoardView::MakeUserComponent(const BoardState::UserComponent &uc) {
 	auto comp           = std::make_shared<Component>();
 	comp->name          = uc.name;
@@ -1030,6 +611,7 @@ BoardView::MakeBGAComponent(const BoardState::UserBGA &bga) {
 		for (auto &ucp : overrides) {
 			auto pin             = std::make_shared<Pin>();
 			pin->type            = Pin::kPinTypeComponent;
+			pin->board_side      = comp->board_side;
 			pin->number          = ucp.number;
 			pin->original_number = ucp.number;
 			pin->name            = ucp.number;
@@ -1052,6 +634,7 @@ BoardView::MakeBGAComponent(const BoardState::UserBGA &bga) {
 			snprintf(numBuf, sizeof(numBuf), "%c%d", rowLetter, c + 1);
 			auto pin            = std::make_shared<Pin>();
 			pin->type           = Pin::kPinTypeComponent;
+			pin->board_side     = comp->board_side;
 			pin->number         = numBuf;
 			pin->original_number = numBuf;
 			pin->name           = numBuf;
@@ -1067,56 +650,468 @@ BoardView::MakeBGAComponent(const BoardState::UserBGA &bga) {
 	return {comp, pins};
 }
 
+struct BoardView::DuplicatePinsDialogState {
+	struct NetEntry {
+		std::string originalName;
+		std::string displayName;
+		EDuplicateNetKind kind = EDuplicateNetKind::Signal;
+		bool defaultPreserve = false;
+		bool preserve = false;
+		int pinCount = 0;
+	};
+
+	std::weak_ptr<Component> source;
+	std::string sourceDisplayName;
+	std::vector<NetEntry> entries;
+	std::unordered_set<std::string> existingNetNames;
+	char prefix[128] = {};
+	char suffix[128] = {};
+	bool disconnectUnpreserved = false;
+	bool openRequested = false;
+};
+
+void BoardView::SelectDuplicatedComponent(const std::shared_ptr<Component> &newComp) {
+	if (!newComp || !m_board) return;
+	for (auto &c : m_board->Components()) c->visualmode = Component::CVMNormal;
+	m_partHighlighted.clear();
+	m_pinHighlighted.clear();
+	m_pinSelected = nullptr;
+	m_selectedNets.clear();
+	newComp->visualmode = Component::CVMSelected;
+	m_partHighlighted.push_back(newComp);
+	m_needsRedraw = true;
+}
+
 std::shared_ptr<Component> BoardView::DuplicateComponent(Component *src) {
+	return DuplicateComponentWithOptions(src, {});
+}
+
+std::shared_ptr<Component> BoardView::DuplicateComponentWithOptions(Component *src, const DuplicatePinTransferOptions &options) {
 	if (!src || !m_board) return nullptr;
+	if (!src->outline_done) BuildComponentOutline(*src);
+	if (!ComponentOutlineIsValid(*src)) {
+		m_undoRedoError = "Cannot duplicate " + src->name + " because its footprint outline is invalid.";
+		return nullptr;
+	}
 
 	const auto prefix = src->name.substr(0, src->name.find_first_of("0123456789"));
 	const auto newName = NextComponentRefdes(prefix);
 
-	float w = src->omax.x - src->omin.x;
-	float h = src->omax.y - src->omin.y;
+	ImVec2 aabbMin = src->outline[0], aabbMax = src->outline[0];
+	for (size_t i = 1; i < src->outline.size(); ++i) {
+		aabbMin.x = std::min(aabbMin.x, src->outline[i].x);
+		aabbMin.y = std::min(aabbMin.y, src->outline[i].y);
+		aabbMax.x = std::max(aabbMax.x, src->outline[i].x);
+		aabbMax.y = std::max(aabbMax.y, src->outline[i].y);
+	}
+	const ImVec2 srcCenter((src->outline[0].x + src->outline[2].x) * 0.5f,
+	                       (src->outline[0].y + src->outline[2].y) * 0.5f);
+	const ImVec2 u(src->outline[1].x - src->outline[0].x, src->outline[1].y - src->outline[0].y);
+	const ImVec2 v(src->outline[3].x - src->outline[0].x, src->outline[3].y - src->outline[0].y);
+	const float lenU = std::hypot(u.x, u.y);
+	const float lenV = std::hypot(v.x, v.y);
+	const float aabbW = aabbMax.x - aabbMin.x;
+	const float aabbH = aabbMax.y - aabbMin.y;
+
 	constexpr float kDuplicateMargin = 20.f; // board units, clear of the source regardless of its rotation
-	float newCx = src->omax.x + kDuplicateMargin + w / 2.0f; // placed to the right of the source
-	float newCy = src->centerpoint.y;
+	const float newCx = aabbMax.x + kDuplicateMargin + aabbW * 0.5f; // placed to the right of the source
+	const float newCy = srcCenter.y;
+	const float shiftX = newCx - srcCenter.x;
+
+	const float angleDeg = std::atan2(u.y, u.x) * 180.f / static_cast<float>(M_PI);
+	const float nearest90 = std::round(angleDeg / 90.f) * 90.f;
+	const bool axisAligned = std::fabs(angleDeg - nearest90) <= 0.01f;
+	const bool mirrored = (u.x * v.y - u.y * v.x) < 0.f;
+	const float rotDeg = mirrored ? std::atan2(-u.y, -u.x) * 180.f / static_cast<float>(M_PI) : angleDeg;
 
 	BoardState::UserComponent uc;
 	uc.name = newName;
 	uc.x = newCx; uc.y = newCy;
-	uc.w = w; uc.h = h;
+	uc.w = axisAligned ? aabbW : lenU;
+	uc.h = axisAligned ? aabbH : lenV;
 	uc.side = (src->board_side == kBoardSideBottom) ? 1 : 0;
 	uc.revision = src->revision;
 	std::vector<BoardState::UserComponentPin> pads;
-	for (const auto &srcPin : src->pins) {
-		const auto &number = srcPin->original_number.empty() ? srcPin->number : srcPin->original_number;
-		pads.push_back({newName, number, newCx + srcPin->position.x - src->centerpoint.x,
-		                newCy + srcPin->position.y - src->centerpoint.y, srcPin->diameter});
+	pads.reserve(src->pins.size());
+	std::unordered_set<std::string> usedNumbers;
+	usedNumbers.reserve(src->pins.size());
+	BoardState::PinMetadataBatch pinMeta;
+
+	for (size_t i = 0; i < src->pins.size(); ++i) {
+		const auto &srcPin = src->pins[i];
+		const std::string baseNumber = !srcPin->original_number.empty()
+		    ? srcPin->original_number
+		    : (!srcPin->number.empty() ? srcPin->number : std::to_string(i + 1));
+		std::string padNumber = baseNumber;
+		for (int suffixIdx = 2; !usedNumbers.insert(padNumber).second; ++suffixIdx) {
+			padNumber = baseNumber + "_" + std::to_string(suffixIdx);
+		}
+		pads.push_back({newName, padNumber, srcPin->position.x + shiftX, srcPin->position.y, srcPin->diameter});
+
+		if (options.copyPinMetadata) {
+			const std::string &srcOwner = srcPin->original_component_name.empty()
+			    ? src->original_name
+			    : srcPin->original_component_name;
+			const std::string srcKey = srcOwner + ":" + srcPin->original_number;
+			const std::string newKey = newName + ":" + padNumber;
+
+			std::string displayAlias;
+			if (!srcPin->original_number.empty()) {
+				const auto rit = m_boardState.pinRenames.find(srcKey);
+				if (rit != m_boardState.pinRenames.end() && !rit->second.empty()) {
+					displayAlias = rit->second;
+				}
+			}
+			if (displayAlias.empty() && !srcPin->name.empty() && srcPin->name != padNumber) {
+				displayAlias = srcPin->name;
+			} else if (displayAlias.empty() && !srcPin->number.empty() && srcPin->number != padNumber) {
+				displayAlias = srcPin->number;
+			}
+			if (!displayAlias.empty() && displayAlias != padNumber) {
+				pinMeta.renames[newKey] = displayAlias;
+			}
+
+			if (!srcPin->original_number.empty()) {
+				const auto fit = m_boardState.pinFunctions.find(srcKey);
+				if (fit != m_boardState.pinFunctions.end() && !fit->second.empty()) {
+					pinMeta.functions[newKey] = fit->second;
+				}
+			}
+
+			if (srcPin->net && !srcPin->net->original_name.empty()) {
+				const auto nit = options.netOverrides.find(srcPin->net->original_name);
+				if (nit != options.netOverrides.end() && !nit->second.empty()) {
+					pinMeta.nets[newKey] = nit->second;
+				}
+			}
+		}
 	}
-	if (!m_boardState.CreateUserComponent(uc, pads, src->component_type, true)) {
+
+	if (axisAligned) {
+		if (!m_boardState.CreateUserComponent(uc, pads, src->component_type, true)) {
+			m_undoRedoError = "Could not duplicate " + src->name + ". You can retry.";
+			return nullptr;
+		}
+	} else {
+		// Store pre-orientation pad coordinates before SetComponentOffset applies the same
+		// rotation/mirror, so persisted user_component_pins land at the exact final `pads` positions.
+		const float rad = rotDeg * static_cast<float>(M_PI) / 180.f;
+		const float cosA = std::cos(rad), sinA = std::sin(rad);
+		std::vector<BoardState::UserComponentPin> unrotatedPads = pads;
+		for (auto &pad : unrotatedPads) {
+			const float dxp = pad.x - newCx, dyp = pad.y - newCy;
+			const float dx = dxp * cosA + dyp * sinA;
+			const float dy = -dxp * sinA + dyp * cosA;
+			pad.x = mirrored ? newCx - dx : newCx + dx;
+			pad.y = newCy + dy;
+		}
+		if (!m_boardState.CreateUserComponent(uc, unrotatedPads, src->component_type, true)) {
+			m_undoRedoError = "Could not duplicate " + src->name + ". You can retry.";
+			return nullptr;
+		}
+		const BoardState::ComponentOffset dupOffset{0.f, 0.f, rotDeg, mirrored};
+		if (!m_boardState.SetComponentOffset(newName, dupOffset, newCx, newCy)) {
+			m_boardState.RemoveUserComponentWithPins(newName);
+			m_undoRedoError = "Could not duplicate " + src->name + ". You can retry.";
+			return nullptr;
+		}
+	}
+
+	const bool hasPinMeta = !pinMeta.empty();
+	if (hasPinMeta && !m_boardState.SetComponentPinMetadata(pinMeta)) {
+		m_boardState.RemoveUserComponentWithPins(newName);
 		m_undoRedoError = "Could not duplicate " + src->name + ". You can retry.";
 		return nullptr;
 	}
 
 	auto newComp = MakeUserComponent(uc);
 	newComp->component_type = src->component_type;
-	for (const auto &pad : pads) MakeUserComponentPin(newComp, pad);
+	for (const auto &pad : pads) {
+		auto pin = MakeUserComponentPin(newComp, pad);
+		if (hasPinMeta) {
+			const std::string newKey = newName + ":" + pad.number;
+			const auto rit = pinMeta.renames.find(newKey);
+			if (rit != pinMeta.renames.end()) pin->SetDisplayNumber(rit->second);
+			const auto nit = pinMeta.nets.find(newKey);
+			if (nit != pinMeta.nets.end() && !nit->second.empty()) {
+				auto net = FindOrCreateNetByOriginalName(nit->second);
+				pin->net = net.get();
+			}
+		}
+	}
+	if (!axisAligned) OrientComponent(newComp, rotDeg, mirrored, false);
 	InsertFootprint(newComp);
-	PushCheckedUndo("Duplicate " + newName,
-	    [this, newComp]() {
-		    if (!m_boardState.RemoveUserComponentWithPins(newComp->original_name)) return false;
+	if (!pinMeta.nets.empty()) RefreshNetSearch();
+
+	const std::string undoLabel = options.copyPinMetadata ? ("Duplicate " + newName + " with pins") : ("Duplicate " + newName);
+	PushCheckedUndo(undoLabel,
+	    [this, newComp, pinMeta, hasPinMeta]() {
+		    if (hasPinMeta && !m_boardState.ClearComponentPinMetadata(newComp->original_name)) return false;
+		    if (!m_boardState.RemoveUserComponentWithPins(newComp->original_name)) {
+			    if (hasPinMeta) m_boardState.SetComponentPinMetadata(pinMeta);
+			    return false;
+		    }
 		    RemoveFootprint(newComp);
+		    if (!pinMeta.nets.empty()) RefreshNetSearch();
 		    return true;
 	    },
-	    [this, uc, pads, newComp]() {
+	    [this, uc, pads, newComp, pinMeta, hasPinMeta]() {
 		    if (ComponentNameInUse(uc.name)) return false;
 		    auto body = uc;
 		    const auto &revisions = m_boardState.revisions;
 		    if (std::find(revisions.begin(), revisions.end(), body.revision) == revisions.end()) body.revision.clear();
 		    if (!m_boardState.CreateUserComponent(body, pads, newComp->component_type)) return false;
+		    if (hasPinMeta && !m_boardState.SetComponentPinMetadata(pinMeta)) {
+			    m_boardState.RemoveUserComponentWithPins(uc.name);
+			    return false;
+		    }
 		    newComp->revision = body.revision;
+		    if (hasPinMeta) {
+			    for (const auto &pin : newComp->pins) {
+				    const std::string key = newComp->original_name + ":" + pin->original_number;
+				    const auto rit = pinMeta.renames.find(key);
+				    pin->SetDisplayNumber(rit == pinMeta.renames.end() ? "" : rit->second);
+				    const auto nit = pinMeta.nets.find(key);
+				    if (nit != pinMeta.nets.end() && !nit->second.empty()) {
+					    auto net = FindOrCreateNetByOriginalName(nit->second);
+					    pin->net = net.get();
+				    } else {
+					    pin->net = nullptr;
+				    }
+			    }
+		    }
 		    InsertFootprint(newComp);
+		    if (!pinMeta.nets.empty()) RefreshNetSearch();
 		    return true;
 	    });
 	return newComp;
+}
+
+void BoardView::StartDuplicateComponentWithPins(const std::shared_ptr<Component> &src) {
+	if (!src || !m_board) return;
+	if (!src->outline_done) BuildComponentOutline(*src);
+	if (!ComponentOutlineIsValid(*src)) {
+		m_undoRedoError = "Cannot duplicate " + src->name + " because its footprint outline is invalid.";
+		return;
+	}
+
+	std::vector<DuplicatePinsDialogState::NetEntry> entries;
+	std::unordered_map<std::string, size_t> indexByOriginal;
+	for (const auto &pin : src->pins) {
+		if (!pin || !pin->net) continue;
+		const std::string &orig = pin->net->original_name;
+		const std::string &disp = pin->net->name;
+		const EDuplicateNetKind kind = ClassifyDuplicateNet(disp, orig);
+		if (kind == EDuplicateNetKind::Unconnected) continue;
+		auto it = indexByOriginal.find(orig);
+		if (it != indexByOriginal.end()) {
+			++entries[it->second].pinCount;
+		} else {
+			indexByOriginal[orig] = entries.size();
+			DuplicatePinsDialogState::NetEntry entry;
+			entry.originalName = orig;
+			entry.displayName = disp.empty() ? orig : disp;
+			entry.kind = kind;
+			entry.defaultPreserve = (kind != EDuplicateNetKind::Signal);
+			entry.preserve = entry.defaultPreserve;
+			entry.pinCount = 1;
+			entries.push_back(std::move(entry));
+		}
+	}
+
+	const bool hasSignalNets = std::any_of(entries.begin(), entries.end(),
+	    [](const DuplicatePinsDialogState::NetEntry &e) { return !e.defaultPreserve; });
+	if (!hasSignalNets) {
+		// All connected nets are smart-preserved (power/ground/NC) or component has no nets:
+		// duplicate immediately without interrupting with a prefix/suffix prompt.
+		DuplicatePinTransferOptions opts;
+		opts.copyPinMetadata = true;
+		for (const auto &entry : entries) {
+			opts.netOverrides[entry.originalName] = entry.originalName;
+		}
+		auto newComp = DuplicateComponentWithOptions(src.get(), opts);
+		if (newComp) SelectDuplicatedComponent(newComp);
+		return;
+	}
+
+	// Put nets to transform first so the user immediately sees what prefix/suffix affects.
+	std::stable_partition(entries.begin(), entries.end(),
+	    [](const DuplicatePinsDialogState::NetEntry &e) { return !e.defaultPreserve; });
+
+	auto st = std::make_shared<DuplicatePinsDialogState>();
+	st->source = src;
+	st->sourceDisplayName = src->name;
+	st->entries = std::move(entries);
+	st->existingNetNames.reserve(m_board->Nets().size());
+	for (const auto &net : m_board->Nets()) {
+		if (net && !net->name.empty()) st->existingNetNames.insert(net->name);
+	}
+	st->openRequested = true;
+	m_duplicatePinsDialog = std::move(st);
+}
+
+void BoardView::ResetDuplicatePinsDialog() {
+	m_duplicatePinsDialog.reset();
+}
+
+void BoardView::DuplicatePinsDialog() {
+	if (!m_duplicatePinsDialog) return;
+	auto &st = *m_duplicatePinsDialog;
+	auto src = st.source.lock();
+	if (!src || !m_board) {
+		m_duplicatePinsDialog.reset();
+		return;
+	}
+
+	if (st.openRequested) {
+		ImGui::OpenPopup("Duplicate with Pins & Nets##duppinsdlg");
+		st.openRequested = false;
+	}
+
+	bool open = true;
+	if (ImGui::BeginPopupModal("Duplicate with Pins & Nets##duppinsdlg", &open, ImGuiWindowFlags_AlwaysAutoResize)) {
+		const auto refPrefix = src->name.substr(0, src->name.find_first_of("0123456789"));
+		const auto nextName = NextComponentRefdes(refPrefix);
+		ImGui::Text("Duplicate %s -> %s (preserving pin names & functions)", src->name.c_str(), nextName.c_str());
+		ImGui::TextDisabled("Power, ground, and NC nets are preserved by default. Enter a prefix and/or suffix for the rest.");
+		ImGui::Spacing();
+
+		bool enterPressed = false;
+		ImGui::BeginDisabled(st.disconnectUnpreserved);
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted("Prefix");
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(DPIF(150));
+		if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+		enterPressed |= ImGui::InputText("##duppins_prefix", st.prefix, sizeof(st.prefix), ImGuiInputTextFlags_EnterReturnsTrue);
+		ImGui::SameLine();
+		ImGui::TextUnformatted("Suffix");
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(DPIF(150));
+		enterPressed |= ImGui::InputText("##duppins_suffix", st.suffix, sizeof(st.suffix), ImGuiInputTextFlags_EnterReturnsTrue);
+		ImGui::EndDisabled();
+
+		ImGui::Checkbox("Leave non-preserved nets unconnected", &st.disconnectUnpreserved);
+
+		int preserveCount = 0;
+		int transformCount = 0;
+		for (const auto &entry : st.entries) {
+			if (entry.preserve) ++preserveCount;
+			else ++transformCount;
+		}
+
+		ImGui::Spacing();
+		if (st.disconnectUnpreserved) {
+			ImGui::Text("%d unconnected, %d preserved", transformCount, preserveCount);
+		} else {
+			ImGui::Text("%d to transform, %d preserved", transformCount, preserveCount);
+		}
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Smart defaults")) {
+			for (auto &entry : st.entries) entry.preserve = entry.defaultPreserve;
+		}
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Preserve all")) {
+			for (auto &entry : st.entries) entry.preserve = true;
+		}
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Transform all")) {
+			for (auto &entry : st.entries) entry.preserve = false;
+		}
+
+		const std::string prefixStr(st.prefix);
+		const std::string suffixStr(st.suffix);
+
+		const float rowH = ImGui::GetFrameHeightWithSpacing();
+		const float tableH = std::min(DPIF(260), rowH * static_cast<float>(st.entries.size() + 1) + DPIF(8));
+		if (ImGui::BeginTable("##duppins_nets", 3,
+		                      ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
+		                      ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit,
+		                      ImVec2(DPIF(500), tableH))) {
+			ImGui::TableSetupScrollFreeze(0, 1);
+			ImGui::TableSetupColumn("Keep", ImGuiTableColumnFlags_WidthFixed, DPIF(44));
+			ImGui::TableSetupColumn("Source Net", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+			ImGui::TableSetupColumn("Duplicated Net", ImGuiTableColumnFlags_WidthStretch, 1.15f);
+			ImGui::TableHeadersRow();
+
+			for (size_t i = 0; i < st.entries.size(); ++i) {
+				auto &entry = st.entries[i];
+				ImGui::TableNextRow();
+				ImGui::PushID(static_cast<int>(i));
+
+				ImGui::TableSetColumnIndex(0);
+				ImGui::Checkbox("##preserve", &entry.preserve);
+
+				ImGui::TableSetColumnIndex(1);
+				ImGui::AlignTextToFramePadding();
+				const char *badge = DuplicateNetKindBadge(entry.kind);
+				if (entry.pinCount > 1) {
+					ImGui::Text("%s (%d)", entry.displayName.c_str(), entry.pinCount);
+				} else {
+					ImGui::TextUnformatted(entry.displayName.c_str());
+				}
+				if (badge[0] != '\0') {
+					ImGui::SameLine();
+					ImGui::TextDisabled("[%s]", badge);
+				}
+
+				ImGui::TableSetColumnIndex(2);
+				ImGui::AlignTextToFramePadding();
+				if (entry.preserve) {
+					ImGui::TextDisabled("%s (preserved)", entry.displayName.c_str());
+				} else if (st.disconnectUnpreserved) {
+					ImGui::TextDisabled("(unconnected)");
+				} else if (prefixStr.empty() && suffixStr.empty()) {
+					ImGui::TextDisabled("(enter prefix/suffix)");
+				} else {
+					const std::string transformed = TransformDuplicateNetName(entry.displayName, prefixStr, suffixStr);
+					ImGui::TextUnformatted(transformed.c_str());
+					if (st.existingNetNames.count(transformed)) {
+						ImGui::SameLine();
+						ImGui::TextDisabled("(existing)");
+					}
+				}
+
+				ImGui::PopID();
+			}
+			ImGui::EndTable();
+		}
+
+		const bool needsAffix = !st.disconnectUnpreserved && transformCount > 0 && prefixStr.empty() && suffixStr.empty();
+		if (needsAffix) {
+			ImGui::TextDisabled("Enter a prefix or suffix, click Preserve all, or leave non-preserved nets unconnected.");
+		}
+		ImGui::Spacing();
+
+		ImGui::BeginDisabled(needsAffix);
+		const bool doConfirm = ImGui::Button("Duplicate") || (enterPressed && !needsAffix);
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		const bool doCancel = ImGui::Button("Cancel") || keybindings.isPressed("CloseDialog");
+
+		if (doConfirm) {
+			DuplicatePinTransferOptions opts;
+			opts.copyPinMetadata = true;
+			for (const auto &entry : st.entries) {
+				if (entry.preserve) {
+					opts.netOverrides[entry.originalName] = entry.originalName;
+				} else if (!st.disconnectUnpreserved) {
+					const std::string transformed = TransformDuplicateNetName(entry.displayName, prefixStr, suffixStr);
+					opts.netOverrides[entry.originalName] = NetOriginalNameForInput(transformed);
+				}
+			}
+			auto newComp = DuplicateComponentWithOptions(src.get(), opts);
+			if (newComp) SelectDuplicatedComponent(newComp);
+			ImGui::CloseCurrentPopup();
+			m_duplicatePinsDialog.reset();
+		} else if (doCancel) {
+			ImGui::CloseCurrentPopup();
+			m_duplicatePinsDialog.reset();
+		}
+
+		ImGui::EndPopup();
+	}
+	if (!open) m_duplicatePinsDialog.reset();
 }
 
 void BoardView::RevisionDialog() {

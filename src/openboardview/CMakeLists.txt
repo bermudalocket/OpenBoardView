@@ -62,7 +62,10 @@ endif()
 set(SOURCES
 	annotations.cpp
 	ComponentFootprint.cpp
+	ComponentSnap.cpp
 	ComponentTypes.cpp
+	DuplicateNet.cpp
+	FineTune.cpp
 	confparse.cpp
 	vectorhulls.cpp
 	history.cpp
@@ -86,7 +89,9 @@ set(SOURCES
 	BoardViewDialogs.cpp
 	BoardViewEdits.cpp
 	BoardViewExport.cpp
+	BoardViewFineTune.cpp
 	BoardViewKiCad.cpp
+	BoardViewNetColors.cpp
 	BoardViewFile.cpp
 	BoardViewInput.cpp
 	BoardViewOverlay.cpp
@@ -119,6 +124,7 @@ set(SOURCES
 	FileFormats/GenCADFile.cpp
 	FileFormats/XZZPCBFile.cpp
 	NetList.cpp
+	NetColor.cpp
 	PartList.cpp
 	Renderers/Renderers.cpp
 	Renderers/ImGuiRendererSDL.cpp
@@ -293,7 +299,11 @@ if(OBV_BUILD_TESTS)
 		BoardStateSchema.cpp
 		BoardStateUserGeometry.cpp
 		ComponentFootprint.cpp
+		ComponentSnap.cpp
 		ComponentTypes.cpp
+		DuplicateNet.cpp
+		FineTune.cpp
+		NetColor.cpp
 		TransistorClassifier.cpp
 		annotations.cpp
 		utils.cpp

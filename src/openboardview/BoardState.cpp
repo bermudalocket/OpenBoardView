@@ -634,6 +634,74 @@ bool BoardState::RemoveNetVoltage(const std::string &original) {
 	return true;
 }
 
+bool BoardState::SetNetColor(const std::string &original, uint32_t color) {
+	if (original.empty()) return false;
+	if (color == 0u) return RemoveNetColor(original);
+	if (!EnsureDatabase(true)) return false;
+	auto stmt = Prepare(sqldb, "INSERT OR REPLACE INTO net_colors(net, color) VALUES(?, ?);");
+	if (!stmt) return false;
+	const bool ok =
+	    BindText(stmt.get(), 1, original) &&
+	    sqlite3_bind_int64(stmt.get(), 2, static_cast<sqlite3_int64>(color)) == SQLITE_OK &&
+	    sqlite3_step(stmt.get()) == SQLITE_DONE;
+	if (!ok) {
+		SDL_LogError(SDL_LOG_CATEGORY_ERROR, "SetNetColor failed: %s", sqlite3_errmsg(sqldb));
+		return false;
+	}
+	netColors[original] = color;
+	return true;
+}
+
+bool BoardState::RemoveNetColor(const std::string &original) {
+	if (!sqldb) { netColors.erase(original); return true; }
+	if (readOnly) return false;
+	if (!BoardStateSQLite::ExecText1(sqldb, "DELETE FROM net_colors WHERE net=?;", original)) return false;
+	netColors.erase(original);
+	return true;
+}
+
+bool BoardState::SetNetColorsBatch(const std::vector<std::pair<std::string, uint32_t>> &changes) {
+	if (changes.empty()) return true;
+	bool anyNonZero = false;
+	for (const auto &entry : changes) {
+		if (entry.first.empty()) return false;
+		if (entry.second != 0u) anyNonZero = true;
+	}
+	if (!anyNonZero && !sqldb) {
+		for (const auto &entry : changes) netColors.erase(entry.first);
+		return true;
+	}
+	if (!anyNonZero && readOnly) return false;
+	if (anyNonZero && !EnsureDatabase(true)) return false;
+	if (!BoardStateSQLite::BeginSavepoint(sqldb, "net_colors_batch")) return false;
+	auto upsert = Prepare(sqldb, "INSERT OR REPLACE INTO net_colors(net, color) VALUES(?, ?);");
+	auto del    = Prepare(sqldb, "DELETE FROM net_colors WHERE net=?;");
+	bool ok = upsert && del;
+	for (const auto &entry : changes) {
+		if (!ok) break;
+		if (entry.second == 0u) {
+			sqlite3_reset(del.get());
+			sqlite3_clear_bindings(del.get());
+			ok = BindText(del.get(), 1, entry.first) && sqlite3_step(del.get()) == SQLITE_DONE;
+		} else {
+			sqlite3_reset(upsert.get());
+			sqlite3_clear_bindings(upsert.get());
+			ok = BindText(upsert.get(), 1, entry.first) &&
+			     sqlite3_bind_int64(upsert.get(), 2, static_cast<sqlite3_int64>(entry.second)) == SQLITE_OK &&
+			     sqlite3_step(upsert.get()) == SQLITE_DONE;
+		}
+	}
+	upsert.reset();
+	del.reset();
+	if (!BoardStateSQLite::FinishSavepoint(sqldb, "net_colors_batch", ok)) return false;
+	if (!ok) return false;
+	for (const auto &entry : changes) {
+		if (entry.second == 0u) netColors.erase(entry.first);
+		else netColors[entry.first] = entry.second;
+	}
+	return true;
+}
+
 int BoardState::GetComponentState(const std::string &original, const std::string &revision) const {
 	if (!revision.empty()) {
 		const int state = GetRevisionComponentState(revision, original);
@@ -783,10 +851,14 @@ BoardState::ComponentOffset BoardState::GetFootprintOffset(const std::string &or
 }
 
 bool BoardState::SetComponentOffset(const std::string &comp_original, const ComponentOffset &offset, float pivotX, float pivotY) {
+	if (!std::isfinite(offset.dx) || !std::isfinite(offset.dy) || !std::isfinite(offset.angle) ||
+	    !std::isfinite(pivotX) || !std::isfinite(pivotY)) return false;
 	if (!EnsureDatabase(true)) return false;
 
 	// Explicit user pads are stored in absolute board coordinates. Advance them
 	// with the offset so they still match the footprint when it is reconstructed.
+	// Merged components replay component_merges onto all merged pins (includePins=true),
+	// so their user_component_pins must stay at pre-merge coordinates to avoid double-transforming.
 	const bool merged = mergedComponentOffsets.count(comp_original) != 0;
 	const auto old = GetFootprintOffset(comp_original);
 	const float dx = offset.dx - old.dx, dy = offset.dy - old.dy;
@@ -794,7 +866,7 @@ bool BoardState::SetComponentOffset(const std::string &comp_original, const Comp
 	const bool reflect = offset.mirrored != old.mirrored;
 	const float radians = (offset.angle - (reflect ? -old.angle : old.angle)) * std::acos(-1.f) / 180.f;
 	const float cosine = std::cos(radians), sine = std::sin(radians);
-	const bool hasPads = std::any_of(userComponentPins.begin(), userComponentPins.end(),
+	const bool hasPads = !merged && std::any_of(userComponentPins.begin(), userComponentPins.end(),
 	    [&](const UserComponentPin &pad) { return pad.comp_name == comp_original; });
 
 	if (!BoardStateSQLite::BeginSavepoint(sqldb, "component_transform")) return false;
@@ -1043,6 +1115,115 @@ bool BoardState::SetPinNet(const std::string &comp_original, const std::string &
 
 bool BoardState::RemovePinNet(const std::string &comp_original, const std::string &pin_original) {
 	return SetPinNet(comp_original, pin_original, "");
+}
+
+bool BoardState::SetComponentPinMetadata(const PinMetadataBatch &batch) {
+	if (batch.empty()) return true;
+	if (!EnsureDatabase(true)) return false;
+	if (!BoardStateSQLite::BeginSavepoint(sqldb, "comp_pin_meta")) return false;
+
+	bool ok = true;
+	if (!batch.renames.empty()) {
+		auto upsert = Prepare(sqldb, "INSERT OR REPLACE INTO renames(type, original, alias) VALUES('pin', ?, ?);");
+		auto del    = Prepare(sqldb, "DELETE FROM renames WHERE type='pin' AND original=?;");
+		ok = upsert && del;
+		for (const auto &entry : batch.renames) {
+			if (!ok) break;
+			if (entry.second.empty()) {
+				sqlite3_reset(del.get());
+				sqlite3_clear_bindings(del.get());
+				ok = BindText(del.get(), 1, entry.first) && sqlite3_step(del.get()) == SQLITE_DONE;
+			} else {
+				sqlite3_reset(upsert.get());
+				sqlite3_clear_bindings(upsert.get());
+				ok = BindText(upsert.get(), 1, entry.first) &&
+				     BindText(upsert.get(), 2, entry.second) &&
+				     sqlite3_step(upsert.get()) == SQLITE_DONE;
+			}
+		}
+	}
+	if (ok && !batch.functions.empty()) {
+		auto upsert = Prepare(sqldb, "INSERT OR REPLACE INTO pin_functions(pin, function) VALUES(?, ?);");
+		auto del    = Prepare(sqldb, "DELETE FROM pin_functions WHERE pin=?;");
+		ok = upsert && del;
+		for (const auto &entry : batch.functions) {
+			if (!ok) break;
+			if (entry.second.empty()) {
+				sqlite3_reset(del.get());
+				sqlite3_clear_bindings(del.get());
+				ok = BindText(del.get(), 1, entry.first) && sqlite3_step(del.get()) == SQLITE_DONE;
+			} else {
+				sqlite3_reset(upsert.get());
+				sqlite3_clear_bindings(upsert.get());
+				ok = BindText(upsert.get(), 1, entry.first) &&
+				     BindText(upsert.get(), 2, entry.second) &&
+				     sqlite3_step(upsert.get()) == SQLITE_DONE;
+			}
+		}
+	}
+	if (ok && !batch.nets.empty()) {
+		auto upsert = Prepare(sqldb, "INSERT OR REPLACE INTO pin_nets(pin, net) VALUES(?, ?);");
+		auto del    = Prepare(sqldb, "DELETE FROM pin_nets WHERE pin=?;");
+		ok = upsert && del;
+		for (const auto &entry : batch.nets) {
+			if (!ok) break;
+			if (entry.second.empty()) {
+				sqlite3_reset(del.get());
+				sqlite3_clear_bindings(del.get());
+				ok = BindText(del.get(), 1, entry.first) && sqlite3_step(del.get()) == SQLITE_DONE;
+			} else {
+				sqlite3_reset(upsert.get());
+				sqlite3_clear_bindings(upsert.get());
+				ok = BindText(upsert.get(), 1, entry.first) &&
+				     BindText(upsert.get(), 2, entry.second) &&
+				     sqlite3_step(upsert.get()) == SQLITE_DONE;
+			}
+		}
+	}
+
+	if (!BoardStateSQLite::FinishSavepoint(sqldb, "comp_pin_meta", ok)) return false;
+	if (!ok) return false;
+
+	auto applyMap = [](std::unordered_map<std::string, std::string> &dst,
+	                   const std::unordered_map<std::string, std::string> &src) {
+		for (const auto &entry : src) {
+			if (entry.second.empty()) dst.erase(entry.first);
+			else dst[entry.first] = entry.second;
+		}
+	};
+	applyMap(pinRenames, batch.renames);
+	applyMap(pinFunctions, batch.functions);
+	applyMap(pinNets, batch.nets);
+	return true;
+}
+
+bool BoardState::ClearComponentPinMetadata(const std::string &comp_original) {
+	const std::string pinPrefix = comp_original + ":";
+	auto erasePrefix = [&](std::unordered_map<std::string, std::string> &m) {
+		for (auto it = m.begin(); it != m.end(); ) {
+			const bool match = it->first.size() >= pinPrefix.size() &&
+			                   it->first.compare(0, pinPrefix.size(), pinPrefix) == 0;
+			it = match ? m.erase(it) : std::next(it);
+		}
+	};
+	if (!sqldb) {
+		erasePrefix(pinRenames);
+		erasePrefix(pinFunctions);
+		erasePrefix(pinNets);
+		return true;
+	}
+	if (readOnly) return false;
+	if (!BoardStateSQLite::BeginSavepoint(sqldb, "clear_pin_meta")) return false;
+	const bool ok =
+	    BoardStateSQLite::ExecText1(sqldb, "DELETE FROM renames WHERE type='pin' AND substr(original, 1, length(?1)) = ?1;", pinPrefix) &&
+	    BoardStateSQLite::ExecText1(sqldb, "DELETE FROM pin_functions WHERE substr(pin, 1, length(?1)) = ?1;", pinPrefix) &&
+	    BoardStateSQLite::ExecText1(sqldb, "DELETE FROM pin_nets WHERE substr(pin, 1, length(?1)) = ?1;", pinPrefix);
+	if (!BoardStateSQLite::FinishSavepoint(sqldb, "clear_pin_meta", ok)) return false;
+	if (!ok) return false;
+	erasePrefix(pinRenames);
+	erasePrefix(pinFunctions);
+	erasePrefix(pinNets);
+	return true;
 }
 
 bool BoardState::SetViewState(float scale, float dx, float dy, int rotation, int side) {

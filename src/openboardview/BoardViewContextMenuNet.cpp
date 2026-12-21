@@ -4,6 +4,7 @@
 #include "BoardState.h"
 #include "annotations.h"
 #include "ComponentTypes.h"
+#include "NetColor.h"
 #include "GUI/DPI.h"
 #include "GUI/Fonts.h"
 #include "GUI/widgets.h"
@@ -71,6 +72,61 @@ void BoardView::RenderNetContextMenu(ContextMenuState &context) {
 				}
 				m_showVoltageDialog = true; contextbufnew[0] = 0;
 				m_annotationnew_retain = false; m_annotationedit_retain = false;
+				ImGui::CloseCurrentPopup();
+			}
+		}
+		{
+			auto cit = m_boardState.netColors.find(s_ctxNet->original_name);
+			const bool has_color = cit != m_boardState.netColors.end() && cit->second != 0u;
+			ImGui::SameLine();
+			if (has_color) {
+				ImVec4 swatch = ImGui::ColorConvertU32ToFloat4(RingColorForNetColor(cit->second));
+				if (ImGui::ColorButton("##ctx_net_swatch", swatch, ImGuiColorEditFlags_NoAlpha, ImVec2(DPIF(20), DPIF(20)))) {
+					OpenNetColorDialog({s_ctxNet->original_name}, s_ctxNet->name);
+					contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
+					ImGui::CloseCurrentPopup();
+				}
+				ImGui::SetItemTooltip("Edit custom color for %s", s_ctxNet->name.c_str());
+				ImGui::SameLine();
+			}
+			if (ImGui::Button(has_color ? "Edit color" : "Set color")) {
+				OpenNetColorDialog({s_ctxNet->original_name}, s_ctxNet->name);
+				contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
+				ImGui::CloseCurrentPopup();
+			}
+			if (has_color) {
+				ImGui::SameLine();
+				if (ImGui::Button("Clear color")) {
+					ClearNetColorsWithUndo({s_ctxNet->original_name});
+					contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
+					ImGui::CloseCurrentPopup();
+				}
+			}
+		}
+	}
+	if (m_selectedNets.size() > 1) {
+		ImGui::Separator();
+		ImGui::TextColored(ImVec4(0.6f, 0.9f, 1.0f, 1.0f), "Selected nets (%zu)", m_selectedNets.size());
+		if (ImGui::Button("Set color for selected")) {
+			OpenNetColorDialog(m_selectedNets);
+			contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Auto-color gradient")) {
+			OpenAutoColorNetsDialog(m_selectedNets, context.component);
+			contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
+			ImGui::CloseCurrentPopup();
+		}
+		bool anySelCol = false;
+		for (const auto &orig : m_selectedNets) {
+			if (m_boardState.netColors.count(orig)) { anySelCol = true; break; }
+		}
+		if (anySelCol) {
+			ImGui::SameLine();
+			if (ImGui::Button("Clear selected colors")) {
+				ClearNetColorsWithUndo(m_selectedNets);
+				contextbufnew[0] = 0; m_annotationnew_retain = false; m_annotationedit_retain = false;
 				ImGui::CloseCurrentPopup();
 			}
 		}
