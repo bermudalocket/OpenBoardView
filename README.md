@@ -4,8 +4,6 @@ A public fork of [OpenBoardView/OpenBoardView](https://github.com/OpenBoardView/
 
 OpenBoardView is a cross-platform C++17 / SDL2 / Dear ImGui / SQLite3 PCB board viewer—originally intended as a replacement for Test_Link and Landrex—extended in this fork with persistent board editing, revisions, BOM metadata, component classification, user-added footprints/BGAs, fine-tune pad editing, net coloring, and JSON/KiCad export.
 
-> **Note:** The former serial multimeter integration and its hardware-backed UI have been removed in this fork.
-
 [![Walkthrough of OpenBoardView R7.2](http://img.youtube.com/vi/6CrNRo1UP5g/0.jpg)](http://www.youtube.com/watch?v=6CrNRo1UP5g "OpenBoardView R7.2 demonstration, with voice-over")
 
 ![OpenBoardView board view](asset/screenshot.png)
